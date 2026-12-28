@@ -130,16 +130,17 @@ public class AiQualityHook implements DisposableBean {
 
     void saveCall(String userId, AiFeature feature, GenerationStatus outcome, StatusReasonCode code,
                   LatencyBucket latency, LocalDate day) {
-        countPerson(userId, feature, ALL_CODES, day);
-        if (outcome != GenerationStatus.success) {
-            countPerson(userId, feature, code.name(), day);
-        }
+        // 호출을 먼저 저장한다. 저장하지 못한 호출의 이용자까지 세면 10명보다 적은 사람의 기록이 보고서에 나온다.
         updateOrInsert(
             "UPDATE trainer_privacy_ai_daily SET call_count = call_count + 1 WHERE metric_date = ? AND feature = ?"
                 + " AND outcome = ? AND reason_code = ? AND latency_bucket = ?",
             "INSERT INTO trainer_privacy_ai_daily"
                 + " (metric_date, feature, outcome, reason_code, latency_bucket, call_count) VALUES (?, ?, ?, ?, ?, 1)",
             day, feature.name(), outcome.name(), code.name(), latency.name());
+        countPerson(userId, feature, ALL_CODES, day);
+        if (outcome != GenerationStatus.success) {
+            countPerson(userId, feature, code.name(), day);
+        }
     }
 
     void saveCorrections(String userId, String subject, AiFeature feature, Set<CorrectionType> types, Instant occurredAt) {
@@ -172,26 +173,26 @@ public class AiQualityHook implements DisposableBean {
         });
     }
 
-    private void countPerson(String userId, AiFeature feature, String code, LocalDate day) {
-        int people = addPerson(userId, feature.name() + ":" + code, day);
-        if (people > 0) {
-            updateOrInsert(
-                "UPDATE trainer_privacy_ai_contributors SET contributors = GREATEST(contributors, ?)"
-                    + " WHERE metric_date = ? AND feature = ? AND reason_code = ?",
-                "INSERT INTO trainer_privacy_ai_contributors (contributors, metric_date, feature, reason_code)"
-                    + " VALUES (?, ?, ?, ?)",
-                people, day, feature.name(), code);
-        }
-    }
-
-    /** 처음 본 이용자면 지금까지 센 인원, 아니면 0. 재시작하면 다시 세므로 실제보다 적을 수는 있어도 많지 않다. */
-    private synchronized int addPerson(String userId, String group, LocalDate day) {
+    /**
+     * 처음 본 이용자면 인원을 하나 늘린다. 저장한 뒤에만 센 것으로 치므로, 저장에 실패하면 다음 호출에서 다시 센다.
+     * 재시작하면 다시 세므로 실제보다 적을 수는 있어도 많지 않다.
+     */
+    private synchronized void countPerson(String userId, AiFeature feature, String code, LocalDate day) {
         if (!day.equals(seenDay)) {
             seenToday.clear();
             seenDay = day;
         }
-        Set<String> users = seenToday.computeIfAbsent(group, key -> new HashSet<>());
-        return users.size() < PrivacyPolicy.MIN_COHORT && users.add(userId) ? users.size() : 0;
+        Set<String> users = seenToday.computeIfAbsent(feature.name() + ":" + code, key -> new HashSet<>());
+        if (users.size() >= PrivacyPolicy.MIN_COHORT || users.contains(userId)) {
+            return;
+        }
+        updateOrInsert(
+            "UPDATE trainer_privacy_ai_contributors SET contributors = GREATEST(contributors, ?)"
+                + " WHERE metric_date = ? AND feature = ? AND reason_code = ?",
+            "INSERT INTO trainer_privacy_ai_contributors (contributors, metric_date, feature, reason_code)"
+                + " VALUES (?, ?, ?, ?)",
+            users.size() + 1, day, feature.name(), code);
+        users.add(userId);
     }
 
     /** 두 SQL 의 파라미터 순서가 같아야 한다. */
