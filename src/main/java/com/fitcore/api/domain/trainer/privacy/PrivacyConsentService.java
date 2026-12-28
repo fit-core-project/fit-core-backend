@@ -73,6 +73,13 @@ public class PrivacyConsentService {
     public record ServiceConsentStarting(String userId) {
     }
 
+    /**
+     * 민감정보 동의가 없던 상태에서 새로 시작한다. 동의 행이 사라졌다 다시 생기면 세대가 처음부터 시작해 예전 공유의
+     * 세대와 겹칠 수 있으므로, 남은 공유를 먼저 닫는다.
+     */
+    public record SensitiveConsentStarting(String userId) {
+    }
+
     /** version 은 회원이 화면에서 본 안내문의 버전이다. 그 사이 안내문이 바뀌었으면 409. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void grant(String userId, ConsentPurpose purpose, String version) {
@@ -115,6 +122,8 @@ public class PrivacyConsentService {
                 } else {
                     events.publishEvent(new ServiceConsentStarting(userId));
                 }
+            } else if (!row.granted()) {
+                events.publishEvent(new SensitiveConsentStarting(userId));
             }
         }
         // 예전 안내문이나 예전 계정 상태에서 모은 기록은 새 동의로 넘기지 않는다.

@@ -8,7 +8,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -253,6 +255,9 @@ public class TrainerShareService {
      *
      * <p>원본을 다 읽은 뒤 동의를 다시 확인한다. 그 사이 철회가 커밋됐으면 이미 읽은 내용도 내보내지 않는다.
      * 그 사이 새로 받은 동의는 다른 동의다. 공유는 그 뒤에 끝낸다. 먼저 끝내면 잠금 순서가 거꾸로 된다.
+     *
+     * <p>동의가 그대로여도 역할이나 연결이 끝났거나 이 항목만 멈췄을 수 있어 함께 다시 본다. 공유를 끝내며 잠금을 기다릴
+     * 수 있으므로 그 뒤에 본다. 동의가 끝나면 그 공유도 같은 트랜잭션에서 끝나므로 공유를 마지막에 본다.
      */
     private List<Open> open(Consent consent, List<Share> shares, Parties parties, LocalDateTime now) {
         List<Open> opened = new ArrayList<>();
@@ -267,6 +272,10 @@ public class TrainerShareService {
         for (Share share : broken) {
             store.endShare(share.shareId(), expired(share, now) ? EndReason.EXPIRED : EndReason.SOURCE_CHANGED, now);
         }
+        if (opened.isEmpty() || gate.parties(parties.linkId()).filter(parties::equals).isEmpty()) return List.of();
+        Set<String> active = store.activeShares(consent.consentId()).stream().map(Share::shareId)
+            .collect(Collectors.toSet());
+        opened.removeIf(open -> !active.contains(open.share().shareId()));
         return opened;
     }
 

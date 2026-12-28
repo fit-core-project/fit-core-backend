@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.ConsentWithdrawnEvent;
+import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.SensitiveConsentStarting;
 
 /**
  * V17 민감정보 동의가 철회되면 그 동의로 만든 공유를 끝낸다.
@@ -26,5 +27,11 @@ class ShareConsentListener {
         if (event.purpose() == ConsentPurpose.SENSITIVE) {
             service.withdrawUpTo(event.userId(), event.epoch());
         }
+    }
+
+    /** 새 동의를 저장하기 전이라 유효한 공유는 없다. 철회 이벤트 없이 남은 것만 닫힌다. */
+    @EventListener
+    void beforeGrant(SensitiveConsentStarting event) {
+        service.withdrawAll(event.userId());
     }
 }
