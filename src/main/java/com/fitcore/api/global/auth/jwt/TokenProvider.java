@@ -16,12 +16,14 @@ import java.util.Date;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.CredentialsExpiredException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Component;
 
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.UserRepository;
@@ -30,18 +32,23 @@ import com.fitcore.api.global.auth.PrincipalDetails;
 @Component
 public class TokenProvider {
     static final String USER_ID_CLAIM = "uid";
+    static final String ACCESS_EPOCH_CLAIM = "aep";
+    static final String SOCIAL_ACCOUNT_CLAIM = "sid";
     private final String secret;
     private final long tokenValidityInMilliseconds;
     private Key key; // 변환된 Key 객체 저장
 
     private final UserRepository userRepository;
+    private final TrainerAccess trainerAccess;
 
     public TokenProvider(
         @Value("${jwt.secret}") String secret,
-        @Value("${jwt.token-validity-in-seconds}") long tokenValidityInSeconds, UserRepository userRepository) {
+        @Value("${jwt.token-validity-in-seconds}") long tokenValidityInSeconds,
+        UserRepository userRepository, TrainerAccess trainerAccess) {
         this.secret = secret;
         this.tokenValidityInMilliseconds = tokenValidityInSeconds * 1000;
         this.userRepository = userRepository;
+        this.trainerAccess = trainerAccess;
     }
 
     // 1. 주입받은 secret 값을 Base64 Decode해서 Key 변수로 할당
@@ -68,7 +75,16 @@ public class TokenProvider {
         // 탈퇴 후 같은 이메일로 재가입하면 예전 토큰이 새 계정으로 인증되지 않도록 userId를 함께 싣는다.
         if (authentication.getPrincipal() instanceof PrincipalDetails details && details.getUser() != null
             && details.getUser().getUserId() != null) {
-            builder.claim(USER_ID_CLAIM, details.getUser().getUserId());
+            String userId = details.getUser().getUserId();
+            builder.claim(USER_ID_CLAIM, userId);
+            // 로그인 처리 중 epoch 가 바뀔 수 있으므로 엔티티가 아니라 DB 의 현재 값을 싣는다.
+            long epoch = trainerAccess.epoch(userId);
+            if (epoch != TrainerAccess.NO_EPOCH) {
+                builder.claim(ACCESS_EPOCH_CLAIM, epoch);
+            }
+            if (details.getSocialAccountId() != null) {
+                builder.claim(SOCIAL_ACCOUNT_CLAIM, details.getSocialAccountId());
+            }
         }
 
         return builder
@@ -100,8 +116,16 @@ public class TokenProvider {
             throw new UsernameNotFoundException("토큰의 사용자가 현재 계정과 다릅니다.");
         }
 
+        // 정지·복구·권한 취소 이전에 발급된 토큰을 거부한다. JwtFilter 가 이 예외를 401 로 바꾼다.
+        // 클레임이 없는 기존 토큰은 0 으로 보므로 역할·상태가 바뀐 적 없는 사용자의 로그인은 유지된다.
+        long tokenEpoch = claims.get(ACCESS_EPOCH_CLAIM) instanceof Number epoch ? epoch.longValue() : 0L;
+        if (tokenEpoch < user.getMinTokenEpoch() || tokenEpoch > user.getAccessEpoch()) {
+            throw new CredentialsExpiredException("계정 권한이 바뀌어 다시 로그인해야 합니다.");
+        }
+
         // 3) PrincipalDetails 객체 생성 (우리가 만든 객체)
-        PrincipalDetails principalDetails = new PrincipalDetails(user);
+        String socialAccountId = claims.get(SOCIAL_ACCOUNT_CLAIM) instanceof String id ? id : null;
+        PrincipalDetails principalDetails = new PrincipalDetails(user, null, socialAccountId);
 
         // Reflect role changes immediately. The signed role is a snapshot for the UI.
         return new UsernamePasswordAuthenticationToken(principalDetails, null, principalDetails.getAuthorities());

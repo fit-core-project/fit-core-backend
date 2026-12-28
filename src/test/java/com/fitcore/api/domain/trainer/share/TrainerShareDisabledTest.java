@@ -1,0 +1,90 @@
+package com.fitcore.api.domain.trainer.share;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.util.UUID;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.http.HttpStatus;
+
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.link.TrainerLinks;
+import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
+import com.fitcore.api.domain.trainer.share.ShareContract.ConsentRequest;
+import com.fitcore.api.domain.trainer.share.ShareContract.CreateRequest;
+import com.fitcore.api.domain.trainer.share.ShareContract.PreviewRequest;
+
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+
+/** 스위치 둘과 외부 컴포넌트 셋이 모두 있어야 열린다. DB 없이 확인하므로 저장소에 닿으면 NPE 로 실패한다. */
+class TrainerShareDisabledTest {
+    private final String linkId = UUID.randomUUID().toString();
+    private final String id = UUID.randomUUID().toString();
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true"})
+    void everythingIsNotFoundUnlessBothSwitchesAreOn(boolean trainer, boolean sharing) {
+        assertClosed(gate(trainer, sharing, true, true, true));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,true,true", "true,false,true", "true,true,false"})
+    void aMissingComponentKeepsTheFeatureClosed(boolean access, boolean links, boolean consent) {
+        assertClosed(gate(true, true, access, links, consent));
+    }
+
+    @Test
+    void theGateOpensWhenEverythingIsPresent() {
+        ShareGate gate = gate(true, true, true, true, true);
+        assertThat(gate.ready()).isTrue();
+        assertThat(gate.parties(linkId)).isPresent();
+        assertThat(gate.parties(linkId.toUpperCase())).isEmpty();
+    }
+
+    private void assertClosed(ShareGate gate) {
+        TrainerShareService service = new TrainerShareService(gate, null, null);
+        Stream.<ThrowingCallable>of(
+            () -> service.consent("m", linkId),
+            () -> service.grant("m", linkId, new ConsentRequest(ShareNotice.VERSION, true)),
+            () -> service.withdraw("m", linkId),
+            () -> service.preview("m", new PreviewRequest(linkId, ShareItemType.DIET, id)),
+            () -> service.create("m", new CreateRequest(linkId, ShareItemType.DIET, id, "0", ShareNotice.VERSION, true)),
+            () -> service.mine("m", linkId),
+            () -> service.revoke("m", id),
+            () -> service.received("t", linkId),
+            () -> service.receivedOne("t", linkId, id)
+        ).forEach(call -> assertThat(org.assertj.core.api.Assertions.catchThrowableOfType(ShareException.class, call)
+            .getStatus()).isEqualTo(HttpStatus.NOT_FOUND));
+
+        assertThat(gate.parties(linkId)).isEmpty();
+        assertThat(gate.sensitiveAllowed("m")).isFalse();
+        assertThat(new TrainerShares(service).active(linkId, id)).isFalse();
+        service.recheck(id);
+    }
+
+    private ShareGate gate(boolean trainer, boolean sharing, boolean withAccess, boolean withLinks, boolean withConsent) {
+        TrainerAccess access = mock(TrainerAccess.class);
+        when(access.activeMember("m")).thenReturn(true);
+        when(access.activeTrainer("t")).thenReturn(true);
+        TrainerLinks links = mock(TrainerLinks.class);
+        when(links.active(anyString())).thenReturn(true);
+        when(links.memberId(anyString())).thenReturn("m");
+        when(links.trainerId(anyString())).thenReturn("t");
+        TrainerConsent consent = mock(TrainerConsent.class);
+        when(consent.sensitiveAllowed("m")).thenReturn(true);
+
+        StaticListableBeanFactory beans = new StaticListableBeanFactory();
+        if (withAccess) beans.addBean("access", access);
+        if (withLinks) beans.addBean("links", links);
+        if (withConsent) beans.addBean("consent", consent);
+        return new ShareGate(trainer, sharing, beans.getBeanProvider(TrainerAccess.class),
+            beans.getBeanProvider(TrainerLinks.class), beans.getBeanProvider(TrainerConsent.class));
+    }
+}

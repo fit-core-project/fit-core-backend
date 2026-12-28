@@ -17,17 +17,23 @@ import com.fitcore.api.domain.user.entity.UserProfileEntity;
 public class PrincipalDetails implements UserDetails, OAuth2User {
 
     private final UserProfileEntity user; // 우리가 만든 엔티티
-    private Map<String, Object> attributes; // 소셜에서 받은 속성값
+    private final Map<String, Object> attributes; // 소셜에서 받은 속성값
+    private final String socialAccountId; // 이번 로그인에 쓴 social_accounts.id. 모르면 null
 
     // 일반 로그인용 생성자
     public PrincipalDetails(UserProfileEntity user) {
-        this.user = user;
+        this(user, null, null);
     }
 
     // 소셜 로그인용 생성자
     public PrincipalDetails(UserProfileEntity user, Map<String, Object> attributes) {
+        this(user, attributes, null);
+    }
+
+    public PrincipalDetails(UserProfileEntity user, Map<String, Object> attributes, String socialAccountId) {
         this.user = user;
         this.attributes = attributes;
+        this.socialAccountId = socialAccountId;
     }
 
     /**

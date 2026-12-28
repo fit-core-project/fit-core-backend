@@ -28,6 +28,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.OAuth2SuccessHandler;
 import com.fitcore.api.global.auth.jwt.TokenProvider;
@@ -40,6 +41,7 @@ public class SecurityConfig {
     private final CustomOAuth2UserService customOAuth2UserService;
     private final OAuth2SuccessHandler oAuth2SuccessHandler;
     private final TokenProvider tokenProvider;
+    private final TrainerAccess trainerAccess;
     private final ObjectProvider<ClientRegistrationRepository> clientRegistrationRepositoryProvider;
 
     @Value("${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}")
@@ -66,6 +68,10 @@ public class SecurityConfig {
 
             // 경로별 권한 설정
             .authorizeHttpRequests(routes -> routes
+                .requestMatchers("/api/admin/accounts/**", "/api/admin/trainers/**",
+                    "/api/admin/trainer-applications/**", "/api/admin/audit-logs/**")
+                .access((authentication, context) ->
+                    new AuthorizationDecision(trainerAccess.activeAdmin(authentication.get())))
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/dev/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/api/exercises/catalog", "/api/exercises/*/recent-record").authenticated()

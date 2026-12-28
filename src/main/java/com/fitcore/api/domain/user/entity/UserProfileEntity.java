@@ -17,12 +17,14 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
 
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.SoftDelete;
 import org.hibernate.annotations.UuidGenerator;
 import org.hibernate.type.SqlTypes;
 
 import com.fitcore.api.domain.routine.dto.Doms;
+import com.fitcore.api.domain.trainer.account.AccountRole;
 import com.fitcore.api.domain.user.dto.BodyComposition;
 import com.fitcore.api.domain.user.dto.PainAreas;
 import com.fitcore.api.domain.user.dto.StrengthBaseline;
@@ -63,7 +65,10 @@ public class UserProfileEntity extends BaseDeleteEntity {
     @Enumerated(EnumType.STRING)
     private Gender gender;
 
+    // Hibernate 는 모든 컬럼을 UPDATE 하므로, 정지와 겹친 프로필 저장이 상태를 되돌리지 못하게 수정에서 뺀다.
+    // 상태 변경은 trainer.account 의 AccountAccessStore 만 한다.
     @Enumerated(EnumType.STRING)
+    @Column(name = "status", updatable = false)
     private UserStatus status;
 
     @Enumerated(EnumType.STRING)
@@ -132,6 +137,20 @@ public class UserProfileEntity extends BaseDeleteEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "role", length = 20)
     private UserRole role = UserRole.ROLE_USER;
+
+    // --- 트레이너 기능 역할 (V14). 읽기 전용이며 가입 시에는 DB 기본값이 들어간다. ---
+    @Enumerated(EnumType.STRING)
+    @ColumnDefault("'MEMBER'")
+    @Column(name = "account_role", length = 16, nullable = false, insertable = false, updatable = false)
+    private AccountRole accountRole = AccountRole.MEMBER;
+
+    @ColumnDefault("0")
+    @Column(name = "access_epoch", nullable = false, insertable = false, updatable = false)
+    private long accessEpoch;
+
+    @ColumnDefault("0")
+    @Column(name = "min_token_epoch", nullable = false, insertable = false, updatable = false)
+    private long minTokenEpoch;
 
     @Builder
     public UserProfileEntity(
