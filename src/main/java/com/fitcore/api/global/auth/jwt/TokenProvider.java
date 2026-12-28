@@ -12,8 +12,6 @@ import jakarta.annotation.PostConstruct;
 
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
-import java.util.Arrays;
-import java.util.Collection;
 import java.util.Date;
 import java.util.stream.Collectors;
 
@@ -21,11 +19,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
+import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
 
@@ -93,6 +91,7 @@ public class TokenProvider {
         // 2) DB에서 UserProfileEntity 조회
         // @SoftDelete로 탈퇴(삭제)한 사용자는 조회되지 않으므로, 만료 전 토큰이라도 여기서 거부된다.
         UserProfileEntity user = userRepository.findByEmail(email)
+            .filter(account -> account.getStatus() == UserStatus.ACTIVE)
             .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
 
         // userId 클레임이 있는 토큰은 발급 당시 계정과 같아야 한다 (탈퇴 후 재가입한 새 계정으로 넘어가지 않게).
@@ -104,14 +103,8 @@ public class TokenProvider {
         // 3) PrincipalDetails 객체 생성 (우리가 만든 객체)
         PrincipalDetails principalDetails = new PrincipalDetails(user);
 
-        // 4) 기존 로직: 권한 정보 추출
-        Collection<? extends GrantedAuthority> authorities =
-            Arrays.stream(claims.get("auth").toString().split(","))
-                .map(SimpleGrantedAuthority::new)
-                .collect(Collectors.toList());
-
-        // 5) *** 중요: 첫 번째 인자로 String 대신 principalDetails 객체를 삽입!
-        return new UsernamePasswordAuthenticationToken(principalDetails, token, authorities);
+        // Reflect role changes immediately. The signed role is a snapshot for the UI.
+        return new UsernamePasswordAuthenticationToken(principalDetails, null, principalDetails.getAuthorities());
     }
 
     // 4. 토큰의 유효성 검증

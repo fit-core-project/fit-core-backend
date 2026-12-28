@@ -39,6 +39,22 @@ class DietLogControllerTest {
     @MockitoBean
     private DietLogService dietLogService;
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"[]", "[null]",
+        "[{\"logDate\":\"2026-06-16\",\"foodName\":\"밥\",\"kcal\":300,\"source\":\"other\"}]",
+        "[{\"logDate\":\"2026-06-16\",\"foodName\":\"밥\",\"kcal\":300,\"source\":\"db\",\"loggedAt\":\"24:00\"}]"})
+    void malformedBatchStopsBeforeSaving(String body) throws Exception {
+        mockMvc.perform(post("/api/diet-logs").contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void foodNameCannotOverflowColumn() throws Exception {
+        mockMvc.perform(put("/api/diet-logs/1").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"foodName\":\"" + "a".repeat(256) + "\",\"kcal\":2}"))
+            .andExpect(status().isBadRequest());
+    }
+
     private DietLogResponse stubResponse(String id, String foodName, int kcal) {
         return DietLogResponse.builder()
                 .id(id)

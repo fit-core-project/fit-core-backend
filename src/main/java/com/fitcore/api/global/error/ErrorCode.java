@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 public enum ErrorCode {
     // 공통 에러
     INVALID_INPUT_VALUE(HttpStatus.BAD_REQUEST, "C001", "올바르지 않은 입력값입니다."),
+    PAYLOAD_TOO_LARGE(HttpStatus.valueOf(413), "C004", "요청 크기가 너무 큽니다."),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "C002", "허용되지 않은 메서드입니다."),
     INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "C003", "서버 내부 오류가 발생했습니다."),
 
@@ -21,6 +22,7 @@ public enum ErrorCode {
     NOT_FOUND(HttpStatus.NOT_FOUND, "U005", "해당 리소스를 찾을 수 없습니다."),
 
 
+    ROUTINE_ALREADY_FINALIZED(HttpStatus.CONFLICT, "R002", "이미 다른 내용으로 저장된 루틴입니다."),
     ROUTINE_NOT_FOUND(HttpStatus.NOT_FOUND, "R001", "해당 루틴를 찾을 수 없습니다."),
 
     

@@ -60,7 +60,7 @@ public class UserService {
 
     public UserProfileResponse updateMyProfile(UserProfileUpdateRequest request) {
         String userId = securityUtils.getCurrentUserId();
-        UserProfileEntity user = userRepository.findById(userId)
+        UserProfileEntity user = userRepository.findForUpdateByUserId(userId)
             .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
 
         user.updateProfile(request);

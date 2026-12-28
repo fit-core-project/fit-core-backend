@@ -10,6 +10,14 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.web.context.NullSecurityContextRepository;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -33,10 +41,14 @@ public class SecurityConfig {
     private final CustomOAuth2UserService customOAuth2UserService;
     private final OAuth2SuccessHandler oAuth2SuccessHandler;
     private final TokenProvider tokenProvider;
+    private final Environment environment;
     private final ObjectProvider<ClientRegistrationRepository> clientRegistrationRepositoryProvider;
 
     @Value("${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}")
     private String corsAllowedOriginsRaw;
+
+    @Value("${app.env:local}")
+    private String appEnv;
 
     @Value("${app.auth.demo-token-enabled:false}")
     private boolean demoTokenEnabled;
@@ -46,7 +58,13 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+        boolean localDemoAdmin = demoTokenAdminEnabled && environment.matchesProfiles("local & !prod & !production")
+            && "local".equalsIgnoreCase(appEnv);
         http
+            // OAuth state still uses the session. APIs must authenticate on every request.
+            .securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
+            .exceptionHandling(errors -> errors.defaultAuthenticationEntryPointFor(
+                new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED), PathPatternRequestMatcher.pathPattern("/api/**")))
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
             .csrf(AbstractHttpConfigurer::disable) // REST API이므로 CSRF 끔
             .formLogin(AbstractHttpConfigurer::disable) // 기본 로그인 폼 끔
@@ -57,10 +75,11 @@ public class SecurityConfig {
                 .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
 
             // 경로별 권한 설정
-            .authorizeHttpRequests(auth -> auth
+            .authorizeHttpRequests(routes -> routes
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
-                .requestMatchers("/api/dev/**").authenticated()  // prod에선 @Profile("!prod")로 미등록, local은 인증 필요
-                .requestMatchers("/api/v1/auth/set-link-mode").authenticated()
+                .requestMatchers("/api/dev/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET, "/api/exercises/catalog", "/api/exercises/*/recent-record").authenticated()
+                .requestMatchers(HttpMethod.POST, "/api/routines/generate", "/api/ai/stt").authenticated()
                 .requestMatchers("/",
                     "/api/health",
                     "/api/ai/health",
@@ -71,7 +90,12 @@ public class SecurityConfig {
                     "/swagger-ui/**",
                     "/v3/api-docs/**",
                     "/swagger-ui.html").permitAll()
-                .anyRequest().authenticated()
+                .anyRequest().access((authentication, context) -> {
+                    var auth = authentication.get();
+                    return new AuthorizationDecision(auth != null && auth.isAuthenticated()
+                        && !(auth instanceof AnonymousAuthenticationToken)
+                        && !JwtFilter.DEMO_USER_ID.equals(auth.getPrincipal()));
+                })
             );
 
         // OAuth2 provider env가 하나라도 설정된 경우에만 oauth2Login 활성화
@@ -84,7 +108,7 @@ public class SecurityConfig {
 
         http
             // JWT 필터 추가
-            .addFilterBefore(new JwtFilter(tokenProvider, demoTokenEnabled, demoTokenAdminEnabled), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(new JwtFilter(tokenProvider, demoTokenEnabled, localDemoAdmin), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }
@@ -101,6 +125,7 @@ public class SecurityConfig {
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
         configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "Set-Cookie"));
         configuration.setAllowCredentials(true);
+        configuration.setExposedHeaders(List.of("Retry-After"));
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

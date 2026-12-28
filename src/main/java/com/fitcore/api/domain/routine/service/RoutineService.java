@@ -3,11 +3,16 @@ package com.fitcore.api.domain.routine.service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,7 +20,9 @@ import java.util.Set;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +37,8 @@ import com.fitcore.api.domain.routine.entity.RoutineFinalEntity;
 import com.fitcore.api.domain.routine.repository.RoutineDraftRepository;
 import com.fitcore.api.domain.routine.repository.RoutineFinalRepository;
 import com.fitcore.api.domain.user.components.UserComponent;
+import com.fitcore.api.domain.user.entity.UserProfileEntity;
+import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.domain.routine.request.RoutineFinalRequest;
 import com.fitcore.api.domain.routine.request.RoutineGenerateRequest;
 import com.fitcore.api.domain.routine.response.RoutineDraftResponse;
@@ -57,67 +66,128 @@ public class RoutineService {
     private final UserComponent userComponent;
     private final ExerciseTierRepository exerciseTierRepository;
 
-    @Transactional
+    // Do not hold a database connection while waiting for the model. Repository saves
+    // run in their own transaction and a failed write must never trigger a second save.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public RoutineDraftResponse generateRoutine(RoutineGenerateRequest request) {
-        log.info("AI Routine Generate UserId: {}", securityUtils.getCurrentUserId());
-        AiRoutineRequest aiRequest = mapToAiRequest(request);
+        String userId = securityUtils.getCurrentUserId();
+        boolean demo = JwtFilter.DEMO_USER_ID.equals(userId);
+        var profile = demo ? Optional.<UserProfileEntity>empty() : userComponent.findById();
+        AiRoutineRequest aiRequest = mapToAiRequest(request, demo ? null : userId, profile);
+        AiRoutineResponse result = requestRoutine(aiRequest, profile);
 
-        try {
-            AiRoutineResponse res = aiClient.generateRoutine(aiRequest);
-            res.setIsFallback(Boolean.TRUE.equals(res.getIsFallback()));
-            log.info("AI routine generation completed status={} fallback={}", res.getGenerationStatus(), res.getIsFallback());
+        var draft = RoutineDraftEntity.builder()
+            .userId(userId)
+            .generationStatus(result.getGenerationStatus())
+            .statusReasonCode(result.getStatusReasonCode())
+            .targetSplitLabel(StringUtils.hasText(request.getTargetSplitLabel()) ? request.getTargetSplitLabel() : "custom")
+            .isFallback(result.getIsFallback())
+            .requestPayloadSnapshot(request)
+            .responsePayloadSnapshot(result)
+            .adapterRequestSnapshot(objectMapper.convertValue(aiRequest, new TypeReference<>() {}))
+            .rationaleSummary(result.getRationaleSummary());
 
-            RoutineDraftEntity successEntity = RoutineDraftEntity.builder()
-                .userId(securityUtils.getCurrentUserId())
-                .generationStatus(res.getGenerationStatus())
-                .statusReasonCode(res.getStatusReasonCode())
-                .targetSplitLabel(request.getTargetSplitLabel() != null && !request.getTargetSplitLabel().isBlank() ? request.getTargetSplitLabel() : "custom")
-                .isFallback(res.getIsFallback())
-                .requestPayloadSnapshot(objectMapper.convertValue(request, new TypeReference<>() {
-                }))
-                .responsePayloadSnapshot(objectMapper.convertValue(res, new TypeReference<>() {
-                }))
-                .adapterRequestSnapshot(objectMapper.convertValue(aiRequest, new TypeReference<>() {
-                }))
-                .rationaleSummary(res.getRationaleSummary())
-                .build();
-
-            return RoutineDraftResponse.fromEntity(routineDraftRepository.save(successEntity));
-        } catch (Exception e) {
-            StatusReasonCode reasonCode = resolveFallbackReasonCode(e);
-            log.warn(
-                "event=ai_fallback endpoint=generate-routine reason_category={} fallback_used=true",
-                reasonCode.name()
-            );
-            AiRoutineResponse fallbackResponse = createAiFailResponse(request, reasonCode);
-            RoutineDraftEntity aiFailEntity = RoutineDraftEntity.builder()
-                .userId(securityUtils.getCurrentUserId())
-                .generationStatus(fallbackResponse.getGenerationStatus())
-                .statusReasonCode(fallbackResponse.getStatusReasonCode())
-                .targetSplitLabel(request.getTargetSplitLabel() != null && !request.getTargetSplitLabel().isBlank() ? request.getTargetSplitLabel() : "custom")
-                .isFallback(Boolean.TRUE.equals(fallbackResponse.getIsFallback()))
-                .requestPayloadSnapshot(objectMapper.convertValue(request, new TypeReference<>() {
-                }))
-                .responsePayloadSnapshot(
-                    objectMapper.convertValue(fallbackResponse, new TypeReference<>() { // fallback routine
-                    }))
-                .adapterRequestSnapshot(objectMapper.convertValue(aiRequest, new TypeReference<>() {
-                }))
-                .rationaleSummary(fallbackResponse.getRationaleSummary())
-                .build();
-
-            return RoutineDraftResponse.fromEntity(routineDraftRepository.save(aiFailEntity));
+        // Demo finalization lives in the browser. Never share notes or history between visitors.
+        if (demo) {
+            return RoutineDraftResponse.fromEntity(draft.id(UUID.randomUUID().toString()).build());
         }
+        return RoutineDraftResponse.fromEntity(routineDraftRepository.save(draft.build()));
     }
 
-
-    private StatusReasonCode resolveFallbackReasonCode(Exception e) {
-        return AiFailureClassifier.classify(e);
+    /** Legacy adapter preview. The principal is the only source of private database context. */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public AiRoutineResponse previewRoutine(AiRoutineRequest request) {
+        request.setUserId(securityUtils.getCurrentUserId());
+        request.setPainAreas(request.getPainAreas().stream().map(area -> {
+            String part = area.getOrDefault("area", area.getOrDefault("bodyPart", area.get("body_part")));
+            if (!StringUtils.hasText(part)) throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+            Map<String, String> normalized = new HashMap<>(area);
+            normalized.remove("area");
+            normalized.remove("body_part");
+            normalized.put("bodyPart", part);
+            return normalized;
+        }).toList());
+        AiRoutineResponse result = requestRoutine(request, userComponent.findById());
+        if (!StringUtils.hasText(result.getRoutineDraftId())) result.setRoutineDraftId(UUID.randomUUID().toString());
+        result.setTotalEstimatedTime(RoutineDraftResponse.resolveTotalEstimatedTime(result));
+        return result;
     }
 
-    private AiRoutineResponse createAiFailResponse(RoutineGenerateRequest request, StatusReasonCode reasonCode) {
-        List<RoutineBlock> blocks = buildRequestAwareFallbackBlocks(request, reasonCode);
+    private AiRoutineResponse requestRoutine(AiRoutineRequest aiRequest, Optional<UserProfileEntity> profile) {
+        AiRoutineResponse result = null;
+        StatusReasonCode reason = StatusReasonCode.ai_schema_mismatch;
+        try {
+            result = aiClient.generateRoutine(aiRequest);
+        } catch (RuntimeException e) {
+            reason = AiFailureClassifier.classify(e);
+        }
 
+        Set<String> painAreas = new HashSet<>();
+        aiRequest.getPainAreas().forEach(area -> painAreas.add(area.get("bodyPart").strip()));
+        profile.map(UserProfileEntity::getPainAreas).ifPresent(areas -> areas.stream()
+            .filter(Objects::nonNull).map(area -> area.getArea()).filter(StringUtils::hasText)
+            .forEach(area -> painAreas.add(area.strip())));
+        aiRequest.getDomsData().forEach((muscle, level) -> {
+            if (level >= 3) painAreas.add(muscle);
+        });
+        painAreas.addAll(MuscleMapper.painTriggers(painAreas));
+        Set<String> unavailable = Set.copyOf(aiRequest.getEquipment());
+        if (isUsable(result, painAreas, unavailable)) {
+            return result;
+        }
+        log.warn("event=ai_fallback endpoint=generate-routine reason_category={}", reason);
+        List<RoutineBlock> blocks = buildCatalogFallbackBlocks(aiRequest, painAreas, unavailable);
+        return createAiFailResponse(blocks, reason);
+    }
+
+    private boolean isUsable(AiRoutineResponse response, Set<String> painAreas, Set<String> unavailable) {
+        if (response == null || response.getGenerationStatus() == null || response.getStatusReasonCode() == null
+            || response.getIsFallback() == null || !StringUtils.hasText(response.getSummaryTitle())
+            || response.getRationaleSummary() == null || response.getWarnings() == null
+            || response.getRoutineBlocks() == null) {
+            return false;
+        }
+        if (response.getGenerationStatus() == GenerationStatus.failed) {
+            return !response.getIsFallback() && response.getRoutineBlocks().isEmpty()
+                && response.getStatusReasonCode() == StatusReasonCode.emptyCandidate;
+        }
+        if ((response.getGenerationStatus() == GenerationStatus.fallback) != response.getIsFallback()
+            || response.getRoutineBlocks().isEmpty() || response.getRationaleSummary().isEmpty()) {
+            return false;
+        }
+        Set<Long> catalogIds = new HashSet<>();
+        for (RoutineBlock block : response.getRoutineBlocks()) {
+            if (block == null || block.getOrder() <= 0 || !StringUtils.hasText(block.getExerciseId())
+                || !StringUtils.hasText(block.getExerciseName()) || block.getPrescription() == null
+                || block.getPrescription().isEmpty() || containsAny(block.getEquipmentType(), unavailable)
+                || (block.getPrimaryMuscles() != null && !block.getPrimaryMuscles().isEmpty()
+                    && containsAny(block.getPrimaryMuscles().getFirst(), painAreas))) {
+                return false;
+            }
+            if (!painAreas.isEmpty() || !unavailable.isEmpty()) {
+                try {
+                    catalogIds.add(Long.parseLong(block.getExerciseId()));
+                } catch (NumberFormatException ignored) {
+                    // Public golden examples also permit string exercise slugs.
+                }
+            }
+            int index = 1;
+            for (Prescription set : block.getPrescription()) {
+                if (set == null || set.getSetIndex() != index++ || set.getTargetReps() <= 0
+                    || set.getTargetRestSec() < 0 || set.getTargetRestSec() > 600
+                    || set.getTargetRir() < 0 || set.getTargetRir() > 10
+                    || (set.getTargetWeightKg() != null && (set.getTargetWeightKg().signum() < 0
+                        || set.getTargetWeightKg().compareTo(BigDecimal.valueOf(500)) > 0))
+                    || !StringUtils.hasText(set.getSetType())) {
+                    return false;
+                }
+            }
+        }
+        return catalogIds.isEmpty() || exerciseTierRepository.findAllById(catalogIds).stream()
+            .noneMatch(exercise -> conflicts(exercise, painAreas, unavailable));
+    }
+
+    private AiRoutineResponse createAiFailResponse(List<RoutineBlock> blocks, StatusReasonCode reasonCode) {
         AiRoutineResponse response = new AiRoutineResponse();
         response.setRoutineBlocks(blocks);
 
@@ -146,68 +216,16 @@ public class RoutineService {
         return response;
     }
 
-    private List<RoutineBlock> buildRequestAwareFallbackBlocks(RoutineGenerateRequest request, StatusReasonCode reasonCode) {
-        List<RoutineBlock> catalogBlocks = buildCatalogFallbackBlocks(request, reasonCode);
-        if (!catalogBlocks.isEmpty()) {
-            return catalogBlocks;
-        }
-
-        Map<String, FallbackExercise> templates = new LinkedHashMap<>();
-        templates.put("push", new FallbackExercise(
-            "47", "푸시업", "horizontalPush", List.of("chest", "triceps"), "BODYWEIGHT", 3, 10, 90));
-        templates.put("pull", new FallbackExercise(
-            "65", "인버티드 로우", "horizontalPull", List.of("upper-back", "biceps"), "BODYWEIGHT", 3, 10, 90));
-        templates.put("legs", new FallbackExercise(
-            "118", "맨몸 스쿼트", "squat", List.of("quadriceps", "gluteal"), "BODYWEIGHT", 3, 12, 75));
-        templates.put("core", new FallbackExercise(
-            "120", "플랭크", "antiExtension", List.of("abs"), "BODYWEIGHT", 3, 30, 60));
-
-        List<FallbackExercise> selected = new ArrayList<>();
-        String split = request.getTargetSplitLabel() == null ? "" : request.getTargetSplitLabel().trim().toLowerCase();
-        if (templates.containsKey(split)) {
-            selected.add(templates.get(split));
-        } else if (request.getTargetMuscles() != null && !request.getTargetMuscles().isEmpty()) {
-            selected.addAll(templates.values().stream()
-                .filter(ex -> ex.primaryMuscles().stream().anyMatch(request.getTargetMuscles()::contains))
-                .toList());
-        }
-        if (selected.isEmpty()) {
-            selected.add(templates.get("core"));
-        }
-
-        List<String> painAreas = request.getCurrentPainAreas() == null
-            ? Collections.emptyList()
-            : request.getCurrentPainAreas();
-
-        List<FallbackExercise> safeExercises = selected.stream()
-            .filter(ex -> ex.primaryMuscles().stream().noneMatch(painAreas::contains))
-            .toList();
-        if (safeExercises.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        List<RoutineBlock> safeBlocks = new ArrayList<>();
-        for (int i = 0; i < safeExercises.size(); i++) {
-            safeBlocks.add(toRoutineBlock(safeExercises.get(i), i + 1));
-        }
-        return safeBlocks;
-    }
-
-    private List<RoutineBlock> buildCatalogFallbackBlocks(RoutineGenerateRequest request, StatusReasonCode reasonCode) {
+    private List<RoutineBlock> buildCatalogFallbackBlocks(AiRoutineRequest request,
+                                                          Set<String> painAreas, Set<String> unavailableEquipment) {
         List<String> targetMuscles = resolveFallbackTargetMuscles(request);
-        Set<String> painAreas = request.getCurrentPainAreas() == null
-            ? Collections.emptySet()
-            : Set.copyOf(request.getCurrentPainAreas());
-        Set<String> unavailableEquipment = request.getUnavailableEquipment() == null
-            ? Collections.emptySet()
-            : Set.copyOf(request.getUnavailableEquipment());
-
+        Set<String> seenNames = new HashSet<>();
         List<ExerciseTierEntity> selected = exerciseTierRepository.findAll().stream()
             .filter(ex -> isFallbackCandidate(ex, targetMuscles, painAreas, unavailableEquipment))
             .sorted(Comparator
-                .comparingInt((ExerciseTierEntity ex) -> isBodyweight(ex) ? 0 : 1)
-                .thenComparingInt(ex -> ex.getDifficultyTier() == null ? 99 : ex.getDifficultyTier().intValue())
+                .comparingInt((ExerciseTierEntity ex) -> ex.getDifficultyTier() == null ? 99 : ex.getDifficultyTier().intValue())
                 .thenComparing(ExerciseTierEntity::getId))
+            .filter(ex -> seenNames.add(displayName(ex)))
             .limit(2)
             .toList();
 
@@ -215,20 +233,10 @@ public class RoutineService {
         for (int i = 0; i < selected.size(); i++) {
             blocks.add(toRoutineBlock(toFallbackExercise(selected.get(i)), i + 1));
         }
-        if (!blocks.isEmpty()) {
-            log.warn(
-                "AI fallback catalog selected reason={} targetMuscles={} painAreas={} unavailableEquipment={} exerciseIds={}",
-                reasonCode.name(),
-                targetMuscles,
-                painAreas,
-                unavailableEquipment,
-                blocks.stream().map(RoutineBlock::getExerciseId).toList()
-            );
-        }
         return blocks;
     }
 
-    private List<String> resolveFallbackTargetMuscles(RoutineGenerateRequest request) {
+    private List<String> resolveFallbackTargetMuscles(AiRoutineRequest request) {
         if (request.getTargetMuscles() != null && !request.getTargetMuscles().isEmpty()) {
             return normalizeTargetMuscles(request.getTargetMuscles());
         }
@@ -254,15 +262,15 @@ public class RoutineService {
         if (!targetMuscles.isEmpty() && !targetMuscles.contains(exercise.getPrimaryMuscle())) {
             return false;
         }
-        if (containsAny(exercise.getPrimaryMuscle(), painAreas)
+        return isBodyweight(exercise) && (exercise.getDifficultyTier() == null || exercise.getDifficultyTier() <= 3)
+            && !conflicts(exercise, painAreas, unavailableEquipment);
+    }
+
+    private boolean conflicts(ExerciseTierEntity exercise, Set<String> painAreas, Set<String> unavailable) {
+        return containsAny(exercise.getPrimaryMuscle(), painAreas)
             || containsAny(exercise.getSecondaryMuscle(), painAreas)
-            || containsAny(exercise.getPainTriggers(), painAreas)) {
-            return false;
-        }
-        if (containsAny(exercise.getEquipmentReq(), unavailableEquipment)) {
-            return false;
-        }
-        return isBodyweight(exercise) && (exercise.getDifficultyTier() == null || exercise.getDifficultyTier() <= 3);
+            || containsAny(exercise.getPainTriggers(), painAreas)
+            || containsAny(exercise.getEquipmentReq(), unavailable);
     }
 
     private boolean containsAny(String csv, Set<String> values) {
@@ -270,7 +278,7 @@ public class RoutineService {
             return false;
         }
         for (String token : csv.split(",")) {
-            if (values.contains(token.trim())) {
+            if (values.stream().anyMatch(value -> value.strip().equalsIgnoreCase(token.strip()))) {
                 return true;
             }
         }
@@ -278,7 +286,7 @@ public class RoutineService {
     }
 
     private boolean isBodyweight(ExerciseTierEntity exercise) {
-        return exercise.getEquipmentReq() != null && exercise.getEquipmentReq().contains("BODYWEIGHT");
+        return "BODYWEIGHT".equalsIgnoreCase(exercise.getEquipmentReq());
     }
 
     private FallbackExercise toFallbackExercise(ExerciseTierEntity exercise) {
@@ -366,8 +374,8 @@ public class RoutineService {
     ) {
     }
 
-    private AiRoutineRequest mapToAiRequest(RoutineGenerateRequest request) {
-        var profile = userComponent.findById();
+    private AiRoutineRequest mapToAiRequest(RoutineGenerateRequest request, String userId,
+                                              Optional<UserProfileEntity> profile) {
         List<String> preferred = profile
             .map(p -> p.getPreferredExerciseIds() != null ? p.getPreferredExerciseIds() : Collections.<String>emptyList())
             .orElse(Collections.emptyList());
@@ -376,7 +384,7 @@ public class RoutineService {
             .orElse(Collections.emptyList());
 
         return AiRoutineRequest.builder()
-            .userId(securityUtils.getCurrentUserId())
+            .userId(userId)
             .targetSplitLabel(request.getTargetSplitLabel())
             .targetMuscles(normalizeTargetMuscles(request.getTargetMuscles()))
             .readinessLevel(request.getReadinessLevel())
@@ -386,7 +394,7 @@ public class RoutineService {
                     .map(area -> Map.of("bodyPart", area))
                     .toList())
             .domsData(convertDomsToMap(request.getCurrentDoms()))
-            .equipment(request.getUnavailableEquipment())
+            .equipment(request.getUnavailableEquipment() == null ? List.of() : request.getUnavailableEquipment())
             .goal(request.getGoal())
             .userNote(request.getUserNote())
             .preferredExerciseIds(preferred)
@@ -431,20 +439,31 @@ public class RoutineService {
         return RoutineDraftResponse.fromEntity(routineDraftRepository.save(entity));
     }
 
-    // 2. 猷⑦떞 ?뺤젙 (Request -> Entity -> Response)
     @Transactional
     public RoutineFinalResponse finalizeRoutine(String routineDraftId, RoutineFinalRequest request) {
         String currentUserId = securityUtils.getCurrentUserId();
 
-        // Draft 議고쉶 諛?沅뚰븳 寃利?
-        RoutineDraftEntity draft = routineDraftRepository.findById(routineDraftId)
+        // Serialize retries of the hidden Start Workout write on the draft's unique key.
+        RoutineDraftEntity draft = routineDraftRepository.findForUpdateById(routineDraftId)
             .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
 
         if (!draft.getUserId().equals(currentUserId)) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
 
-        // Final Entity ?앹꽦
+        var existing = routineFinalRepository.findByRoutineDraft_IdAndUserId(routineDraftId, currentUserId);
+        if (existing.isPresent()) {
+            RoutineFinalEntity previous = existing.get();
+            if (!Objects.equals(previous.getTargetWorkoutDate(), request.getTargetWorkoutDate())
+                || !Objects.equals(previous.getAcceptedWithoutEdits(), request.getAcceptedWithoutEdits())
+                || !Objects.equals(previous.getUserEditSummary(), request.getUserEditSummary())
+                || !objectMapper.valueToTree(previous.getFinalRoutinePayload())
+                    .equals(objectMapper.valueToTree(request.getFinalRoutinePayload()))) {
+                throw new BusinessException(ErrorCode.ROUTINE_ALREADY_FINALIZED);
+            }
+            return RoutineFinalResponse.fromEntity(previous);
+        }
+
         RoutineFinalEntity finalEntity = RoutineFinalEntity.builder()
             .routineDraft(draft)
             .userId(currentUserId)
@@ -460,11 +479,9 @@ public class RoutineService {
         return RoutineFinalResponse.fromEntity(savedFinal);
     }
 
-    // 3. ???뺤젙 猷⑦떞 ?섏씠吏?議고쉶 (Entity Page -> Response Page 蹂??
     public Page<RoutineFinalResponse> getMyFinalRoutines(Pageable pageable) {
         String userId = securityUtils.getCurrentUserId();
 
-        // Entity ?섏씠吏?議고쉶 ??Response DTO濡?留ㅽ븨?섏뿬 諛섑솚
         return routineFinalRepository.findByUserId(userId, pageable)
             .map(RoutineFinalResponse::fromEntity);
     }
@@ -472,17 +489,13 @@ public class RoutineService {
     public RoutineFinalResponse getFinalRoutine(String finalId) {
         String currentUserId = securityUtils.getCurrentUserId();
 
-        // 1. ?곗씠??議고쉶
         RoutineFinalEntity finalEntity = routineFinalRepository.findById(finalId)
             .orElseThrow(() -> new BusinessException(ErrorCode.ROUTINE_NOT_FOUND));
 
-        // 2. 沅뚰븳 泥댄겕 (蹂몄씤??猷⑦떞?몄? ?뺤씤)
         if (!finalEntity.getUserId().equals(currentUserId)) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
 
-        // 3. DTO 蹂??諛섑솚
         return RoutineFinalResponse.fromEntity(finalEntity);
     }
 }
-

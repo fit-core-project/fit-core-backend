@@ -11,6 +11,7 @@ import java.util.List;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
@@ -25,7 +26,8 @@ public class FinalRoutinePayload {
     private List<String> rationaleSummary;
     @NotEmpty
     @Valid
-    private List<RoutineBlock> routineBlocks;
+    @Size(max = 100)
+    private List<@NotNull RoutineBlock> routineBlocks;
     private StatusReasonCode statusReasonCode;
     private String summaryTitle;
     private int totalEstimatedTime;

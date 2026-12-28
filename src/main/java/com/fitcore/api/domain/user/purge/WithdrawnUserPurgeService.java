@@ -52,13 +52,12 @@ public class WithdrawnUserPurgeService {
                     Map<String, Integer> counts = purger.purgeUser(userId, cutoff);
                     if (!counts.isEmpty()) {
                         purgedUsers++;
-                        log.info("[withdrawal-purge] purged userId={} counts={}", userId, counts);
+                        log.info("[withdrawal-purge] purged counts={}", counts);
                     }
                 } catch (RuntimeException e) {
                     // 실패한 사용자는 롤백되고 이번 실행에서는 건너뛴다. 다음 실행에서 다시 시도한다.
                     failed.add(userId);
-                    log.error("[withdrawal-purge] failed userId={} error={}",
-                        userId, e.getClass().getSimpleName());
+                    log.error("[withdrawal-purge] failed error={}", e.getClass().getSimpleName());
                 }
             }
             if (batch.size() < limit) {

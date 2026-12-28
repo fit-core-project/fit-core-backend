@@ -22,6 +22,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.GenericFilterBean;
 
 public class JwtFilter extends GenericFilterBean {
+    public static final String DEMO_USER_ID = "demo-user-001";
     public static final String AUTHORIZATION_HEADER = "Authorization";
     private final TokenProvider tokenProvider;
     private final boolean demoTokenEnabled;
@@ -55,8 +56,8 @@ public class JwtFilter extends GenericFilterBean {
                 return;
             }
             Authentication authentication = new UsernamePasswordAuthenticationToken(
-                "demo-user-001",
-                jwt,
+                DEMO_USER_ID,
+                null,
                 demoTokenAdminEnabled
                     ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ROLE_USER"))
                     : List.of(new SimpleGrantedAuthority("ROLE_USER"))

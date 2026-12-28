@@ -25,12 +25,13 @@ import jakarta.validation.constraints.Size;
 @NoArgsConstructor
 @AllArgsConstructor
 public class RoutineGenerateRequest {
+    @Size(max = 64)
     private String targetSplitLabel;
 
     @NotNull(message = "targetMuscles is required")
     @NotEmpty(message = "targetMuscles must not be empty")
     @Size(max = 20, message = "targetMuscles must contain at most 20 items")
-    private List<@NotBlank(message = "targetMuscles item must not be blank") String> targetMuscles;
+    private List<@NotBlank(message = "targetMuscles item must not be blank") @Size(max = 128) String> targetMuscles;
 
     @NotBlank(message = "readinessLevel is required")
     @Pattern(regexp = "(?i)low|normal|high", message = "readinessLevel must be low, normal, or high")
@@ -42,14 +43,14 @@ public class RoutineGenerateRequest {
     private Integer timeAvailableMin;
 
     @Size(max = 30, message = "currentPainAreas must contain at most 30 items")
-    private List<@NotBlank(message = "currentPainAreas item must not be blank") String> currentPainAreas;
+    private List<@NotBlank(message = "currentPainAreas item must not be blank") @Size(max = 128) String> currentPainAreas;
 
     @Valid
     @Size(max = 30, message = "currentDoms must contain at most 30 items")
-    private List<@Valid Doms> currentDoms;
+    private List<@NotNull Doms> currentDoms;
 
     @Size(max = 50, message = "unavailableEquipment must contain at most 50 items")
-    private List<@NotBlank(message = "unavailableEquipment item must not be blank") String> unavailableEquipment;
+    private List<@NotBlank(message = "unavailableEquipment item must not be blank") @Size(max = 128) String> unavailableEquipment;
 
     @NotBlank(message = "goal is required")
     @Size(max = 64, message = "goal must be at most 64 characters")

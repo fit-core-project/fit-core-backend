@@ -60,11 +60,11 @@ class DietLogDailyAggregationControllerTest {
     }
 
     @Test
-    void getDailySummary_missingToParam_returns5xx() throws Exception {
-        // GlobalExceptionHandler가 MissingServletRequestParameterException을 처리하지 않아 500 반환
+    void getDailySummary_missingToParam_returnsBadRequest() throws Exception {
         mockMvc.perform(get("/api/diet-logs/daily-summary")
                         .param("from", "2026-06-01"))
-                .andExpect(status().is5xxServerError());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("C001"));
     }
 
     @Test

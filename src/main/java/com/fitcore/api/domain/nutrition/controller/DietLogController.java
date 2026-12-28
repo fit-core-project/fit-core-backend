@@ -7,6 +7,8 @@ import com.fitcore.api.domain.nutrition.response.DietLogResponse;
 import com.fitcore.api.domain.nutrition.response.DietSummaryResponse;
 import com.fitcore.api.domain.nutrition.service.DietLogService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
@@ -33,7 +35,7 @@ public class DietLogController {
 
     @PostMapping
     public ResponseEntity<List<DietLogResponse>> saveBatch(
-            @RequestBody @Valid List<@Valid DietLogRequest> requests) {
+            @RequestBody @Size(min = 1, max = 100) @Valid List<@NotNull @Valid DietLogRequest> requests) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(dietLogService.saveBatch(requests));
     }

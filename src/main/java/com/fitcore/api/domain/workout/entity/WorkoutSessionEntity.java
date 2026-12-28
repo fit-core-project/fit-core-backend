@@ -92,5 +92,6 @@ public class WorkoutSessionEntity {
 
     // 연관관계 매핑 (WorkoutSets)
     @OneToMany(mappedBy = "workoutSession", cascade = CascadeType.ALL, orphanRemoval = true)
+    @Builder.Default
     private List<WorkoutSetEntity> workoutSets = new ArrayList<>();
 }

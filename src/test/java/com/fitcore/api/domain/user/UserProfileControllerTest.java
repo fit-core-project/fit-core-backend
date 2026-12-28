@@ -38,6 +38,17 @@ class UserProfileControllerTest {
     @MockitoBean
     private UserService userService;
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+        "{\"trainingDaysPerWeek\":8}", "{\"preferredExerciseIds\":[null]}",
+        "{\"painAreas\":[null]}", "{\"strengthBaseline\":[null]}",
+        "{\"splitLabel\":\"123456789012345678901234567890123456789012345678901\"}"
+    })
+    void invalidProfileCannotCorruptAiContext(String body) throws Exception {
+        mockMvc.perform(put("/api/profile/me").contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isBadRequest());
+    }
+
     private UserProfileResponse stubProfile() {
         UserProfileResponse r = new UserProfileResponse();
         r.setUserId("test-user-001");

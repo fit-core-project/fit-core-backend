@@ -47,7 +47,7 @@ import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
     "CORS_ALLOWED_ORIGINS=https://example.vercel.app",
     "ai.server.url=http://127.0.0.1:9999/api/ai",
     "ai.enable-fallback=true",
-    "app.auth.demo-token-enabled=false"
+    "app.auth.demo-token-admin-enabled=true"
 })
 class ProdSecurityGateTest {
     @Autowired
@@ -55,6 +55,8 @@ class ProdSecurityGateTest {
 
     @MockitoBean
     private RoutineService routineService;
+    @MockitoBean
+    private org.springframework.web.client.RestClient aiRestClient;
 
     private static String demoToken() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
@@ -104,6 +106,7 @@ class ProdSecurityGateTest {
 
     @Test
     void healthEndpointsArePermitAllInProdProfile() throws Exception {
+        when(aiRestClient.get()).thenThrow(new org.springframework.web.client.ResourceAccessException("offline"));
         mockMvc.perform(get("/api/health"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.backend").value("up"));
@@ -111,6 +114,8 @@ class ProdSecurityGateTest {
         mockMvc.perform(get("/api/ai/health"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.backend").value("up"))
+            .andExpect(jsonPath("$.ai").value("down"))
+            .andExpect(jsonPath("$.llm").value("unknown"))
             .andExpect(jsonPath("$.aiBaseUrlConfigured").value(true))
             .andExpect(jsonPath("$.aiBaseUrlMode").value("root_plus_api_ai"))
             .andExpect(jsonPath("$.aiBaseUrlSanitized").value("http://127.0.0.1:9999"))

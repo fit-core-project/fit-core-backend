@@ -10,6 +10,7 @@ import java.time.LocalDate;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 
 @Getter
 @Setter
@@ -18,6 +19,7 @@ import jakarta.validation.constraints.Pattern;
 @AllArgsConstructor
 public class Doms {
     @NotBlank(message = "currentDoms bodyPart is required")
+    @Size(max = 128)
     private String bodyPart;
 
     @NotBlank(message = "currentDoms level is required")

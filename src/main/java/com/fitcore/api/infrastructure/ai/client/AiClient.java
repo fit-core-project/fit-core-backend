@@ -3,8 +3,6 @@ package com.fitcore.api.infrastructure.ai.client;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Map;
-
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -28,13 +26,4 @@ public class AiClient {
             .body(AiRoutineResponse.class);
     }
 
-    public Map<String, Object> generateSupplementChat(String question) {
-        log.info("event=ai_request endpoint=supplement-chat");
-        return aiRestClient.post()
-            .uri("/supplement-chat")
-            .contentType(MediaType.APPLICATION_JSON)
-            .body(Map.of("question", question))
-            .retrieve()
-            .body(Map.class);
-    }
 }

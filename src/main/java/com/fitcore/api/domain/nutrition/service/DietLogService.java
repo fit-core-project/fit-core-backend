@@ -179,23 +179,8 @@ public class DietLogService {
         int kcal = resolveKcalForManual(req.getKcal(), req.getProteinG(), req.getCarbsG(), req.getFatG());
         LocalDateTime loggedAt = parseLoggedAt(existing.getLogDate(), req.getLoggedAt());
 
-        DietLogEntity updated = DietLogEntity.builder()
-                .id(existing.getId())
-                .userId(existing.getUserId())
-                .logDate(existing.getLogDate())
-                .mealType(req.getMealType())
-                .loggedAt(loggedAt)
-                .foodName(req.getFoodName())
-                .amountG(req.getAmountG())
-                .amountRaw(req.getAmountRaw())
-                .kcal(kcal)
-                .proteinG(req.getProteinG())
-                .carbsG(req.getCarbsG())
-                .fatG(req.getFatG())
-                .source("manual")
-                .build();
-
-        return DietLogResponse.fromEntity(dietLogRepository.save(updated));
+        existing.edit(req, loggedAt, kcal);
+        return DietLogResponse.fromEntity(existing);
     }
 
     private int resolveKcalForManual(Integer kcal, BigDecimal proteinG, BigDecimal carbsG, BigDecimal fatG) {

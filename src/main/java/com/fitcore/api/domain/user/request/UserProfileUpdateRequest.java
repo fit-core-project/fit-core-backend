@@ -18,21 +18,30 @@ import com.fitcore.api.domain.user.enums.SplitType;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 @Getter
 @Setter
 @NoArgsConstructor
 public class UserProfileUpdateRequest {
+    @Size(max = 255)
     private String nickname;
     private Gender gender;
     private LocalDate birthDate;
+    @Size(max = 4000)
     private String notes;
 
     // 피트니스 관련 정보
     private GoalType goalType;
     private SplitType splitType;
     private ExperienceLevel experienceLevel;
+    @Min(1) @Max(7)
     private Integer trainingDaysPerWeek;
+    @Size(max = 50)
     private String splitLabel;
     @DecimalMin(value = "20.0", message = "bodyWeightKg must be greater than or equal to 20 kg")
     @DecimalMax(value = "300.0", message = "bodyWeightKg must be less than or equal to 300 kg")
@@ -42,13 +51,21 @@ public class UserProfileUpdateRequest {
     private BigDecimal bodyFatPct;
 
     // JSON 타입 필드 (List/Map)
-    private List<String> availableDays;
-    private List<String> equipmentAccess;
-    private List<String> unpreferredExerciseIds;
-    private List<String> preferredExerciseIds;
-    private List<PainAreas> painAreas;
+    @Size(max = 7)
+    private List<@NotBlank @Size(max = 32) String> availableDays;
+    @Size(max = 50)
+    private List<@NotBlank @Size(max = 128) String> equipmentAccess;
+    @Size(max = 300)
+    private List<@NotBlank @Size(max = 128) String> unpreferredExerciseIds;
+    @Size(max = 300)
+    private List<@NotBlank @Size(max = 128) String> preferredExerciseIds;
     @Valid
-    private List<StrengthBaseline> strengthBaseline;
+    @Size(max = 30)
+    private List<@NotNull PainAreas> painAreas;
     @Valid
-    private List<BodyComposition> bodyCompositionSnapshot;
+    @Size(max = 300)
+    private List<@NotNull StrengthBaseline> strengthBaseline;
+    @Valid
+    @Size(max = 1000)
+    private List<@NotNull BodyComposition> bodyCompositionSnapshot;
 }

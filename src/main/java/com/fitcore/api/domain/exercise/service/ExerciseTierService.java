@@ -17,6 +17,7 @@ import com.fitcore.api.domain.exercise.response.AdminExerciseTierResponse;
 import com.fitcore.api.domain.exercise.response.ExerciseTierResponse;
 import com.fitcore.api.domain.exercise.response.RecentRecordResponse;
 import com.fitcore.api.domain.workout.components.WorkoutSessionComponents;
+import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
 @Service
@@ -34,7 +35,11 @@ public class ExerciseTierService {
     }
 
     public Optional<RecentRecordResponse> getRecentRecord(String exerciseId) {
-        return workoutSessionComponents.findLatestByUserAndExercise(securityUtils.getCurrentUserId(), exerciseId)
+        String userId = securityUtils.getCurrentUserId();
+        if (JwtFilter.DEMO_USER_ID.equals(userId)) {
+            return Optional.empty();
+        }
+        return workoutSessionComponents.findLatestByUserAndExercise(userId, exerciseId)
             .map(RecentRecordResponse::fromEntity);
     }
 

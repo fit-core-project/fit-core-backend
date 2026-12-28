@@ -7,8 +7,10 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import jakarta.validation.Valid;
+
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ByteArrayResource;
+
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.LinkedMultiValueMap;
@@ -20,7 +22,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.multipart.MultipartFile;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fitcore.api.domain.routine.service.RoutineService;
+import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
+import com.fitcore.api.infrastructure.ai.dto.AiRoutineResponse;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,6 +45,7 @@ public class AiController {
     private final RestClient aiRestClient;
     private final ObjectMapper objectMapper;
     private final AiFallbackResponseFactory fallbackResponseFactory;
+    private final RoutineService routineService;
 
     @Value("${ai.enable-fallback:true}")
     private boolean fallbackEnabled;
@@ -52,8 +62,8 @@ public class AiController {
     }
 
     @PostMapping("/generate-routine")
-    public ResponseEntity<String> generateRoutine(@RequestBody String requestBody) {
-        return forwardToPythonServer("/generate-routine", requestBody, AiEndpoint.ROUTINE);
+    public AiRoutineResponse generateRoutine(@Valid @RequestBody AiRoutineRequest request) {
+        return routineService.previewRoutine(request);
     }
 
     @PostMapping("/parse-log")
@@ -68,8 +78,11 @@ public class AiController {
 
     @PostMapping(value = "/stt", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<String> speechToText(@RequestPart("audio_file") MultipartFile audioFile) {
+        if (audioFile.getSize() > AudioUpload.MAX_BYTES) return clientError(413);
         try {
             return forwardMultipartToPythonServer("/stt", audioFile);
+        } catch (RestClientResponseException e) {
+            return upstreamError(AiEndpoint.STT, e);
         } catch (Exception e) {
             return fallback(AiEndpoint.STT, AiFailureClassifier.classify(e));
         }
@@ -85,13 +98,14 @@ public class AiController {
                 .retrieve()
                 .toEntity(String.class);
             if (response.getStatusCode().is2xxSuccessful()) {
-                aiStatus = "up";
                 String responseBody = response.getBody();
                 if (responseBody != null && !responseBody.isBlank()) {
                     try {
-                        JsonNode node = objectMapper.readTree(responseBody);
-                        if (node.has("llm")) {
-                            llmStatus = node.get("llm").asText("unknown");
+                        JsonNode node = parseJson(responseBody);
+                        if ("up".equals(node.path("ai").asText())) aiStatus = "up";
+                        String llm = node.path("llm").asText("");
+                        if ("up".equals(aiStatus) && ("up".equals(llm) || "down".equals(llm))) {
+                            llmStatus = llm;
                         }
                     } catch (Exception e) {
                         log.debug("event=ai_health_json_parse_skip reason={}", e.getClass().getSimpleName());
@@ -175,32 +189,21 @@ public class AiController {
         if (body == null || body.isBlank()) {
             return fallback(endpoint, StatusReasonCode.ai_bad_response, startedAt);
         }
+        String outboundBody;
         try {
-            String outboundBody = body;
-            boolean parsedJson = false;
-            try {
-                outboundBody = objectMapper.writeValueAsString(objectMapper.readTree(body));
-                parsedJson = true;
-            } catch (Exception e) {
-                log.debug("event=ai_proxy_json_reserialize_skip endpoint={} reason={} raw_body_length={}", endpoint.logName, e.getClass().getSimpleName(), body.length());
-            }
-
+            JsonNode request = parseJson(body);
+            if (!isValidRequest(endpoint, request)) return clientError(400);
+            outboundBody = objectMapper.writeValueAsString(request);
+        } catch (JsonProcessingException e) {
+            return clientError(400);
+        }
+        try {
             ResponseEntity<String> response = aiRestClient.post()
                 .uri(path)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(outboundBody)
                 .retrieve()
                 .toEntity(String.class);
-            log.info(
-                "event=ai_proxy_forward endpoint={} method=POST request_body_present=true request_body_length={} parsed_json={} upstream_path={} upstream_status={} elapsed_ms={}",
-                endpoint.logName,
-                body.length(),
-                parsedJson,
-                path,
-                response.getStatusCode().value(),
-                Math.max(0, System.currentTimeMillis() - startedAt)
-            );
-
             String responseBody = response.getBody();
             if (!response.getStatusCode().is2xxSuccessful() || responseBody == null || responseBody.isBlank()) {
                 return fallback(endpoint, StatusReasonCode.ai_bad_response, startedAt);
@@ -212,19 +215,16 @@ public class AiController {
             return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(responseBody);
+        } catch (RestClientResponseException e) {
+            return upstreamError(endpoint, e);
         } catch (Exception e) {
             return fallback(endpoint, AiFailureClassifier.classify(e), startedAt);
         }
     }
 
     private ResponseEntity<String> forwardMultipartToPythonServer(String path, MultipartFile audioFile) throws Exception {
-        ByteArrayResource audioResource = new ByteArrayResource(audioFile.getBytes()) {
-            @Override
-            public String getFilename() {
-                return audioFile.getOriginalFilename();
-            }
-        };
-
+        var audioResource = AudioUpload.part(audioFile);
+        if (audioResource == null) return clientError(400);
         MultiValueMap<String, Object> multipartBody = new LinkedMultiValueMap<>();
         multipartBody.add("audio_file", audioResource);
 
@@ -248,19 +248,80 @@ public class AiController {
             .body(body);
     }
 
+    private JsonNode parseJson(String body) throws JsonProcessingException {
+        return objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(body);
+    }
+
+    private boolean isValidRequest(AiEndpoint endpoint, JsonNode node) {
+        if (!node.isObject()) return false;
+        if (endpoint != AiEndpoint.SUPPLEMENT) {
+            return node.size() == 1 && validText(node.path("text"), 4000);
+        }
+        if (!validText(node.path("question"), 4000)) return false;
+        if (!node.has("history")) return node.size() == 1;
+        if (node.size() != 2) return false;
+        JsonNode history = node.get("history");
+        if (history.isNull()) return true;
+        if (!history.isArray() || history.size() > 12) return false;
+        for (JsonNode turn : history) {
+            String role = turn.path("role").asText();
+            if (turn.size() != 2 || !("user".equals(role) || "assistant".equals(role))
+                || !validText(turn.path("content"), 2000)) return false;
+        }
+        return true;
+    }
+
+    private boolean validText(JsonNode node, int maxLength) {
+        return node.isTextual() && !node.textValue().isBlank() && node.textValue().length() <= maxLength;
+    }
+
     private boolean isValidEndpointResponse(AiEndpoint endpoint, String body) {
         try {
-            JsonNode root = objectMapper.readTree(body);
+            JsonNode root = parseJson(body);
             return switch (endpoint) {
-                case QUICKLOG -> root.has("diet_logs") && root.has("overall_summary");
-                case DIET -> root.has("items");
-                case SUPPLEMENT -> root.has("answer");
-                case STT -> root.has("text") && root.has("status");
-                case ROUTINE -> root.has("generationStatus") && root.has("routineBlocks");
+                case QUICKLOG -> root.path("diet_logs").isArray() && root.path("overall_summary").isTextual()
+                    && (!root.has("workout_logs") || root.path("workout_logs").isArray());
+                case DIET -> validDietItems(root.path("items"));
+                case SUPPLEMENT -> validText(root.path("answer"), 32000)
+                    && (!root.hasNonNull("sources") || root.path("sources").isArray());
+                case STT -> root.path("text").isTextual() && switch (root.path("status").asText()) {
+                    case "success", "unavailable" -> true;
+                    default -> false;
+                };
             };
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             return false;
         }
+    }
+
+    private boolean validDietItems(JsonNode items) {
+        if (!items.isArray()) return false;
+        for (JsonNode item : items) {
+            if (!validText(item.path("food_name"), 255)) return false;
+            for (String field : new String[]{"unit", "source", "time_of_day", "meal_type"}) {
+                if (item.hasNonNull(field) && !item.get(field).isTextual()) return false;
+            }
+            for (String field : new String[]{"amount", "kcal", "protein_g", "carbs_g", "fat_g"}) {
+                if (item.hasNonNull(field) && (!item.get(field).isNumber()
+                    || !Double.isFinite(item.get(field).doubleValue()) || item.get(field).doubleValue() < 0)) return false;
+            }
+        }
+        return true;
+    }
+
+    private ResponseEntity<String> upstreamError(AiEndpoint endpoint, RestClientResponseException e) {
+        int status = e.getStatusCode().value();
+        return switch (status) {
+            case 400, 413, 415, 422, 429 -> clientError(status);
+            default -> fallback(endpoint, AiFailureClassifier.classify(e));
+        };
+    }
+
+    private ResponseEntity<String> clientError(int status) {
+        String code = status == 429 ? "AI_RATE_LIMIT" : "INVALID_AI_INPUT";
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON)
+            .body("{\"status\":" + status + ",\"code\":\"" + code + "\"}");
     }
 
     private ResponseEntity<String> fallback(AiEndpoint endpoint, StatusReasonCode reason) {
@@ -281,7 +342,6 @@ public class AiController {
             case DIET -> fallbackResponseFactory.diet(reason);
             case SUPPLEMENT -> fallbackResponseFactory.supplement(reason);
             case STT -> fallbackResponseFactory.stt(reason);
-            case ROUTINE -> fallbackResponseFactory.routine(reason);
         };
 
         return ResponseEntity.ok()
@@ -290,7 +350,6 @@ public class AiController {
     }
 
     private enum AiEndpoint {
-        ROUTINE("generate-routine"),
         QUICKLOG("parse-log"),
         DIET("parse-diet"),
         SUPPLEMENT("supplement-chat"),

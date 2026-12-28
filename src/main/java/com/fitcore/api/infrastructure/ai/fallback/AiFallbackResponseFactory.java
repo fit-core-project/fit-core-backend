@@ -31,6 +31,7 @@ public class AiFallbackResponseFactory {
     public String quicklog(StatusReasonCode reason) {
         return toJson(Map.of(
             "diet_logs", List.of(),
+            "workout_logs", List.of(),
             "overall_summary", "\u0041\u0049 \uc11c\ubc84\uac00 \ub2eb\ud600 \uc788\uc5b4 \uae30\ubcf8 \ud30c\uc2f1\uc73c\ub85c \ucc98\ub9ac\ud588\uc2b5\ub2c8\ub2e4.",
             "status", "fallback",
             "fallback_reason", reason.name()
@@ -52,20 +53,6 @@ public class AiFallbackResponseFactory {
             "status", "unavailable",
             "message", "\u0041\u0049 \uc74c\uc131 \uc778\uc2dd \uc11c\ubc84\uac00 \ud604\uc7ac \ub2eb\ud600 \uc788\uc5b4 \ud14d\uc2a4\ud2b8 \uc785\ub825\uc744 \uc0ac\uc6a9\ud574 \uc8fc\uc138\uc694.",
             "fallbackReason", reason.name()
-        ));
-    }
-
-    public String routine(StatusReasonCode reason) {
-        return toJson(Map.of(
-            "routineDraftId", "fallback-ai-proxy",
-            "generationStatus", "fallback",
-            "statusReasonCode", reason.name(),
-            "isFallback", true,
-            "totalEstimatedTime", 30,
-            "summaryTitle", "\uae30\ubcf8 \uc6b4\ub3d9 \ub8e8\ud2f4",
-            "rationaleSummary", List.of(AI_DOWN_MESSAGE),
-            "warnings", List.of("\u0041\u0049 \uc11c\ubc84 \uc5f0\uacb0 \uc2e4\ud328\ub85c \uac1c\uc778\ud654 \uc815\ud655\ub3c4\uac00 \uc81c\ud55c\ub429\ub2c8\ub2e4."),
-            "routineBlocks", List.of()
         ));
     }
 

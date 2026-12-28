@@ -95,6 +95,32 @@ class WithdrawnUserTokenIntegrationTest {
             .andExpect(status().isOk());
     }
 
+    @Test
+    void oldAuthoritiesInTokenDoNotOverrideCurrentRole() throws Exception {
+        UserProfileEntity user = userRepository.saveAndFlush(UserProfileEntity.builder()
+            .email(UUID.randomUUID() + "@fitcore.test")
+            .status(UserStatus.ACTIVE)
+            .build());
+        String token = tokenProvider.createToken(new UsernamePasswordAuthenticationToken(
+            new PrincipalDetails(user), null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))), null);
+        mockMvc.perform(get("/api/admin/exercises").header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + token))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void suspendedAccountCannotContinueToUseAnIssuedToken() throws Exception {
+        UserProfileEntity user = userRepository.saveAndFlush(UserProfileEntity.builder()
+            .email(UUID.randomUUID() + "@fitcore.test").status(UserStatus.BANNED).build());
+        mockMvc.perform(get("/api/profile/me").header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + issueToken(user)))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void expiredSessionDoesNotRedirectApiRequestsToAnHtmlLogin() throws Exception {
+        mockMvc.perform(get("/api/profile/me").accept(MediaType.APPLICATION_JSON))
+            .andExpect(status().isUnauthorized());
+    }
+
     private String issueToken(UserProfileEntity user) {
         var authentication = new UsernamePasswordAuthenticationToken(
             new PrincipalDetails(user),

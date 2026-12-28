@@ -4,6 +4,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -32,7 +38,6 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     protected ResponseEntity<ErrorResponse> handleValidationException(MethodArgumentNotValidException e) {
-        log.error("ValidationException: {}", e.getMessage());
         String message = e.getBindingResult().getFieldErrors().stream()
             .map(error -> error.getField() + ": " + error.getDefaultMessage())
             .distinct()
@@ -48,7 +53,6 @@ public class GlobalExceptionHandler {
     // Spring 6.1+: report it as 400 with the element index ("[2] kcal: ...") instead of a 500.
     @ExceptionHandler(HandlerMethodValidationException.class)
     protected ResponseEntity<ErrorResponse> handleMethodValidationException(HandlerMethodValidationException e) {
-        log.error("MethodValidationException: {}", e.getMessage());
         String message = e.getParameterValidationResults().stream()
             .flatMap(result -> result.getResolvableErrors().stream().map(error -> {
                 String index = result.getContainerIndex() != null ? "[" + result.getContainerIndex() + "] " : "";
@@ -67,7 +71,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ProgramException.class)
     protected ResponseEntity<ErrorResponse> handleProgramException(ProgramException e) {
-        log.error("ProgramException: {}", e.getMessage());
+        log.warn("event=program_error code={}", e.getCode());
         ErrorResponse response = ErrorResponse.builder()
             .status(e.getStatus().value())
             .error(e.getStatus().name())
@@ -77,10 +81,35 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(e.getStatus()).body(response);
     }
 
-    // 2. 일반적인 모든 예외(Exception) 처리 (최후의 보루)
+    @ExceptionHandler({HttpMessageNotReadableException.class, MissingServletRequestParameterException.class,
+        MethodArgumentTypeMismatchException.class, MissingServletRequestPartException.class, MultipartException.class})
+    protected ResponseEntity<ErrorResponse> handleMalformedRequest(Exception e) {
+        return ResponseEntity.badRequest().body(ErrorResponse.of(ErrorCode.INVALID_INPUT_VALUE));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    protected ResponseEntity<ErrorResponse> handleUploadLimit(MaxUploadSizeExceededException e) {
+        return ResponseEntity.status(413).body(ErrorResponse.of(ErrorCode.PAYLOAD_TOO_LARGE));
+    }
+
+    // Spring MVC's standard 4xx errors must not leak details or turn into 500s.
+    @ExceptionHandler(org.springframework.web.ErrorResponseException.class)
+    protected ResponseEntity<ErrorResponse> handleResponseError(org.springframework.web.ErrorResponseException e) {
+        return safeError(e.getStatusCode().value());
+    }
+
+    private ResponseEntity<ErrorResponse> safeError(int status) {
+        return ResponseEntity.status(status).body(ErrorResponse.builder()
+            .status(status).code("HTTP_" + status).error("HTTP_ERROR")
+            .message("요청을 처리할 수 없습니다.").build());
+    }
+
     @ExceptionHandler(Exception.class)
     protected ResponseEntity<ErrorResponse> handleException(Exception e) {
-        log.error("Unhandled Exception: ", e);
+        if (e instanceof org.springframework.web.ErrorResponse error && error.getStatusCode().is4xxClientError()) {
+            return safeError(error.getStatusCode().value());
+        }
+        log.error("event=unhandled_error type={}", e.getClass().getSimpleName());
 
         ErrorResponse response = ErrorResponse.builder()
             .status(HttpStatus.INTERNAL_SERVER_ERROR.value())

@@ -98,6 +98,9 @@ public class CustomOAuth2UserService extends DefaultOAuth2UserService {
             }
         }
 
+        if (user.getStatus() != UserStatus.ACTIVE) {
+            throw new OAuth2AuthenticationException("inactive_account");
+        }
         return new PrincipalDetails(user, oAuth2User.getAttributes());
     }
 

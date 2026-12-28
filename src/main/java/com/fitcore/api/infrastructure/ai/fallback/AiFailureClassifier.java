@@ -5,8 +5,6 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 
 import org.springframework.http.converter.HttpMessageConversionException;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -18,6 +16,12 @@ public final class AiFailureClassifier {
     }
 
     public static StatusReasonCode classify(Throwable throwable) {
+        if (throwable instanceof RestClientResponseException remote) {
+            return switch (remote.getStatusCode().value()) {
+                case 408, 504 -> StatusReasonCode.ai_timeout;
+                default -> StatusReasonCode.ai_remote_error;
+            };
+        }
         Throwable root = rootCause(throwable);
         String message = safeMessage(throwable) + " " + safeMessage(root);
 
@@ -32,13 +36,8 @@ public final class AiFailureClassifier {
         if (root instanceof UnknownHostException) {
             return StatusReasonCode.ai_server_unavailable;
         }
-        if (throwable instanceof HttpServerErrorException || throwable instanceof HttpClientErrorException) {
-            return StatusReasonCode.ai_remote_error;
-        }
-        if (throwable instanceof RestClientResponseException) {
-            return StatusReasonCode.ai_remote_error;
-        }
-        if (throwable instanceof HttpMessageConversionException || root instanceof JsonProcessingException) {
+        if (throwable instanceof HttpMessageConversionException || root instanceof JsonProcessingException
+            || root instanceof tools.jackson.core.JacksonException) {
             return StatusReasonCode.ai_schema_mismatch;
         }
         if (throwable instanceof ResourceAccessException) {

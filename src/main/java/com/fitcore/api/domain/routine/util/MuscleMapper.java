@@ -4,12 +4,36 @@ import com.fitcore.api.domain.routine.dto.Doms;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 
 public final class MuscleMapper {
 
     private MuscleMapper() {}
+
+    /** Mirror engines/candidate_ranker.py pain_trigger_tokens for local catalog checks only.
+     * Keep the original pain input and spreadsheet slugs unchanged on the wire. */
+    public static Set<String> painTriggers(Set<String> areas) {
+        Set<String> triggers = new HashSet<>();
+        for (String area : areas) {
+            String part = area.strip().toLowerCase(Locale.ROOT).replace('_', '-').replace(' ', '-');
+            triggers.add(part);
+            switch (part) {
+                case "shoulder", "shoulders", "어깨" -> triggers.addAll(List.of("shoulder", "shoulders", "front-deltoids", "back-deltoids"));
+                case "knee", "knees", "무릎" -> triggers.addAll(List.of("knee", "knees"));
+                case "wrist", "wrists", "손목" -> triggers.addAll(List.of("wrist", "wrists", "forearm"));
+                case "elbow", "elbows", "팔꿈치" -> triggers.addAll(List.of("elbow", "elbows", "biceps", "triceps", "forearm"));
+                case "hip", "hips", "고관절" -> triggers.addAll(List.of("hip", "hips", "gluteal", "adductor", "abductors"));
+                case "lowerback", "허리" -> triggers.add("lower-back");
+                case "back", "등" -> triggers.addAll(List.of("upper-back", "lower-back"));
+                case "ankle", "ankles", "발목" -> triggers.addAll(List.of("ankle", "ankles", "calves"));
+            }
+        }
+        return triggers;
+    }
 
     public static int mapLevelToInt(String level) {
         return switch (level.toLowerCase()) {

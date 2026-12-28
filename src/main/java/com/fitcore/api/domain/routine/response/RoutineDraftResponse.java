@@ -41,7 +41,7 @@ public class RoutineDraftResponse {
             .build();
     }
 
-    private static int resolveTotalEstimatedTime(AiRoutineResponse res) {
+    public static int resolveTotalEstimatedTime(AiRoutineResponse res) {
         if (res.getTotalEstimatedTime() != null && res.getTotalEstimatedTime() > 0) {
             return res.getTotalEstimatedTime();
         }

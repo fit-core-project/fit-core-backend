@@ -15,6 +15,8 @@ import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Objects;
+import com.fitcore.api.domain.nutrition.request.DietLogUpdateRequest;
 
 import org.hibernate.annotations.SoftDelete;
 import org.hibernate.annotations.UuidGenerator;
@@ -81,4 +83,25 @@ public class DietLogEntity extends BaseDeleteEntity {
 
     @Column(name = "source", nullable = false, length = 20)
     private String source;
+
+    public void edit(DietLogUpdateRequest edit, LocalDateTime time, int calories) {
+        boolean sameGrams = amountG == null ? edit.getAmountG() == null
+            : edit.getAmountG() != null && amountG.compareTo(edit.getAmountG()) == 0;
+        // The edit form has no micronutrient fields. Preserve them for the same food and portion.
+        if (!Objects.equals(foodName, edit.getFoodName()) || !sameGrams || !Objects.equals(amountRaw, edit.getAmountRaw())) {
+            sugarG = null;
+            fiberG = null;
+            sodiumMg = null;
+        }
+        foodName = edit.getFoodName();
+        mealType = edit.getMealType();
+        loggedAt = time;
+        amountG = edit.getAmountG();
+        amountRaw = edit.getAmountRaw();
+        kcal = calories;
+        proteinG = edit.getProteinG();
+        carbsG = edit.getCarbsG();
+        fatG = edit.getFatG();
+        source = "manual";
+    }
 }

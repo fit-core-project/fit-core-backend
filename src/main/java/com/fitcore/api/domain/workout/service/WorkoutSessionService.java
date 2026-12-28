@@ -1,14 +1,15 @@
 package com.fitcore.api.domain.workout.service;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +43,6 @@ import com.fitcore.api.global.common.util.SecurityUtils;
 import com.fitcore.api.global.error.ErrorCode;
 import com.fitcore.api.global.error.exception.BusinessException;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
@@ -63,7 +63,13 @@ public class WorkoutSessionService {
     public WorkoutSessionResponse createWorkoutSession(WorkoutSessionRequest request) {
         String userId = securityUtils.getCurrentUserId();
 
-        log.info("Creating workout session for user: {} request: {}", userId, request);
+        record SetPosition(int exerciseOrder, int setIndex) {}
+        Set<SetPosition> positions = new HashSet<>();
+        for (var set : request.getSets()) {
+            if (!positions.add(new SetPosition(set.getExerciseOrder(), set.getSetIndex()))) {
+                throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+            }
+        }
 
         validateSourceRoutineFinal(request.getSourceRoutineFinalId(), userId);
 
@@ -122,6 +128,11 @@ public class WorkoutSessionService {
     }
 
     private void updateDomsAfterWorkout(String userId, WorkoutSessionRequest request) {
+        LocalDate workoutDate = request.getWorkoutDate();
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        // The condition view expires DOMS after two days. A backfill isn't a new workout today.
+        if (workoutDate.isAfter(today) || workoutDate.isBefore(today.minusDays(1))) return;
+
         Set<Long> exerciseIds = request.getSets().stream()
             .map(s -> {
                 try { return Long.parseLong(s.getExerciseId()); }
@@ -139,25 +150,29 @@ public class WorkoutSessionService {
 
         if (workedMuscles.isEmpty()) return;
 
-        userRepository.findById(userId).ifPresent(user -> {
-            LocalDate today = LocalDate.now();
+        userRepository.findForUpdateByUserId(userId).ifPresent(user -> {
             Map<String, Doms> domsMap = new LinkedHashMap<>();
 
             List<Doms> existing = user.getDoms();
             if (existing != null) {
-                existing.forEach(d -> domsMap.put(d.getBodyPart(), d));
+                for (Doms entry : existing) {
+                    if (entry != null && entry.getRecordedAt() != null && !entry.getRecordedAt().isAfter(today)) {
+                        domsMap.put(entry.getBodyPart(), entry);
+                    }
+                }
             }
 
-            workedMuscles.forEach(muscle ->
+            for (String muscle : workedMuscles) {
+                Doms previous = domsMap.get(muscle);
+                if (previous != null && previous.getRecordedAt().isAfter(workoutDate)) continue;
                 domsMap.put(muscle, Doms.builder()
                     .bodyPart(muscle)
                     .level("moderate")
-                    .recordedAt(today)
-                    .build())
-            );
+                    .recordedAt(workoutDate)
+                    .build());
+            }
 
             user.updateDoms(new ArrayList<>(domsMap.values()));
-            log.info("DOMS updated for user={} muscles={}", userId, workedMuscles);
         });
     }
 
@@ -177,7 +192,6 @@ public class WorkoutSessionService {
      */
     public Page<WorkoutSessionResponse> getWorkoutSessions(Pageable pageable) {
         String userId = securityUtils.getCurrentUserId();
-        log.info("Fetching workout sessions for user: {}, page: {}", userId, pageable.getPageNumber());
 
         return sessionRepository.findByUserId(userId, pageable)
             .map(WorkoutSessionResponse::fromEntity);
@@ -187,21 +201,17 @@ public class WorkoutSessionService {
      * 세션 상세 조회
      */
     public WorkoutSessionResponse getWorkoutSessionById(String sessionId) {
-        return sessionRepository.findById(sessionId)
-            .map(WorkoutSessionResponse::fromEntity)
-            .orElseThrow(() -> new IllegalArgumentException("Session not found: " + sessionId));
+        return WorkoutSessionResponse.fromEntity(ownedSession(sessionId));
     }
 
-    /**
-     * 세션 삭제
-     */
     @Transactional
     public void deleteWorkoutSession(String sessionId) {
-        log.info("Deleting workout session: {}", sessionId);
-        if (!sessionRepository.existsById(sessionId)) {
-            throw new IllegalArgumentException("Session not found");
-        }
-        sessionRepository.deleteById(sessionId);
+        sessionRepository.delete(ownedSession(sessionId));
+    }
+
+    private WorkoutSessionEntity ownedSession(String sessionId) {
+        return sessionRepository.findByIdAndUserId(sessionId, securityUtils.getCurrentUserId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
     public List<PrResponse> getPrs() {
@@ -231,7 +241,7 @@ public class WorkoutSessionService {
 
     public List<AttendanceWeekResponse> getAttendance() {
         String userId = securityUtils.getCurrentUserId();
-        LocalDate thisMonday = LocalDate.now().with(DayOfWeek.MONDAY);
+        LocalDate thisMonday = LocalDate.now(ZoneId.of("Asia/Seoul")).with(DayOfWeek.MONDAY);
         LocalDate since = thisMonday.minusWeeks(3);
 
         List<LocalDate> workoutDates = sessionRepository.findDistinctWorkoutDatesSince(userId, since);

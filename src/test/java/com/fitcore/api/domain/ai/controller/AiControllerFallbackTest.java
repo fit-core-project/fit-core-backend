@@ -113,29 +113,56 @@ class AiControllerFallbackTest {
         fixture.server.verify();
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+        "{\"question\":\"magnesium\"", "{\"question\":\"ok\"}{}", "{\"question\":4}",
+        "{\"question\":\" \"}", "{\"question\":\"hi\",\"history\":[{\"role\":\"system\",\"content\":\"hello\"}]}",
+        "{\"question\":\"ok\",\"image_url\":\"https://example.invalid/image.jpg\"}"
+    })
+    void malformedChatNeverReachesTheProvider(String body) {
+        var fixture = controllerWithMockServer();
+        assertThat(fixture.controller.supplementChat(body).getStatusCode().value()).isEqualTo(400);
+        fixture.server.verify();
+    }
+
     @Test
-    void supplementMalformedJsonKeepsRawForwardingPolicy() throws Exception {
-        ControllerFixture fixture = controllerWithMockServer();
-        String requestBody = "{\"question\":\"magnesium\"";
-        String aiResponse = """
-            {
-              "answer": "mock answer",
-              "sources": [],
-              "mode": "full"
-            }
-            """;
+    void invalidOrOversizeInputsAreNotProxied() {
+        var fixture = controllerWithMockServer();
+        assertThat(fixture.controller.parseDiet("{\"text\":\"rice\",\"image_base64\":\"AQID\"}")
+            .getStatusCode().value()).isEqualTo(400);
+        assertThat(fixture.controller.parseLog("{\"text\":\"" + "a".repeat(4001) + "\"}")
+            .getStatusCode().value()).isEqualTo(400);
+        assertThat(fixture.controller.supplementChat("{\"question\":\"ok\",\"history\":[" +
+            "{\"role\":\"user\",\"content\":\"hi\"},".repeat(12) +
+            "{\"role\":\"user\",\"content\":\"hi\"}]}").getStatusCode().value()).isEqualTo(400);
+        fixture.server.verify();
+    }
 
-        fixture.server.expect(once(), requestTo("http://ai.test/api/ai/supplement-chat"))
-            .andExpect(method(HttpMethod.POST))
-            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-            .andExpect(content().string(requestBody))
-            .andRespond(withSuccess(aiResponse, MediaType.APPLICATION_JSON));
+    @Test
+    void wrongTypedSuccessesAreFallbacks() throws Exception {
+        var fixture = controllerWithMockServer();
+        fixture.server.expect(anything()).andRespond(withSuccess("{\"items\":[null]}", MediaType.APPLICATION_JSON));
+        fixture.server.expect(anything()).andRespond(withSuccess("{\"answer\":null}", MediaType.APPLICATION_JSON));
+        assertThat(objectMapper.readTree(fixture.controller.parseDiet("{\"text\":\"밥\"}").getBody())
+            .path("fallback_reason").asText()).isEqualTo("ai_schema_mismatch");
+        assertThat(objectMapper.readTree(fixture.controller.supplementChat("{\"question\":\"test\"}").getBody())
+            .path("mode").asText()).isEqualTo("fallback");
+        fixture.server.verify();
+    }
 
-        var response = fixture.controller.supplementChat(requestBody);
-
-        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
-        JsonNode body = objectMapper.readTree(response.getBody());
-        assertThat(body.path("mode").asText()).isEqualTo("full");
+    @Test
+    void remoteValidationAndRateLimitDoNotTurnIntoFakeSuccessOrEchoDetail() {
+        var fixture = controllerWithMockServer();
+        for (int status : new int[]{422, 429}) {
+            fixture.server.expect(anything()).andRespond(
+                org.springframework.test.web.client.response.MockRestResponseCreators.withStatus(
+                    org.springframework.http.HttpStatus.valueOf(status)).body("sensitive upstream detail"));
+        }
+        for (int status : new int[]{422, 429}) {
+            var response = fixture.controller.parseDiet("{\"text\":\"밥\"}");
+            assertThat(response.getStatusCode().value()).isEqualTo(status);
+            assertThat(response.getBody()).doesNotContain("sensitive");
+        }
         fixture.server.verify();
     }
 
@@ -169,7 +196,7 @@ class AiControllerFallbackTest {
     void sttAi500ReturnsUnavailable200() throws Exception {
         ControllerFixture fixture = controllerWithMockServer();
         fixture.server.expect(once(), anything()).andRespond(withServerError());
-        MockMultipartFile audio = new MockMultipartFile("audio_file", "voice.webm", "audio/webm", new byte[] {1, 2, 3});
+        MockMultipartFile audio = new MockMultipartFile("audio_file", "voice.webm", "audio/webm", webm());
 
         var response = fixture.controller.speechToText(audio);
 
@@ -188,13 +215,91 @@ class AiControllerFallbackTest {
         assertThat(reason).isEqualTo(StatusReasonCode.ai_connection_refused);
     }
 
+    private static byte[] webm() {
+        return new byte[]{0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, (byte) 0x87, 0x42, (byte) 0x82,
+            (byte) 0x84, 'w', 'e', 'b', 'm'};
+    }
+
+    @Test
+    void speechUsesControlledFilenameAndAudioContentType() throws Exception {
+        var fixture = controllerWithMockServer();
+        fixture.server.expect(requestTo("http://ai.test/api/ai/stt"))
+            .andExpect(req -> {
+                String body = ((org.springframework.mock.http.client.MockClientHttpRequest) req).getBodyAsString();
+                assertThat(body).contains("name=\"audio_file\"", "filename=\"audio.webm\"", "Content-Type: audio/webm")
+                    .doesNotContain("personal");
+            })
+            .andRespond(withSuccess("{\"text\":\"안녕\",\"status\":\"success\"}", MediaType.APPLICATION_JSON));
+        var response = fixture.controller.speechToText(new MockMultipartFile("audio_file", "personal.webm",
+            "audio/webm;codecs=opus", webm()));
+        assertThat(objectMapper.readTree(response.getBody()).path("text").asText()).isEqualTo("안녕");
+        fixture.server.verify();
+    }
+
+    @Test
+    void speechRejectsEmptyNonAudioAndOversizedFilesBeforeForwarding() {
+        var fixture = controllerWithMockServer();
+        for (MockMultipartFile file : java.util.List.of(
+            new MockMultipartFile("audio_file", "x.webm", "audio/webm", new byte[0]),
+            new MockMultipartFile("audio_file", "x.webm", "audio/webm", new byte[20]),
+            new MockMultipartFile("audio_file", "x.png", "image/png", webm()))) {
+            assertThat(fixture.controller.speechToText(file).getStatusCode().value()).isEqualTo(400);
+        }
+        var big = new MockMultipartFile("audio_file", "audio.webm", "audio/webm", new byte[8 * 1024 * 1024 + 1]);
+        assertThat(fixture.controller.speechToText(big).getStatusCode().value()).isEqualTo(413);
+        fixture.server.verify();
+    }
+
+    @Test
+    void healthDoesNotExposeArbitraryProviderMessages() {
+        var fixture = controllerWithMockServer();
+        fixture.server.expect(anything()).andRespond(withSuccess("{\"llm\":\"private message\"}", MediaType.APPLICATION_JSON));
+        assertThat(fixture.controller.aiHealth().getBody()).containsEntry("llm", "unknown");
+    }
+
+    @Test
+    void htmlOrOfflineHealthCannotLookLikeAnAvailableAi() {
+        var fixture = controllerWithMockServer();
+        fixture.server.expect(anything()).andRespond(withSuccess("<html>Loading</html>", MediaType.TEXT_HTML));
+        fixture.server.expect(anything()).andRespond(withSuccess("{\"ai\":\"down\",\"llm\":\"up\"}", MediaType.APPLICATION_JSON));
+        fixture.server.expect(anything()).andRespond(withSuccess(
+            "{\"ai\":\"up\",\"llm\":\"up\",\"llmProviderEffective\":\"openai\"}", MediaType.APPLICATION_JSON));
+        assertThat(fixture.controller.aiHealth().getBody()).containsEntry("ai", "down");
+        assertThat(fixture.controller.aiHealth().getBody()).containsEntry("ai", "down");
+        assertThat(fixture.controller.aiHealth().getBody()).containsEntry("ai", "up").containsEntry("llm", "up");
+        fixture.server.verify();
+    }
+
+    @Test
+    void wrongDietUnitCannotCrashTheFrontend() throws Exception {
+        var fixture = controllerWithMockServer();
+        fixture.server.expect(anything()).andRespond(withSuccess(
+            "{\"items\":[{\"food_name\":\"rice\",\"unit\":123}]}", MediaType.APPLICATION_JSON));
+        var response = fixture.controller.parseDiet("{\"text\":\"rice\"}");
+        assertThat(objectMapper.readTree(response.getBody()).path("status").asText()).isEqualTo("fallback");
+    }
+
+    @Test
+    void recordingFromSafariIsForwardedAsMp4EvenWithWebmLabel() {
+        var fixture = controllerWithMockServer();
+        fixture.server.expect(anything()).andExpect(req -> {
+            String body = ((org.springframework.mock.http.client.MockClientHttpRequest) req).getBodyAsString();
+            assertThat(body).contains("filename=\"audio.m4a\"", "Content-Type: audio/mp4");
+        }).andRespond(withSuccess("{\"text\":\"안녕\",\"status\":\"success\"}", MediaType.APPLICATION_JSON));
+        var response = fixture.controller.speechToText(new MockMultipartFile("audio_file", "voice_record.webm",
+            "audio/webm", new byte[]{0,0,0,20,'f','t','y','p','i','s','o','m',0,0,0,0,'i','s','o','m'}));
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        fixture.server.verify();
+    }
+
     private ControllerFixture controllerWithMockServer() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://ai.test/api/ai");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         AiController controller = new AiController(
             builder.build(),
             objectMapper,
-            new AiFallbackResponseFactory(objectMapper)
+            new AiFallbackResponseFactory(objectMapper),
+            org.mockito.Mockito.mock(com.fitcore.api.domain.routine.service.RoutineService.class)
         );
         return new ControllerFixture(controller, server);
     }

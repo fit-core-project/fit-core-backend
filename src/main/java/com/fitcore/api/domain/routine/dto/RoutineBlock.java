@@ -11,6 +11,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 @Getter
 @Setter
@@ -20,8 +22,10 @@ public class RoutineBlock {
     @Min(1)
     private int order;
     @NotBlank
+    @Size(max = 128)
     private String exerciseId;
     @NotBlank
+    @Size(max = 128)
     private String exerciseName;
     private String movementPattern;
     private List<String> primaryMuscles;
@@ -29,7 +33,8 @@ public class RoutineBlock {
     private int defaultRestSec;
     @NotEmpty
     @Valid
-    private List<Prescription> prescription;
+    @Size(max = 100)
+    private List<@NotNull Prescription> prescription;
     private String exerciseRationale;
     private List<SubstitutionCandidates> substitutionCandidates;
 }

@@ -6,6 +6,7 @@ import lombok.Setter;
 import lombok.ToString;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
@@ -33,12 +34,12 @@ public class UserConditionResponse {
     }
 
     private static List<Doms> applyDecay(List<Doms> stored) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         return stored.stream()
             .filter(d -> d.getRecordedAt() != null)
             .map(d -> {
                 long days = ChronoUnit.DAYS.between(d.getRecordedAt(), today);
-                if (days >= 2) return null;
+                if (days < 0 || days >= 2) return null;
                 String effectiveLevel = days == 1 ? "mild" : "moderate";
                 return Doms.builder()
                     .bodyPart(d.getBodyPart())

@@ -5,6 +5,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
@@ -35,7 +37,9 @@ import org.springframework.test.web.servlet.MockMvc;
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
     "CORS_ALLOWED_ORIGINS=https://fit-core-demo.trycloudflare.com",
-    "app.auth.demo-token-enabled=true"
+    "app.auth.demo-token-enabled=true",
+    "ai.limits.user-per-minute=2",
+    "app.auth.demo-token-admin-enabled=true"
 })
 class SecurityConfigTest {
 
@@ -44,6 +48,57 @@ class SecurityConfigTest {
 
     @MockitoBean
     private RoutineService routineService;
+
+    @Test
+    void demoCannotReadSharedWorkoutHistoryOrUseAccountLinking() throws Exception {
+        String bearer = "Bearer " + demoToken();
+        mockMvc.perform(get("/api/workouts/recent")
+                .header(HttpHeaders.AUTHORIZATION, bearer))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/auth/set-link-mode").header(HttpHeaders.AUTHORIZATION, bearer))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void ordinaryUserCannotReadDiagnosticLogs() throws Exception {
+        mockMvc.perform(get("/api/dev/logs")
+                .with(user("member")))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void paidEndpointsShareAnAuthenticatedQuotaWithoutBlockingOtherUsers() throws Exception {
+        String payload = """
+            {"timeAvailableMin":60,"targetMuscles":["chest"],"readinessLevel":"normal","goal":"strength"}
+            """;
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/routines/generate").with(user("member-a"))
+                .contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isOk());
+        }
+        mockMvc.perform(post("/api/ai/supplement-chat").with(user("member-a"))
+                .contentType(MediaType.APPLICATION_JSON).content(""))
+            .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        mockMvc.perform(post("/api/routines/generate").with(user("member-b"))
+                .contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/health").with(user("member-a"))).andExpect(status().isOk());
+    }
+
+    @Test
+    void overlyLargeAiPayloadRejectedBeforeBinding() throws Exception {
+        mockMvc.perform(post("/api/routines/generate").with(user("large"))
+                .contentType(MediaType.APPLICATION_JSON).content(" ".repeat(131073)))
+            .andExpect(status().is(413));
+    }
+
+    @Test
+    void enablingDemoOutsideLocalCannotGrantAdminPrivileges() throws Exception {
+        mockMvc.perform(get("/api/admin/exercises").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/exercises/catalog").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/api/exercises/47/recent-record").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
+            .andExpect(status().isNotFound());
+    }
 
     private static String demoToken() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
