@@ -10,6 +10,7 @@ import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -54,6 +55,9 @@ public class CoachInquiryService {
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     /** 소문자 UUID. 대소문자만 다른 값이 DB 에서 같은 연결로 잡히지 않게 한다. */
     private static final String LINK_ID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+    /** 단위 착오처럼 사람의 하루일 수 없는 값만 거르는 넉넉한 한계다. 정상 범위나 권장량이 아니며 화면에 쓰지 않는다. */
+    private static final int MAX_DAILY_KCAL = 20_000;
+    private static final int MIN_DAILY_EXPENDITURE_KCAL = 500;
 
     private final TrainerAccess access;
     private final TrainerLinks links;
@@ -104,28 +108,38 @@ public class CoachInquiryService {
 
     private CoachInsight workoutDates(String userId, String linkId, LocalDate today) {
         LocalDate from = today.withDayOfMonth(1);
-        Map<String, LocalDate> completed = new HashMap<>();
+        Set<LocalDate> counted = new HashSet<>();
         try {
+            Map<String, LocalDate> completed = new HashMap<>();
             for (ReceivedShareView share : shares.received(userId, linkId)) {
                 if (share.itemType() != ShareItemType.WORKOUT || !within(LocalDate.parse(share.date()), from, today)) {
                     continue;
                 }
                 ShareContent content = shares.receivedOne(userId, linkId, share.shareId()).content();
-                if (completed(content)) completed.put(share.shareId(), LocalDate.parse(content.date()));
+                LocalDate date = sameDate(LocalDate.parse(share.date()), content.date());
+                if (completed(content)) completed.put(share.shareId(), date);
             }
-            // 하나씩 읽는 사이에 끝난 공유는 이미 읽었어도 뺀다.
-            completed.keySet().retainAll(
-                shares.received(userId, linkId).stream().map(ReceivedShareView::shareId).toList());
+            // 하나씩 읽는 사이에 끝난 공유는 이미 읽었어도 뺀다. 남아 있지만 날짜가 바뀌었으면 읽은 값이 낡은 것이다.
+            for (ReceivedShareView share : shares.received(userId, linkId)) {
+                LocalDate date = completed.get(share.shareId());
+                if (date != null) counted.add(sameDate(date, share.date()));
+            }
         } catch (RuntimeException e) {
-            // 읽는 중에 끝난 공유, 꺼진 공유 기능(둘 다 ShareException), 조회 실패를 여기서는 구분할 수 없다. 센 만큼만 답하면
-            // 일부를 전체로 보이게 하므로 답하지 않는다. 역할이나 연결이 끝난 것이면 answer 의 마지막 확인이 거절한다.
+            // 읽는 중에 끝난 공유, 꺼진 공유 기능(둘 다 ShareException), 조회 실패, 어긋난 날짜를 여기서는 구분하지 않는다. 센
+            // 만큼만 답하면 일부를 전체로 보이게 하므로 답하지 않는다. 역할이나 연결이 끝난 것이면 answer 의 마지막 확인이 거절한다.
             return CoachInsight.unavailable(Topic.WORKOUT_DATES, from, today, WORKOUT_SOURCE,
                 "지금은 공유 기록을 확인할 수 없어 계산하지 않았어요.");
         }
-        return completed.isEmpty()
+        return counted.isEmpty()
             ? CoachInsight.unavailable(Topic.WORKOUT_DATES, from, today, WORKOUT_SOURCE,
                 "지금 공유 중인 이번 달 완료 운동 기록이 없어 셀 수 없어요. 운동을 하지 않았다는 뜻은 아니에요.")
-            : CoachInsight.workouts(from, today, WORKOUT_SOURCE, completed.values());
+            : CoachInsight.workouts(from, today, WORKOUT_SOURCE, counted);
+    }
+
+    /** 같은 공유의 날짜가 서로 다르면 어느 쪽이 맞는지 알 수 없다. 기간은 목록의 날짜로 봤으므로 내용의 날짜를 그냥 쓰지 않는다. */
+    private static LocalDate sameDate(LocalDate expected, String actual) {
+        if (!expected.equals(LocalDate.parse(actual))) throw new IllegalStateException("conflicting workout dates");
+        return expected;
     }
 
     /**
@@ -212,6 +226,8 @@ public class CoachInquiryService {
                 && !now.isBefore(item.approvedAt()) && now.isBefore(item.expiresAt());
             // 그날이 끝나기 전에 승인한 값은 하루 전체가 아니다. 거짓은 아니므로 그 값만 뺀다.
             if (item.approvedAt().isBefore(item.date().plusDays(1).atStartOfDay(KST).toInstant())) continue;
+            trusted &= item.kcal() <= MAX_DAILY_KCAL
+                && (item.kind() != Kind.TOTAL_EXPENDITURE_ESTIMATE || item.kcal() >= MIN_DAILY_EXPENDITURE_KCAL);
             // 같은 날 같은 종류가 둘이면 어느 쪽이 맞는지 알 수 없다.
             trusted &= days.computeIfAbsent(item.date(), date -> new EnumMap<>(Kind.class))
                 .putIfAbsent(item.kind(), item.kcal()) == null;
