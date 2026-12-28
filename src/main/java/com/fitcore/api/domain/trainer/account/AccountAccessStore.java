@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.account.AccountViews.AccountQueryType;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminAccountSummary;
+import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
 import com.fitcore.api.domain.user.enums.UserStatus;
 
 /**
@@ -38,6 +39,7 @@ class AccountAccessStore {
         "SELECT user_id, nickname, email, status, account_role, created_at FROM user_profiles";
 
     private final NamedParameterJdbcTemplate jdbc;
+    private final PrivacyConsentService consents;
 
     record SocialIdentity(String socialAccountId, String userId) {
     }
@@ -69,6 +71,8 @@ class AccountAccessStore {
                 .addValue("epoch", after.epoch())
                 .addValue("minTokenEpoch", after.minTokenEpoch())
                 .addValue("userId", after.userId()));
+        // Invalidate the associated correction data in this transaction, even if the account is restored later.
+        consents.withdrawAll(before.userId());
         return after;
     }
 

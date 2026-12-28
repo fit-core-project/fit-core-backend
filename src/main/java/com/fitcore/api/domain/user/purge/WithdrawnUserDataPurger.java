@@ -56,6 +56,12 @@ public class WithdrawnUserDataPurger {
             "DELETE FROM diet_logs WHERE user_id = :userId"),
         Map.entry("nutrition_targets",
             "DELETE FROM nutrition_targets WHERE user_id = :userId"),
+        Map.entry("trainer_share_consents",
+            "DELETE FROM trainer_share_consents WHERE member_id = :userId OR trainer_id = :userId"),
+        Map.entry("trainer_privacy_consents",
+            "DELETE FROM trainer_privacy_consents WHERE user_id = :userId"),
+        Map.entry("trainer_privacy_consent_audit",
+            "DELETE FROM trainer_privacy_consent_audit WHERE user_id = :userId"),
         Map.entry("trainer_applications",
             "DELETE FROM trainer_applications WHERE user_id = :userId"),
         // 관리 이력은 남기고 사용자 식별자만 지운다.
