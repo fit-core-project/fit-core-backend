@@ -21,12 +21,15 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
+
 /**
  * V24 두 테이블의 SQL 과 예약 잠금. 누가 볼 수 있는지는 판단하지 않는다.
  *
  * <p>잠금 순서는 MembershipStore, CoachingGate 와 같은 계정(ID 순), 연결이고, 그다음이 PT 참가자(ID 순)와 일정이다.
  *
- * <p>JPA 로 잠그다 실패해도 JDBC 와 같은 Spring 예외가 나오도록 Repository 로 둔다.
+ * <p>JPA 로 잠그다 실패해도 JDBC 와 같은 Spring 예외가 나오도록 Repository 로 둔다. JDBC 로 잠그는 문장은 PtSessionLocks
+ * 로 감싼다. 그러지 않으면 MariaDB 의 잠금 대기 시간 초과가 409 가 아니라 500 이 된다.
  */
 @Repository
 @RequiredArgsConstructor
@@ -60,8 +63,9 @@ class PtAppointmentStore {
                 .setParameter("userId", userId)
                 .setLockMode(LockModeType.PESSIMISTIC_READ)
                 .getResultList());
-        jdbc.queryForList("SELECT link_id FROM trainer_links WHERE link_id = :linkId FOR UPDATE",
-            new MapSqlParameterSource("linkId", linkId), String.class);
+        PtSessionLocks.acquire(() -> jdbc.queryForList(
+            "SELECT link_id FROM trainer_links WHERE link_id = :linkId FOR UPDATE",
+            new MapSqlParameterSource("linkId", linkId), String.class));
     }
 
     /**
@@ -71,17 +75,17 @@ class PtAppointmentStore {
     void lockParticipants(String trainerId, String memberId) {
         Stream.of(trainerId, memberId).sorted().forEach(userId -> {
             MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
-            jdbc.update("INSERT INTO trainer_pt_participants (user_id) VALUES (:userId)"
-                + " ON DUPLICATE KEY UPDATE user_id = user_id", params);
-            jdbc.queryForList("SELECT user_id FROM trainer_pt_participants WHERE user_id = :userId FOR UPDATE",
-                params, String.class);
+            PtSessionLocks.acquire(() -> jdbc.update("INSERT INTO trainer_pt_participants (user_id) VALUES (:userId)"
+                + " ON DUPLICATE KEY UPDATE user_id = user_id", params));
+            PtSessionLocks.acquire(() -> jdbc.queryForList(
+                "SELECT user_id FROM trainer_pt_participants WHERE user_id = :userId FOR UPDATE", params, String.class));
         });
     }
 
     /** 참가자 잠금 없이 이 행만 잠그는 다른 모듈도 기다린다. 끝났는지는 이 잠금을 얻은 뒤의 시각으로 판단해야 한다. */
     Optional<Appointment> lockAppointment(String linkId, String id) {
-        return jdbc.query(SELECT + " AND appointment_id = :id FOR UPDATE",
-            new MapSqlParameterSource("linkId", linkId).addValue("id", id), (rs, row) -> read(rs)).stream().findFirst();
+        return PtSessionLocks.acquire(() -> jdbc.query(SELECT + " AND appointment_id = :id FOR UPDATE",
+            new MapSqlParameterSource("linkId", linkId).addValue("id", id), (rs, row) -> read(rs))).stream().findFirst();
     }
 
     // ---- 조회 ----
