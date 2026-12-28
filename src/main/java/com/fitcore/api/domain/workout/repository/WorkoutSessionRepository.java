@@ -17,11 +17,16 @@ public interface WorkoutSessionRepository extends JpaRepository<WorkoutSessionEn
 
     Page<WorkoutSessionEntity> findByUserId(String userId, Pageable pageable);
 
-    @Query("SELECT DISTINCT s.workoutDate FROM WorkoutSessionEntity s " +
-           "WHERE s.userId = :userId AND s.workoutDate >= :since " +
-           "ORDER BY s.workoutDate ASC")
-    List<LocalDate> findDistinctWorkoutDatesSince(
+    // Only dates with at least one recorded set. The caller supplies the authorized owner and calendar window.
+    @Query("""
+        select distinct s.workoutDate from WorkoutSessionEntity s join s.workoutSets ws
+        where s.userId = :userId and s.workoutDate between :since and :through
+          and ws.setIndex >= 1 and ws.reps > 0
+        order by s.workoutDate
+        """)
+    List<LocalDate> findCompletedWorkoutDates(
         @Param("userId") String userId,
-        @Param("since") LocalDate since
+        @Param("since") LocalDate since,
+        @Param("through") LocalDate through
     );
 }

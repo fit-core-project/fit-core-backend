@@ -241,10 +241,11 @@ public class WorkoutSessionService {
 
     public List<AttendanceWeekResponse> getAttendance() {
         String userId = securityUtils.getCurrentUserId();
-        LocalDate thisMonday = LocalDate.now(ZoneId.of("Asia/Seoul")).with(DayOfWeek.MONDAY);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        LocalDate thisMonday = today.with(DayOfWeek.MONDAY);
         LocalDate since = thisMonday.minusWeeks(3);
 
-        List<LocalDate> workoutDates = sessionRepository.findDistinctWorkoutDatesSince(userId, since);
+        List<LocalDate> workoutDates = sessionRepository.findCompletedWorkoutDates(userId, since, today);
         Integer targetDays = userComponent.findById()
             .map(UserProfileEntity::getTrainingDaysPerWeek)
             .orElse(null);

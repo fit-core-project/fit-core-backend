@@ -8,7 +8,11 @@ import lombok.Setter;
 
 import java.time.LocalDate;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.OptBoolean;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -16,12 +20,27 @@ import jakarta.validation.constraints.Min;
 
 @Getter
 @Setter
-@NoArgsConstructor
+@NoArgsConstructor(onConstructor_ = @JsonCreator)
 @AllArgsConstructor
 @Builder
 public class BodyComposition {
-    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd")
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "uuuu-MM-dd", lenient = OptBoolean.FALSE)
     private LocalDate measuredAt;
+
+    /** Optional score transcribed from a report. Never inferred from body measurements. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Min(1) @Max(200)
+    private Integer inBodyScore;
+
+    @JsonSetter("inBodyScore")
+    public void setInBodyScore(Object score) {
+        // Jackson's default Integer coercion truncates fractional input.
+        if (score != null && !(score instanceof Integer)) {
+            throw new IllegalArgumentException("inBodyScore must be an integer");
+        }
+        this.inBodyScore = (Integer) score;
+    }
+
     private String source;
     private String sourceVendor;
     @DecimalMin(value = "20.0", message = "bodyWeightKg must be greater than or equal to 20 kg")

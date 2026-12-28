@@ -6,6 +6,8 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.HashSet;
 import java.util.List;
 
 import com.fitcore.api.domain.user.dto.BodyComposition;
@@ -15,7 +17,9 @@ import com.fitcore.api.domain.user.enums.ExperienceLevel;
 import com.fitcore.api.domain.user.enums.Gender;
 import com.fitcore.api.domain.user.enums.GoalType;
 import com.fitcore.api.domain.user.enums.SplitType;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -68,4 +72,18 @@ public class UserProfileUpdateRequest {
     @Valid
     @Size(max = 1000)
     private List<@NotNull BodyComposition> bodyCompositionSnapshot;
+
+    @JsonIgnore
+    @AssertTrue(message = "점수는 측정일별로 하나만 저장할 수 있으며, 측정일은 오늘까지 입력할 수 있습니다.")
+    public boolean isScoreHistoryValid() {
+        if (bodyCompositionSnapshot == null) return true;
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        var scoredDates = new HashSet<LocalDate>();
+        for (BodyComposition record : bodyCompositionSnapshot) {
+            if (record == null || record.getInBodyScore() == null) continue;
+            LocalDate date = record.getMeasuredAt();
+            if (date == null || date.isAfter(today) || !scoredDates.add(date)) return false;
+        }
+        return true;
+    }
 }

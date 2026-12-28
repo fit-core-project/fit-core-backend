@@ -63,6 +63,13 @@ public class UserService {
         UserProfileEntity user = userRepository.findForUpdateByUserId(userId)
             .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
 
+        if (request.getNickname() != null) {
+            String nickname = normalizeNickname(request.getNickname());
+            if (!nickname.equals(user.getNickname()) && userRepository.nicknameTakenByOther(userId, nickname)) {
+                throw new BusinessException(ErrorCode.DUPLICATE_NICKNAME);
+            }
+            request.setNickname(nickname);
+        }
         user.updateProfile(request);
 
         return getMyProfile();
@@ -84,6 +91,14 @@ public class UserService {
     }
 
     public boolean checkNicknameDuplicate(String nickname) {
-        return userRepository.existsByNickname(nickname);
+        return userRepository.nicknameTakenByOther(securityUtils.getCurrentUserId(), normalizeNickname(nickname));
+    }
+
+    private String normalizeNickname(String raw) {
+        String nickname = raw.strip();
+        if (nickname.isBlank() || nickname.length() > 255) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+        }
+        return nickname;
     }
 }
