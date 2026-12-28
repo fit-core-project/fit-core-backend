@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fitcore.api.domain.trainer.sessions.PtSessionAppointments;
+import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
 
 /**
  * V25 횟수 원장이 V24 예약을 읽고 잠그는 운영 구현. V24 테이블을 읽기만 한다.
@@ -51,8 +52,8 @@ class PtSessionBridge implements PtSessionAppointments {
 
     @Override
     public Optional<Appointment> lock(String linkId, String appointmentId) {
-        return jdbc.query(SELECT + " AND appointment_id = :id FOR UPDATE",
-            new MapSqlParameterSource("linkId", linkId).addValue("id", appointmentId), (rs, row) -> read(rs))
+        return PtSessionLocks.acquire(() -> jdbc.query(SELECT + " AND appointment_id = :id FOR UPDATE",
+            new MapSqlParameterSource("linkId", linkId).addValue("id", appointmentId), (rs, row) -> read(rs)))
             .stream().findFirst();
     }
 

@@ -75,8 +75,9 @@ public class PtSessionGate {
     public Party lockTrainer(String linkId) {
         Party party = requireTrainer(linkId);
         Stream.of(party.trainerId(), party.memberId()).sorted().forEach(this::holdAccount);
-        jdbc.queryForList("SELECT link_id FROM trainer_links WHERE link_id = :linkId FOR UPDATE",
-            new MapSqlParameterSource("linkId", linkId), String.class);
+        PtSessionLocks.acquire(() -> jdbc.queryForList(
+            "SELECT link_id FROM trainer_links WHERE link_id = :linkId FOR UPDATE",
+            new MapSqlParameterSource("linkId", linkId), String.class));
         return requireTrainer(linkId);
     }
 
