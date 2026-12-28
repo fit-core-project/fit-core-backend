@@ -22,8 +22,9 @@ class ShareStore {
 
     enum EndReason { REVOKED, WITHDRAWN, EXPIRED, SOURCE_CHANGED, ACCESS_ENDED }
 
-    record Consent(String consentId, String linkId, String memberId, String trainerId,
-                   long memberEpoch, long trainerEpoch, String noticeVersion, LocalDateTime grantedAt) {
+    /** sensitiveEpoch 는 이 동의를 받을 때의 V17 민감정보 동의 세대. 공유는 자기 동의의 세대를 따른다. */
+    record Consent(String consentId, String linkId, String memberId, String trainerId, long memberEpoch,
+                   long trainerEpoch, long sensitiveEpoch, String noticeVersion, LocalDateTime grantedAt) {
     }
 
     record Share(String shareId, String consentId, String linkId, ShareItemType type, String itemId,
@@ -31,7 +32,7 @@ class ShareStore {
     }
 
     private static final String SELECT_CONSENT = "SELECT consent_id, link_id, member_id, trainer_id, member_epoch,"
-        + " trainer_epoch, notice_version, granted_at FROM trainer_share_consents";
+        + " trainer_epoch, sensitive_epoch, notice_version, granted_at FROM trainer_share_consents";
     private static final String SELECT_SHARE = "SELECT share_id, consent_id, link_id, item_type, item_id,"
         + " content_hash, approved_at, expires_at FROM trainer_shares";
     private static final String END_CONSENT = "UPDATE trainer_share_consents"
@@ -43,6 +44,19 @@ class ShareStore {
     private final NamedParameterJdbcTemplate jdbc;
 
     // ---- 동의 ----
+
+    /**
+     * V17 이 동의와 철회를 한 줄로 세우는 SERVICE 행을 함께 잠근다. 승인과 철회가 겹치면 하나가 끝난 뒤 다른 하나가
+     * 시작하므로, 철회가 커밋된 뒤에 살아 있는 공유가 새로 생기지 않는다.
+     * 허용 여부는 여기서 판단하지 않는다 (TrainerConsent 가 한다).
+     *
+     * <p>잠금 순서는 어디서나 V17 행, 공유 동의, 공유다. 공유 동의를 잠그기 전에 불러야 한다.
+     */
+    void lockSensitiveConsent(String memberId) {
+        jdbc.queryForList("SELECT purpose FROM trainer_privacy_consents"
+                + " WHERE user_id = :memberId AND purpose = 'SERVICE' FOR UPDATE",
+            new MapSqlParameterSource("memberId", memberId), String.class);
+    }
 
     /** lock 이면 같은 연결의 승인과 철회를 한 줄로 세운다. */
     Optional<Consent> activeConsent(String linkId, boolean lock) {
@@ -63,14 +77,16 @@ class ShareStore {
 
     void insert(Consent consent) {
         jdbc.update("INSERT INTO trainer_share_consents (consent_id, link_id, active_link_id, member_id, trainer_id,"
-                + " member_epoch, trainer_epoch, notice_version, granted_at)"
-                + " VALUES (:id, :linkId, :linkId, :memberId, :trainerId, :memberEpoch, :trainerEpoch, :version, :now)",
+                + " member_epoch, trainer_epoch, sensitive_epoch, notice_version, granted_at)"
+                + " VALUES (:id, :linkId, :linkId, :memberId, :trainerId, :memberEpoch, :trainerEpoch, :sensitiveEpoch,"
+                + " :version, :now)",
             new MapSqlParameterSource("id", consent.consentId())
                 .addValue("linkId", consent.linkId())
                 .addValue("memberId", consent.memberId())
                 .addValue("trainerId", consent.trainerId())
                 .addValue("memberEpoch", consent.memberEpoch())
                 .addValue("trainerEpoch", consent.trainerEpoch())
+                .addValue("sensitiveEpoch", consent.sensitiveEpoch())
                 .addValue("version", consent.noticeVersion())
                 .addValue("now", consent.grantedAt()));
     }
@@ -90,11 +106,13 @@ class ShareStore {
         return ended > 0;
     }
 
-    void withdrawAll(String memberId, LocalDateTime now) {
-        MapSqlParameterSource params = end(EndReason.WITHDRAWN, now).addValue("memberId", memberId);
-        jdbc.update(END_CONSENT + "member_id = :memberId", params);
+    /** 이 회원이 maxSensitiveEpoch 세대까지 해 둔 동의와 공유를 모든 연결에서 끝낸다. 그 뒤 세대는 건드리지 않는다. */
+    void withdrawUpTo(String memberId, long maxSensitiveEpoch, LocalDateTime now) {
+        MapSqlParameterSource params = end(EndReason.WITHDRAWN, now)
+            .addValue("memberId", memberId).addValue("maxEpoch", maxSensitiveEpoch);
+        jdbc.update(END_CONSENT + "member_id = :memberId AND sensitive_epoch <= :maxEpoch", params);
         jdbc.update(END_SHARE + "consent_id IN (SELECT consent_id FROM trainer_share_consents"
-            + " WHERE member_id = :memberId)", params);
+            + " WHERE member_id = :memberId AND sensitive_epoch <= :maxEpoch)", params);
     }
 
     // ---- 공유 ----
@@ -156,8 +174,8 @@ class ShareStore {
 
     int deleteEndedBefore(LocalDateTime cutoff) {
         MapSqlParameterSource params = new MapSqlParameterSource("cutoff", cutoff);
-        return jdbc.update("DELETE FROM trainer_shares WHERE ended_at < :cutoff", params)
-            + jdbc.update("DELETE FROM trainer_share_consents WHERE ended_at < :cutoff", params);
+        return jdbc.update("DELETE FROM trainer_share_consents WHERE ended_at < :cutoff", params)
+            + jdbc.update("DELETE FROM trainer_shares WHERE ended_at < :cutoff", params);
     }
 
     /**
@@ -189,7 +207,8 @@ class ShareStore {
     private static Consent consent(ResultSet rs) throws SQLException {
         return new Consent(rs.getString("consent_id"), rs.getString("link_id"), rs.getString("member_id"),
             rs.getString("trainer_id"), rs.getLong("member_epoch"), rs.getLong("trainer_epoch"),
-            rs.getString("notice_version"), rs.getObject("granted_at", LocalDateTime.class));
+            rs.getLong("sensitive_epoch"), rs.getString("notice_version"),
+            rs.getObject("granted_at", LocalDateTime.class));
     }
 
     private static Share share(ResultSet rs) throws SQLException {

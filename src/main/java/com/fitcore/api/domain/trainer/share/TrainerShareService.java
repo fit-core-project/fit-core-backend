@@ -31,7 +31,10 @@ import com.fitcore.api.domain.trainer.share.ShareStore.Share;
 /**
  * 공유의 규칙. 어떤 조회든 연결·역할·권한 세대·두 동의·기한·원본 해시를 그 요청에서 다시 확인한다.
  *
- * <p>READ_COMMITTED: 잠금을 얻은 뒤의 조회가 방금 커밋된 철회를 봐야 한다.
+ * <p>민감정보 동의(V17)는 지금 켜져 있는지가 아니라 동의를 받을 때의 세대가 이어지는지로 본다. 철회한 뒤 바로 다시
+ * 동의해도 세대가 달라져 이전 동의와 공유는 끝나고, 회원이 트레이너별 동의와 항목 승인을 다시 해야 한다.
+ *
+ * <p>READ_COMMITTED: 잠금을 얻은 뒤의 조회와 원본을 읽은 뒤의 재확인이 방금 커밋된 철회를 봐야 한다.
  * <br>noRollbackFor: 조회하다 발견한 끝난 공유는 404 로 답하면서도 정리한 상태를 남긴다.
  */
 @Service
@@ -58,11 +61,13 @@ public class TrainerShareService {
         Parties parties = memberLink(userId, linkId);
         if (!ShareNotice.VERSION.equals(request.noticeVersion())) throw ShareException.noticeChanged();
         LocalDateTime now = now();
+        store.lockSensitiveConsent(parties.memberId());
         Optional<Consent> current = openConsent(parties, true, now);
-        if (!gate.sensitiveAllowed(parties.memberId())) throw ShareException.sensitiveConsentRequired();
+        long sensitiveEpoch = gate.sensitiveEpoch(parties.memberId())
+            .orElseThrow(ShareException::sensitiveConsentRequired);
         if (current.isEmpty()) {
             Consent granted = new Consent(UUID.randomUUID().toString(), linkId, parties.memberId(), parties.trainerId(),
-                parties.memberEpoch(), parties.trainerEpoch(), ShareNotice.VERSION, now);
+                parties.memberEpoch(), parties.trainerEpoch(), sensitiveEpoch, ShareNotice.VERSION, now);
             try {
                 store.insert(granted);
                 current = Optional.of(granted);
@@ -93,8 +98,9 @@ public class TrainerShareService {
         Parties parties = memberLink(userId, request.linkId());
         if (!ShareNotice.VERSION.equals(request.noticeVersion())) throw ShareException.noticeChanged();
         LocalDateTime now = now();
+        store.lockSensitiveConsent(parties.memberId());
         Optional<Consent> open = openConsent(parties, true, now);
-        if (!gate.sensitiveAllowed(parties.memberId())) throw ShareException.sensitiveConsentRequired();
+        if (gate.sensitiveEpoch(parties.memberId()).isEmpty()) throw ShareException.sensitiveConsentRequired();
         Consent consent = open.orElseThrow(ShareException::consentRequired);
 
         ShareContent content = items.read(parties.memberId(), request.itemType(), request.itemId())
@@ -141,38 +147,50 @@ public class TrainerShareService {
     public ReceivedShareDetail receivedOne(String userId, String linkId, String shareId) {
         Parties parties = trainerLink(userId, linkId);
         LocalDateTime now = now();
-        return openConsent(parties, false, now)
-            .flatMap(consent -> store.activeShare(consent.consentId(), shareId))
+        Consent consent = openConsent(parties, false, now).orElseThrow(ShareException::notFound);
+        return store.activeShare(consent.consentId(), shareId)
             .flatMap(share -> open(parties, share, now))
+            .filter(open -> stillOpen(consent, parties, now))
             .map(open -> new ReceivedShareDetail(open.share().shareId(), open.share().type(),
                 iso(open.share().approvedAt()), iso(open.share().expiresAt()), open.content()))
             .orElseThrow(ShareException::notFound);
     }
 
-    // ---- TrainerShares 와 ShareSweeper 가 쓴다 ----
+    // ---- TrainerShares, ShareConsentListener, ShareSweeper 가 쓴다 ----
 
     @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
     public boolean isActive(String linkId, String shareId) {
         Parties parties = gate.parties(linkId).orElse(null);
-        if (parties == null || shareId == null || !gate.sensitiveAllowed(parties.memberId())) return false;
+        if (parties == null || shareId == null) return false;
         LocalDateTime now = now();
         return store.activeConsent(linkId, false)
-            .filter(consent -> matches(consent, parties))
-            .flatMap(consent -> store.activeShare(consent.consentId(), shareId))
-            .filter(share -> now.isBefore(share.expiresAt()))
-            .flatMap(share -> approvedContent(parties, share))
+            .filter(consent -> allowed(consent, parties))
+            .filter(consent -> store.activeShare(consent.consentId(), shareId)
+                .filter(share -> now.isBefore(share.expiresAt()))
+                .flatMap(share -> approvedContent(parties, share))
+                .isPresent())
+            // 원본을 읽는 동안 커밋된 철회도 이번 답에 반영한다.
+            .filter(consent -> allowed(consent, parties))
             .isPresent();
     }
 
     public void withdrawAll(String memberId) {
-        store.withdrawAll(memberId, now());
+        withdrawUpTo(memberId, Long.MAX_VALUE);
     }
 
-    /** 기능이 꺼져 있어도 돈다. 만료, 탈퇴, 보관 기한은 외부 컴포넌트 없이 판단할 수 있다. */
+    /** 부르는 쪽의 트랜잭션이 있으면 거기에 참여한다. */
+    public void withdrawUpTo(String memberId, long maxSensitiveEpoch) {
+        store.withdrawUpTo(memberId, maxSensitiveEpoch, now());
+    }
+
+    /**
+     * 기능이 꺼져 있어도 돈다. 만료, 탈퇴, 보관 기한은 외부 컴포넌트 없이 판단할 수 있다.
+     * 철회와 교착하지 않게 잠금 순서를 맞춘다. 공유 동의가 먼저, 공유가 나중이다.
+     */
     public int purge() {
         LocalDateTime now = now();
-        return store.endExpired(now) + store.deleteForMissingUsers()
-            + store.deleteEndedBefore(now.minusDays(ShareNotice.AUDIT_DAYS));
+        return store.deleteForMissingUsers() + store.deleteEndedBefore(now.minusDays(ShareNotice.AUDIT_DAYS))
+            + store.endExpired(now);
     }
 
     public List<String> consentIdsAfter(String lastId, int limit) {
@@ -214,20 +232,31 @@ public class TrainerShareService {
             && consent.noticeVersion().equals(ShareNotice.VERSION);
     }
 
+    /** 동의를 받을 때의 상대·권한·고지·민감정보 동의가 모두 그대로인지. 부를 때마다 민감정보 동의를 DB 에서 다시 본다. */
+    private boolean allowed(Consent consent, Parties parties) {
+        return matches(consent, parties) && gate.sensitiveAllowed(parties.memberId(), consent.sensitiveEpoch());
+    }
+
     /** 지금도 유효한 동의. 조건이 깨진 동의는 그 자리에서 끝내므로 조건이 되돌아와도 살아나지 않는다. */
     private Optional<Consent> openConsent(Parties parties, boolean lock, LocalDateTime now) {
         Optional<Consent> found = store.activeConsent(parties.linkId(), lock);
-        if (found.isEmpty()) return found;
-        if (matches(found.get(), parties) && gate.sensitiveAllowed(parties.memberId())) return found;
+        if (found.isEmpty() || allowed(found.get(), parties)) return found;
         store.endConsent(found.get().consentId(), EndReason.ACCESS_ENDED, now);
         return Optional.empty();
     }
 
-    private List<Open> openShares(Parties parties, LocalDateTime now) {
+    /** 원본을 읽는 동안 철회가 커밋됐으면 이미 읽은 내용도 내보내지 않는다. 그 사이 새로 받은 동의도 다른 동의다. */
+    private boolean stillOpen(Consent consent, Parties parties, LocalDateTime now) {
         return openConsent(parties, false, now)
-            .map(consent -> store.activeShares(consent.consentId()).stream()
-                .map(share -> open(parties, share, now)).flatMap(Optional::stream).toList())
-            .orElse(List.of());
+            .filter(current -> current.consentId().equals(consent.consentId())).isPresent();
+    }
+
+    private List<Open> openShares(Parties parties, LocalDateTime now) {
+        Optional<Consent> consent = openConsent(parties, false, now);
+        if (consent.isEmpty()) return List.of();
+        List<Open> opened = store.activeShares(consent.get().consentId()).stream()
+            .map(share -> open(parties, share, now)).flatMap(Optional::stream).toList();
+        return stillOpen(consent.get(), parties, now) ? opened : List.of();
     }
 
     private Optional<Open> open(Parties parties, Share share, LocalDateTime now) {
@@ -251,7 +280,7 @@ public class TrainerShareService {
     private ConsentView view(Parties parties, Optional<Consent> consent) {
         return new ConsentView(parties.linkId(), consent.isPresent(),
             consent.map(granted -> iso(granted.grantedAt())).orElse(null),
-            gate.sensitiveAllowed(parties.memberId()), ShareNotice.VERSION, ShareNotice.LINES);
+            gate.sensitiveEpoch(parties.memberId()).isPresent(), ShareNotice.VERSION, ShareNotice.LINES);
     }
 
     private static MemberShareView memberView(Open open) {

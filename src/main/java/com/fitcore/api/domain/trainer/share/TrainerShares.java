@@ -25,7 +25,10 @@ public class TrainerShares {
         }
     }
 
-    /** 회원이 민감정보 처리 동의를 철회할 때 같은 트랜잭션에서 부른다. 다시 동의해도 이전 공유는 살아나지 않는다. */
+    /**
+     * 회원의 공유를 모두 끝낸다. 다시 동의해도 이전 공유는 살아나지 않는다.
+     * 민감정보 동의 철회는 ShareConsentListener 가 이벤트를 받아 처리하므로 따로 부르지 않아도 된다.
+     */
     public void withdrawAll(String memberId) {
         service.withdrawAll(memberId);
     }

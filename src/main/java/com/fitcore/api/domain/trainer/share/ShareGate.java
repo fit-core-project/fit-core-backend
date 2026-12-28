@@ -1,6 +1,7 @@
 package com.fitcore.api.domain.trainer.share;
 
 import java.util.Optional;
+import java.util.OptionalLong;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -65,7 +66,13 @@ class ShareGate {
         return Optional.of(new Parties(linkId, memberId, trainerId, roles.epoch(memberId), roles.epoch(trainerId)));
     }
 
-    boolean sensitiveAllowed(String memberId) {
-        return ready() && consent.getObject().sensitiveAllowed(memberId);
+    /** 지금 유효한 민감정보 동의의 세대. 동의하지 않았으면 비어 있다. 새 동의를 저장할 때만 쓴다. */
+    OptionalLong sensitiveEpoch(String memberId) {
+        return ready() ? consent.getObject().sensitiveEpoch(memberId) : OptionalLong.empty();
+    }
+
+    /** 저장해 둔 세대의 민감정보 동의가 끊기지 않고 이어지는지. 철회한 뒤 바로 다시 동의했어도 false 다. */
+    boolean sensitiveAllowed(String memberId, long sensitiveEpoch) {
+        return ready() && consent.getObject().sensitiveAllowed(memberId, sensitiveEpoch);
     }
 }

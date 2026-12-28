@@ -1,10 +1,15 @@
 package com.fitcore.api.domain.trainer.share;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -16,6 +21,8 @@ import org.springframework.http.HttpStatus;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.link.TrainerLinks;
+import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
+import com.fitcore.api.domain.trainer.privacy.ConsentWithdrawnEvent;
 import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
 import com.fitcore.api.domain.trainer.share.ShareContract.ConsentRequest;
 import com.fitcore.api.domain.trainer.share.ShareContract.CreateRequest;
@@ -46,6 +53,24 @@ class TrainerShareDisabledTest {
         assertThat(gate.ready()).isTrue();
         assertThat(gate.parties(linkId)).isPresent();
         assertThat(gate.parties(linkId.toUpperCase())).isEmpty();
+        assertThat(gate.sensitiveEpoch("m")).hasValue(1L);
+        assertThat(gate.sensitiveAllowed("m", 1L)).isTrue();
+        assertThat(gate.sensitiveAllowed("m", 2L)).isFalse();
+    }
+
+    /** 꺼 둔 동안의 철회를 놓치면 다시 켰을 때 예전 공유가 남는다. */
+    @Test
+    void aSensitiveWithdrawalIsAppliedEvenWhileTheFeatureIsOff() {
+        ShareStore store = mock(ShareStore.class);
+        ShareConsentListener listener = new ShareConsentListener(
+            new TrainerShareService(gate(false, false, false, false, false), store, null));
+
+        listener.on(new ConsentWithdrawnEvent("m", ConsentPurpose.QUALITY, 9L));
+        listener.on(new ConsentWithdrawnEvent("m", ConsentPurpose.SERVICE, 9L));
+        verifyNoInteractions(store);
+
+        listener.on(new ConsentWithdrawnEvent("m", ConsentPurpose.SENSITIVE, 3L));
+        verify(store).withdrawUpTo(eq("m"), eq(3L), any());
     }
 
     private void assertClosed(ShareGate gate) {
@@ -64,7 +89,8 @@ class TrainerShareDisabledTest {
             .getStatus()).isEqualTo(HttpStatus.NOT_FOUND));
 
         assertThat(gate.parties(linkId)).isEmpty();
-        assertThat(gate.sensitiveAllowed("m")).isFalse();
+        assertThat(gate.sensitiveEpoch("m")).isEmpty();
+        assertThat(gate.sensitiveAllowed("m", 1L)).isFalse();
         assertThat(new TrainerShares(service).active(linkId, id)).isFalse();
         service.recheck(id);
     }
@@ -78,7 +104,8 @@ class TrainerShareDisabledTest {
         when(links.memberId(anyString())).thenReturn("m");
         when(links.trainerId(anyString())).thenReturn("t");
         TrainerConsent consent = mock(TrainerConsent.class);
-        when(consent.sensitiveAllowed("m")).thenReturn(true);
+        when(consent.sensitiveEpoch("m")).thenReturn(OptionalLong.of(1L));
+        when(consent.sensitiveAllowed("m", 1L)).thenReturn(true);
 
         StaticListableBeanFactory beans = new StaticListableBeanFactory();
         if (withAccess) beans.addBean("access", access);

@@ -14,6 +14,7 @@ public record QualityReport(String from, String through, int minCohort, List<Fea
                                  List<CodeCount> errorCodes) {
     }
 
+    /** 이 오류를 겪은 이용자가 minCohort 명 이상일 때만 만든다. */
     public record CodeCount(StatusReasonCode code, long count) {
     }
 

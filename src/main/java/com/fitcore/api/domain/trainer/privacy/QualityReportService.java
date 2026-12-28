@@ -4,6 +4,7 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -80,11 +81,14 @@ public class QualityReportService {
     }
 
     private QualityReport aggregate(LocalDate start, LocalDate end) {
-        Map<AiFeature, Integer> contributors = new EnumMap<>(AiFeature.class);
-        jdbc.query("SELECT feature, MAX(contributors) AS people FROM trainer_privacy_ai_contributors"
-                + " WHERE metric_date >= ? AND metric_date < ? GROUP BY feature",
-            (RowCallbackHandler) rs -> contributors.put(AiFeature.valueOf(rs.getString("feature")), rs.getInt("people")),
-            start, end);
+        // 기준 인원이 모인 오류 코드. AiQualityHook.ALL_CODES 가 있으면 기능 전체도 기준을 넘는다.
+        Map<AiFeature, Set<String>> visible = new EnumMap<>(AiFeature.class);
+        jdbc.query("SELECT feature, reason_code FROM trainer_privacy_ai_contributors"
+                + " WHERE metric_date >= ? AND metric_date < ? AND contributors >= ? GROUP BY feature, reason_code",
+            (RowCallbackHandler) rs -> visible
+                .computeIfAbsent(AiFeature.valueOf(rs.getString("feature")), key -> new HashSet<>())
+                .add(rs.getString("reason_code")),
+            start, end, PrivacyPolicy.MIN_COHORT);
 
         List<Cell> cells = jdbc.query(
             "SELECT feature, outcome, reason_code, latency_bucket, SUM(call_count) AS calls FROM trainer_privacy_ai_daily"
@@ -95,7 +99,7 @@ public class QualityReportService {
             start, end);
 
         List<QualityReport.FeatureQuality> features = Arrays.stream(AiFeature.values())
-            .map(feature -> summarize(feature, contributors.getOrDefault(feature, 0),
+            .map(feature -> summarize(feature, visible.getOrDefault(feature, Set.of()),
                 cells.stream().filter(cell -> cell.feature() == feature).toList()))
             .toList();
 
@@ -117,15 +121,15 @@ public class QualityReportService {
             features, corrections, List.copyOf(suggestions));
     }
 
-    private static QualityReport.FeatureQuality summarize(AiFeature feature, int people, List<Cell> cells) {
+    private static QualityReport.FeatureQuality summarize(AiFeature feature, Set<String> visible, List<Cell> cells) {
         long total = count(cells, cell -> true);
-        if (people < PrivacyPolicy.MIN_COHORT || total == 0) {
+        if (!visible.contains(AiQualityHook.ALL_CODES) || total == 0) {
             return new QualityReport.FeatureQuality(feature, true, null, null, null, null, null, List.of());
         }
         List<QualityReport.CodeCount> errorCodes = Arrays.stream(StatusReasonCode.values())
+            .filter(code -> visible.contains(code.name()))
             .map(code -> new QualityReport.CodeCount(code,
                 count(cells, cell -> cell.outcome() != GenerationStatus.success && cell.code() == code)))
-            .filter(error -> error.count() >= PrivacyPolicy.MIN_CODE_COUNT)
             .toList();
         return new QualityReport.FeatureQuality(feature, false, total,
             percent(count(cells, cell -> cell.outcome() == GenerationStatus.fallback), total),

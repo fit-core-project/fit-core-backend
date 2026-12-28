@@ -12,6 +12,9 @@ CREATE TABLE trainer_share_consents (
     trainer_id      CHAR(36)     NOT NULL,
     member_epoch    BIGINT       NOT NULL,
     trainer_epoch   BIGINT       NOT NULL,
+    -- 이 동의를 받을 때의 민감정보 동의 세대(V17 TrainerConsent.sensitiveEpoch).
+    -- 지금 세대와 다르면 이 동의와 여기에 딸린 공유는 모두 무효다. 공유 행에는 따로 두지 않는다.
+    sensitive_epoch BIGINT       NOT NULL,
     notice_version  VARCHAR(40)  NOT NULL,
     granted_at      DATETIME     NOT NULL,
     ended_at        DATETIME,

@@ -36,6 +36,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -78,6 +80,8 @@ class TrainerPrivacyIntegrationTest {
     private QualityReportService reportService;
     @Autowired
     private PrivacyRetentionService retentionService;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
     @Autowired
     private ApplicationEvents events;
     @MockitoBean
@@ -182,6 +186,30 @@ class TrainerPrivacyIntegrationTest {
     }
 
     @Test
+    void renewingOnlyTheServiceConsentDoesNotReviveOldShares() {
+        String user = newId();
+        grant(user, ConsentPurpose.SERVICE);
+        grant(user, ConsentPurpose.SENSITIVE);
+        long shareEpoch = trainerConsent.sensitiveEpoch(user).orElseThrow();
+
+        // SERVICE 안내문만 바뀐 상황
+        jdbc.update("UPDATE trainer_privacy_consents SET notice_version = 'old' WHERE user_id = ? AND purpose = 'SERVICE'",
+            user);
+        assertThat(trainerConsent.sensitiveAllowed(user)).isFalse();
+        assertThat(state(user, ConsentPurpose.SENSITIVE).granted()).isFalse();
+
+        grant(user, ConsentPurpose.SERVICE);
+        assertThat(trainerConsent.serviceAllowed(user)).isTrue();
+        assertThat(trainerConsent.sensitiveAllowed(user)).isFalse();
+        assertThat(events.stream(ConsentWithdrawnEvent.class))
+            .containsExactly(new ConsentWithdrawnEvent(user, ConsentPurpose.SENSITIVE, shareEpoch));
+
+        grant(user, ConsentPurpose.SENSITIVE);
+        assertThat(trainerConsent.sensitiveAllowed(user)).isTrue();
+        assertThat(trainerConsent.sensitiveAllowed(user, shareEpoch)).isFalse();
+    }
+
+    @Test
     void grantsAreLimitedPerDayButWithdrawalAlwaysWorks() {
         String user = newId();
         for (int i = 0; i < PrivacyConsentService.DAILY_GRANT_LIMIT; i++) {
@@ -229,6 +257,27 @@ class TrainerPrivacyIntegrationTest {
     }
 
     @Test
+    void correctionsAreStoredOnlyAfterTheCallersTransactionCommits() throws Exception {
+        String user = newId();
+        grant(user, ConsentPurpose.QUALITY);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+
+        transaction.executeWithoutResult(status -> {
+            hook.recordCorrections(user, AiFeature.ROUTINE, Set.of(CorrectionType.REPS_CHANGED));
+            status.setRollbackOnly();
+        });
+        transaction.executeWithoutResult(status ->
+            hook.recordCorrections(user, AiFeature.ROUTINE, Set.of(CorrectionType.REST_CHANGED)));
+
+        for (int i = 0; i < 100 && count("trainer_privacy_corrections") == 0; i++) {
+            Thread.sleep(50);
+        }
+        // 저장 스레드가 하나라 순서대로 처리한다. 롤백한 기록이 있었다면 먼저 저장됐을 것이다.
+        assertThat(jdbc.queryForList("SELECT correction_type FROM trainer_privacy_corrections", String.class))
+            .containsExactly("REST_CHANGED");
+    }
+
+    @Test
     void analyticsTablesHaveNoColumnsForIdentityOrContent() {
         assertThat(jdbc.queryForList("SELECT LOWER(column_name) FROM information_schema.columns"
             + " WHERE LOWER(table_name) IN ('trainer_privacy_ai_daily', 'trainer_privacy_ai_contributors',"
@@ -241,33 +290,40 @@ class TrainerPrivacyIntegrationTest {
 
     @Test
     void callMetricsAppearOnlyFromTenPeople() {
-        List<String> users = newIds(9);
-        for (String user : users) {
-            call(user, GenerationStatus.success, StatusReasonCode.none, LatencyBucket.LT_1S);
+        List<String> users = newIds(10);
+        for (String user : users.subList(0, 9)) {
             call(user, GenerationStatus.success, StatusReasonCode.none, LatencyBucket.LT_1S);
         }
         for (int i = 0; i < 5; i++) {
             call(users.getFirst(), GenerationStatus.fallback, StatusReasonCode.ai_timeout, LatencyBucket.GE_30S);
         }
-        call(users.getFirst(), GenerationStatus.fallback, StatusReasonCode.ai_bad_response, LatencyBucket.LT_3S);
 
-        // 24건이지만 9명
-        QualityReport.FeatureQuality small = createReport(WEDNESDAY).features().getFirst();
-        assertThat(small).isEqualTo(new QualityReport.FeatureQuality(
-            AiFeature.ROUTINE, true, null, null, null, null, null, List.of()));
-        assertThat(latestReport().testSuggestions()).isEmpty();
-
-        call(newId(), GenerationStatus.success, StatusReasonCode.none, LatencyBucket.LT_1S);
-        jdbc.update("DELETE FROM trainer_privacy_reports");
+        // 14건이지만 9명
         QualityReport report = createReport(WEDNESDAY);
-
         assertThat(report.from()).isEqualTo("2027-01-04");
         assertThat(report.through()).isEqualTo("2027-01-05");
+        assertThat(report.features()).allMatch(QualityReport.FeatureQuality::suppressed);
         assertThat(report.features().getFirst()).isEqualTo(new QualityReport.FeatureQuality(
-            AiFeature.ROUTINE, false, 25L, 24, 0, LatencyBucket.LT_1S, LatencyBucket.GE_30S,
-            List.of(new QualityReport.CodeCount(StatusReasonCode.ai_timeout, 5))));
+            AiFeature.ROUTINE, true, null, null, null, null, null, List.of()));
+
+        // 10명이 되면 기능은 보이지만, 한 명만 겪은 오류는 코드도 제안도 나오지 않는다.
+        call(users.getLast(), GenerationStatus.success, StatusReasonCode.none, LatencyBucket.LT_1S);
+        jdbc.update("DELETE FROM trainer_privacy_reports");
+        report = createReport(WEDNESDAY);
+        assertThat(report.features().getFirst()).isEqualTo(new QualityReport.FeatureQuality(
+            AiFeature.ROUTINE, false, 15L, 33, 0, LatencyBucket.LT_1S, LatencyBucket.GE_30S, List.of()));
         assertThat(report.features().subList(1, report.features().size()))
             .allMatch(QualityReport.FeatureQuality::suppressed);
+        assertThat(report.testSuggestions()).isEmpty();
+
+        // 10명이 같은 오류를 겪으면 보인다.
+        for (String user : users.subList(1, 10)) {
+            call(user, GenerationStatus.fallback, StatusReasonCode.ai_timeout, LatencyBucket.GE_30S);
+        }
+        jdbc.update("DELETE FROM trainer_privacy_reports");
+        report = createReport(WEDNESDAY);
+        assertThat(report.features().getFirst().errorCodes())
+            .containsExactly(new QualityReport.CodeCount(StatusReasonCode.ai_timeout, 14));
         assertThat(report.testSuggestions())
             .containsExactly(RegressionSuggestions.forCode(StatusReasonCode.ai_timeout));
     }

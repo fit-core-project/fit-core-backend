@@ -10,7 +10,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
-/** 공유 스위치도 V17 권한 어댑터도 없는 설치. 연결은 보이고 저장된 공유는 세지 않는다. */
+/** 공유 기능을 끈 설치. 연결은 보이고 저장된 공유는 세지 않는다. */
 @SpringBootTest(properties = "fit.trainer.enabled=true")
 class AccountDetailSharingOffTest extends AccountDetailTestSupport {
 
@@ -21,7 +21,8 @@ class AccountDetailSharingOffTest extends AccountDetailTestSupport {
         String linkId = link(trainer, member);
         String consentId = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO trainer_share_consents (consent_id, link_id, active_link_id, member_id, trainer_id,"
-                + " member_epoch, trainer_epoch, notice_version, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'v', ?)",
+                + " member_epoch, trainer_epoch, sensitive_epoch, notice_version, granted_at)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'v', ?)",
             consentId, linkId, linkId, member.userId(), trainer.userId(),
             trainerAccess.epoch(member.userId()), trainerAccess.epoch(trainer.userId()), LINKED_AT);
         jdbc.update("INSERT INTO trainer_shares (share_id, consent_id, link_id, item_type, item_id, content_hash,"

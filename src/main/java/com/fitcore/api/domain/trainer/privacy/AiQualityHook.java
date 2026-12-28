@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +20,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.routine.dto.RoutineBlock;
@@ -39,6 +41,8 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 public class AiQualityHook implements DisposableBean {
 
+    /** 기능 전체 이용자를 센 행의 reason_code. */
+    static final String ALL_CODES = "ALL";
     private static final int QUEUE_CAPACITY = 1_000;
 
     private final JdbcTemplate jdbc;
@@ -47,8 +51,8 @@ public class AiQualityHook implements DisposableBean {
     private final boolean enabled;
     private final ThreadPoolExecutor worker;
 
-    /** 오늘 기능별 이용자. 기준 인원까지만 담고 날짜가 바뀌면 비운다. */
-    private final Map<AiFeature, Set<String>> seenToday = new EnumMap<>(AiFeature.class);
+    /** 오늘 기능·오류 코드별 이용자. 기준 인원까지만 담고 날짜가 바뀌면 비운다. */
+    private final Map<String, Set<String>> seenToday = new HashMap<>();
     private LocalDate seenDay;
 
     AiQualityHook(JdbcTemplate jdbc, PlatformTransactionManager transactionManager, PrivacyAccessGate access,
@@ -79,14 +83,27 @@ public class AiQualityHook implements DisposableBean {
         submit(() -> saveCall(userId, feature, outcome, reason, LatencyBucket.of(latencyMs), day));
     }
 
-    /** 품질 개선에 동의한 회원만 저장한다. 동의하기 전에 고친 것은 저장하지 않는다. */
+    /**
+     * 품질 개선에 동의한 회원만 저장한다. 부른 시점이 동의하기 전이면 저장하지 않는다.
+     * 트랜잭션 안에서 부르면 커밋된 뒤에 저장하고, 롤백되면 버린다.
+     */
     public void recordCorrections(String userId, AiFeature feature, Set<CorrectionType> types) {
         if (skip(userId) || feature == null || types == null || types.isEmpty()) {
             return;
         }
         Set<CorrectionType> copy = Set.copyOf(types);
         Instant occurredAt = Instant.now();
-        submit(() -> saveCorrections(userId, feature, copy, occurredAt));
+        Runnable save = () -> saveCorrections(userId, feature, copy, occurredAt);
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    submit(save);
+                }
+            });
+        } else {
+            submit(save);
+        }
     }
 
     /** 두 루틴은 이 메서드 안에서 비교만 하고 넘기지 않는다. */
@@ -103,13 +120,9 @@ public class AiQualityHook implements DisposableBean {
 
     void saveCall(String userId, AiFeature feature, GenerationStatus outcome, StatusReasonCode code,
                   LatencyBucket latency, LocalDate day) {
-        int contributors = addContributor(userId, feature, day);
-        if (contributors > 0) {
-            updateOrInsert(
-                "UPDATE trainer_privacy_ai_contributors SET contributors = GREATEST(contributors, ?)"
-                    + " WHERE metric_date = ? AND feature = ?",
-                "INSERT INTO trainer_privacy_ai_contributors (contributors, metric_date, feature) VALUES (?, ?, ?)",
-                contributors, day, feature.name());
+        countPerson(userId, feature, ALL_CODES, day);
+        if (outcome != GenerationStatus.success) {
+            countPerson(userId, feature, code.name(), day);
         }
         updateOrInsert(
             "UPDATE trainer_privacy_ai_daily SET call_count = call_count + 1 WHERE metric_date = ? AND feature = ?"
@@ -147,13 +160,25 @@ public class AiQualityHook implements DisposableBean {
         });
     }
 
+    private void countPerson(String userId, AiFeature feature, String code, LocalDate day) {
+        int people = addPerson(userId, feature.name() + ":" + code, day);
+        if (people > 0) {
+            updateOrInsert(
+                "UPDATE trainer_privacy_ai_contributors SET contributors = GREATEST(contributors, ?)"
+                    + " WHERE metric_date = ? AND feature = ? AND reason_code = ?",
+                "INSERT INTO trainer_privacy_ai_contributors (contributors, metric_date, feature, reason_code)"
+                    + " VALUES (?, ?, ?, ?)",
+                people, day, feature.name(), code);
+        }
+    }
+
     /** 처음 본 이용자면 지금까지 센 인원, 아니면 0. 재시작하면 다시 세므로 실제보다 적을 수는 있어도 많지 않다. */
-    private synchronized int addContributor(String userId, AiFeature feature, LocalDate day) {
+    private synchronized int addPerson(String userId, String group, LocalDate day) {
         if (!day.equals(seenDay)) {
             seenToday.clear();
             seenDay = day;
         }
-        Set<String> users = seenToday.computeIfAbsent(feature, key -> new HashSet<>());
+        Set<String> users = seenToday.computeIfAbsent(group, key -> new HashSet<>());
         return users.size() < PrivacyPolicy.MIN_COHORT && users.add(userId) ? users.size() : 0;
     }
 

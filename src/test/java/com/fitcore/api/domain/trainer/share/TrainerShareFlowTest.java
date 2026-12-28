@@ -1,6 +1,8 @@
 package com.fitcore.api.domain.trainer.share;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -15,6 +17,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -56,7 +59,10 @@ import com.fitcore.api.infrastructure.ai.dto.AiRoutineResponse;
 import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 
-/** 회원 둘(ana, ben)과 트레이너 둘(tom, uma). 연결은 ana-tom, ben-uma. 합성 자료만 쓴다. */
+/**
+ * 회원 둘(ana, ben)과 트레이너 둘(tom, uma). 연결은 ana-tom, ben-uma. 합성 자료만 쓴다.
+ * V14·V15·V17 은 가짜다. 실제 V17 과의 철회·재동의는 TrainerShareConsentSyncTest 가 본다.
+ */
 @SpringBootTest(properties = {
     "fit.trainer.enabled=true", "fit.trainer.sharing-enabled=true", "fit.trainer.sharing-sweep-ms=86400000"})
 @AutoConfigureMockMvc(addFilters = false)
@@ -218,10 +224,10 @@ class TrainerShareFlowTest {
 
         assertThat(errorCode(json(post(BASE), body), ana, 409)).isEqualTo("SHARE_CONSENT_REQUIRED");
 
-        when(consent.sensitiveAllowed(ana)).thenReturn(false);
+        sensitiveWithdrawn(ana);
         assertThat(errorCode(json(put(BASE + "/links/{l}/consent", anaTom), grantBody()), ana, 409))
             .isEqualTo("SHARE_SENSITIVE_CONSENT_REQUIRED");
-        when(consent.sensitiveAllowed(ana)).thenReturn(true);
+        sensitiveGranted(ana, 1L);
 
         grant(ana, anaTom);
         for (String refused : List.of("false", "null")) {
@@ -448,12 +454,12 @@ class TrainerShareFlowTest {
     @Test
     void withdrawnSensitiveConsentBlocksAndLaterConsentDoesNotRevive() throws Exception {
         String shareId = shareDiet(ana, anaTom);
-        when(consent.sensitiveAllowed(ana)).thenReturn(false);
+        sensitiveWithdrawn(ana);
         assertThat(trainerShares.active(anaTom, shareId)).isFalse();
 
-        // 그 사이 아무도 조회하지 않아도 V17 이 부르는 훅이 끝낸다.
+        // 세대가 그대로인 최악의 경우에도 withdrawAll 로 끝낸 공유는 돌아오지 않는다.
         trainerShares.withdrawAll(ana);
-        when(consent.sensitiveAllowed(ana)).thenReturn(true);
+        sensitiveGranted(ana, 1L);
         assertThat(trainerShares.active(anaTom, shareId)).isFalse();
         assertGone(tom, anaTom, shareId);
     }
@@ -507,7 +513,7 @@ class TrainerShareFlowTest {
     @Test
     void anExternalFailureIsNeverReadAsPermission() throws Exception {
         String shareId = shareDiet(ana, anaTom);
-        when(consent.sensitiveAllowed(ana)).thenThrow(new IllegalStateException("down"));
+        when(consent.sensitiveAllowed(eq(ana), anyLong())).thenThrow(new IllegalStateException("down"));
         assertThat(trainerShares.active(anaTom, shareId)).isFalse();
         assertThat(call(get(BASE + "/received/{l}/{s}", anaTom, shareId), tom).getStatus()).isEqualTo(500);
         sweeper.sweep();
@@ -586,9 +592,20 @@ class TrainerShareFlowTest {
         String id = user();
         when(access.activeMember(id)).thenReturn(true);
         when(access.epoch(id)).thenReturn(1L);
-        when(consent.sensitiveAllowed(id)).thenReturn(true);
+        sensitiveGranted(id, 1L);
         doThrow(new BusinessException(ErrorCode.ACCESS_DENIED)).when(access).requireTrainer(id);
         return id;
+    }
+
+    /** V17 이 지금 이 세대의 민감정보 동의만 인정한다. */
+    private void sensitiveGranted(String userId, long epoch) {
+        when(consent.sensitiveEpoch(userId)).thenReturn(OptionalLong.of(epoch));
+        when(consent.sensitiveAllowed(eq(userId), anyLong())).thenAnswer(call -> call.<Long>getArgument(1) == epoch);
+    }
+
+    private void sensitiveWithdrawn(String userId) {
+        when(consent.sensitiveEpoch(userId)).thenReturn(OptionalLong.empty());
+        when(consent.sensitiveAllowed(eq(userId), anyLong())).thenReturn(false);
     }
 
     private String trainer() {

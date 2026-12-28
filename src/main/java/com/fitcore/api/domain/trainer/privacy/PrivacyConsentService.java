@@ -9,17 +9,17 @@ import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * 목적별 동의와 철회. 회원마다 SERVICE 행을 먼저 잠가 순서를 정하고, 잠근 뒤에는 잠금 조회로만 상태를 읽는다
- * (MariaDB REPEATABLE READ 의 일반 조회는 잠금을 기다리기 전의 값을 돌려줄 수 있다).
+ * 목적별 동의와 철회. 회원마다 SERVICE 행을 먼저 잠가 순서를 정한다. MariaDB 의 기본 REPEATABLE READ 에서는
+ * 잠금을 기다린 뒤에도 기다리기 전의 값을 읽을 수 있어, 동의는 READ COMMITTED 로 처리한다.
  */
 @Service
 public class PrivacyConsentService {
@@ -54,8 +54,10 @@ public class PrivacyConsentService {
     @Transactional(readOnly = true)
     public ConsentOverview overview(String userId) {
         OptionalLong epoch = access.activeMemberEpoch(userId);
+        boolean serviceEffective = epoch.isPresent() && effective(
+            find(SELECT_ROW, userId, ConsentPurpose.SERVICE), ConsentPurpose.SERVICE, epoch.getAsLong());
         List<ConsentOverview.State> consents = Arrays.stream(ConsentPurpose.values())
-            .map(purpose -> state(purpose, find(SELECT_ROW, userId, purpose), epoch))
+            .map(purpose -> state(purpose, find(SELECT_ROW, userId, purpose), epoch, serviceEffective))
             .toList();
         List<ConsentOverview.History> history = jdbc.query(
             "SELECT purpose, action, reason, notice_version, occurred_at FROM trainer_privacy_consent_audit"
@@ -68,7 +70,7 @@ public class PrivacyConsentService {
     }
 
     /** version 은 회원이 화면에서 본 안내문의 버전이다. 그 사이 안내문이 바뀌었으면 409. */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void grant(String userId, ConsentPurpose purpose, String version) {
         access.requireMember(userId);
         long epoch = access.epoch(userId);
@@ -99,6 +101,11 @@ public class PrivacyConsentService {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
         }
 
+        // 여기까지 왔으면 SERVICE 나 SENSITIVE 의 효력이 끊긴 적이 있다. 남아 있는 민감정보 동의를 끝내지 않으면
+        // SERVICE 만 다시 동의해도 예전 공유가 되살아난다.
+        if (purpose != ConsentPurpose.QUALITY) {
+            withdrawLocked(userId, ConsentPurpose.SENSITIVE, "LAPSED");
+        }
         // 예전 안내문이나 예전 계정 상태에서 모은 기록은 새 동의로 넘기지 않는다.
         deleteCorrections(row.subjectKey());
         long generation = row.generation() + 1;
@@ -111,7 +118,7 @@ public class PrivacyConsentService {
         audit(userId, purpose, "GRANTED", "USER", version, generation, now);
     }
 
-    /** 역할, 기능 설정, 횟수와 관계없이 항상 할 수 있다. 동의한 적이 없으면 아무 일도 하지 않는다. */
+    /** 역할과 횟수에 관계없이 할 수 있다. 동의한 적이 없으면 아무 일도 하지 않는다. */
     @Transactional
     public void withdraw(String userId, ConsentPurpose purpose) {
         lock(userId, ConsentPurpose.SERVICE);
@@ -151,16 +158,13 @@ public class PrivacyConsentService {
         }
     }
 
+    /**
+     * 이미 있으면 그대로 두고 배타 잠금만 얻는다. 일반 INSERT 의 중복 오류는 공유 잠금을 남겨, 첫 동의가 동시에
+     * 여러 번 들어오면 이어지는 FOR UPDATE 끼리 교착된다.
+     */
     private void createRowIfMissing(String userId, ConsentPurpose purpose) {
-        if (find(SELECT_ROW, userId, purpose) != null) {
-            return;
-        }
-        try {
-            jdbc.update("INSERT INTO trainer_privacy_consents (user_id, purpose, granted, notice_version)"
-                + " VALUES (?, ?, 0, '')", userId, purpose.name());
-        } catch (DuplicateKeyException e) {
-            // 동시에 들어온 첫 요청이 먼저 만들었다.
-        }
+        jdbc.update("INSERT INTO trainer_privacy_consents (user_id, purpose, granted, notice_version)"
+            + " VALUES (?, ?, 0, '') ON DUPLICATE KEY UPDATE user_id = user_id", userId, purpose.name());
     }
 
     private void audit(String userId, ConsentPurpose purpose, String action, String reason, String version,
@@ -180,9 +184,10 @@ public class PrivacyConsentService {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    private ConsentOverview.State state(ConsentPurpose purpose, Row row, OptionalLong epoch) {
+    private ConsentOverview.State state(ConsentPurpose purpose, Row row, OptionalLong epoch, boolean serviceEffective) {
         boolean stored = row != null && row.granted();
-        boolean effective = epoch.isPresent() && effective(row, purpose, epoch.getAsLong());
+        boolean effective = epoch.isPresent() && effective(row, purpose, epoch.getAsLong())
+            && (purpose != ConsentPurpose.SENSITIVE || serviceEffective);
         return new ConsentOverview.State(
             purpose,
             effective,

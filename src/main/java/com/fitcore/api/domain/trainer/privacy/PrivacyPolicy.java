@@ -12,10 +12,8 @@ import java.time.temporal.ChronoUnit;
 final class PrivacyPolicy {
     static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
-    /** 집계를 보여 주는 최소 인원. */
+    /** 기능, 오류 코드, 수정 유형을 보여 주는 최소 인원. */
     static final int MIN_COHORT = 10;
-    /** 오류 코드를 따로 보여 주는 최소 건수. */
-    static final int MIN_CODE_COUNT = 5;
 
     static final int RAW_RETENTION_DAYS = 30;
     static final int REPORT_RETENTION_DAYS = 180;

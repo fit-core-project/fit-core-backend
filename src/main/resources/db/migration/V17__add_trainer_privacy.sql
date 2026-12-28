@@ -44,11 +44,13 @@ CREATE TABLE IF NOT EXISTS trainer_privacy_ai_daily (
 );
 
 -- 그날 이용자 수의 하한(최소 집단 기준까지만 셈). 누구인지는 저장하지 않는다.
+-- reason_code 는 'ALL'(기능 전체) 또는 그 오류를 겪은 이용자를 센 오류 코드
 CREATE TABLE IF NOT EXISTS trainer_privacy_ai_contributors (
     metric_date     DATE         NOT NULL,
     feature         VARCHAR(16)  NOT NULL,
+    reason_code     VARCHAR(32)  NOT NULL,
     contributors    INT          NOT NULL,
-    PRIMARY KEY (metric_date, feature)
+    PRIMARY KEY (metric_date, feature, reason_code)
 );
 
 -- 품질 개선에 동의한 회원의 수정 유형. subject_key 는 동의할 때마다 새로 만드는 임의 값이다.

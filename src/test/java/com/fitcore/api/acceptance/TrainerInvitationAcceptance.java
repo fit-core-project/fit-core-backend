@@ -7,12 +7,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -132,5 +134,60 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         expectNoImport(member);
         expectNoImport(otherMember);
         expectLinks(trainer);
+    }
+
+    private static final String SHARES = "/api/trainer/shares";
+    private static final String CONSENT = "/api/trainer/privacy/consents/{purpose}";
+
+    private void agree(String purpose) throws Exception {
+        var states = body(member.call(get("/api/trainer/privacy/consents")).andExpect(status().isOk()))
+            .required("consents");
+        for (var state : states) {
+            if (state.required("purpose").asText().equals(purpose)) {
+                member.call(put(CONSENT, purpose).contentType(MediaType.APPLICATION_JSON).content(
+                    json.createObjectNode().put("confirmed", true).set("version", state.required("version")).toString()))
+                    .andExpect(status().isOk());
+                return;
+            }
+        }
+        throw new AssertionError("Missing " + purpose + " notice");
+    }
+
+    @Test
+    void sensitiveReconsentWithoutAnInterveningReadMustNeverReopenAnOldSharedWorkout() throws Exception {
+        agree("SERVICE");
+        var invite = issueOwnInvite(saveRoutine(trainer));
+        member.call(preview(invite)).andExpect(status().isOk());
+        String link = body(member.call(accept(invite, true)).andExpect(status().is2xxSuccessful()))
+            .required("linkId").asText();
+        String workout = finishWorkout(member, playerPayload(member, saveRoutine(member)));
+        String consentPath = SHARES + "/links/" + link + "/consent";
+        var initial = body(member.call(get(consentPath)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.granted").value(false))
+            .andExpect(jsonPath("$.sensitiveAllowed").value(false)));
+        agree("SENSITIVE");
+        member.call(put(consentPath).contentType(MediaType.APPLICATION_JSON).content(json.createObjectNode()
+            .put("confirmed", true).set("noticeVersion", initial.required("noticeVersion")).toString()))
+            .andExpect(status().isOk());
+        var item = json.createObjectNode().put("linkId", link).put("itemType", "WORKOUT").put("itemId", workout);
+        var data = body(member.call(submit(SHARES + "/preview", item)).andExpect(status().isOk()));
+        assertThat(data.toString()).doesNotContain(PRIVATE_NOTE);
+        item.put("confirmed", true);
+        item.set("noticeVersion", data.required("noticeVersion"));
+        item.set("previewHash", data.required("previewHash"));
+        var shared = body(member.call(submit(SHARES, item)).andExpect(status().isOk()));
+        String detail = SHARES + "/received/" + link + "/" + shared.required("shareId").asText();
+        var read = body(trainer.call(get(detail)).andExpect(status().isOk()));
+        assertThat(read.required("content")).isEqualTo(data.required("content"));
+        assertThat(read.toString()).doesNotContain(PRIVATE_NOTE, member.id, workout, "@fitcore.test");
+        for (Actor outsider : List.of(otherTrainer, otherMember, owner)) {
+            assertThat(outsider.call(get(detail)).andReturn().getResponse().getStatus()).isIn(403, 404);
+        }
+
+        member.call(delete(CONSENT, "SENSITIVE")).andExpect(status().isOk());
+        agree("SENSITIVE");
+        trainer.call(get(detail)).andExpect(status().isNotFound());
+        member.call(get(consentPath)).andExpect(status().isOk()).andExpect(jsonPath("$.granted").value(false));
+        member.call(get(WORKOUT, workout)).andExpect(status().isOk());
     }
 }

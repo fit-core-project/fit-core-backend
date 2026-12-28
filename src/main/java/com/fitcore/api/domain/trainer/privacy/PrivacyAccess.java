@@ -2,7 +2,7 @@ package com.fitcore.api.domain.trainer.privacy;
 
 /**
  * V14 account.TrainerAccess 를 연결하는 포트. 구현 빈이 없으면 모든 권한을 거부한다(PrivacyAccessGate).
- * 어댑터 코드는 privacy-wiring.md 1번에 있다.
+ * 어댑터 코드는 privacy-wiring.md 2-1에 있다.
  */
 public interface PrivacyAccess {
 
