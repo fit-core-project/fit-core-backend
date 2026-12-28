@@ -22,11 +22,24 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
+import com.fitcore.api.domain.trainer.privacy.AiFeature;
+import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
+import com.fitcore.api.global.common.util.SecurityUtils;
+import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
+import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 import com.fitcore.api.infrastructure.ai.fallback.AiFailureClassifier;
+
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import com.fitcore.api.infrastructure.ai.fallback.AiFallbackResponseFactory;
 
 class AiControllerFallbackTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final AiQualityHook quality = mock(AiQualityHook.class);
+    private final SecurityUtils security = mock(SecurityUtils.class);
 
     @Test
     void forwardsSupplementChatJsonBodyToAi() throws Exception {
@@ -58,6 +71,8 @@ class AiControllerFallbackTest {
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         JsonNode body = objectMapper.readTree(response.getBody());
         assertThat(body.path("mode").asText()).isEqualTo("full");
+        verify(quality).recordCall(eq("synthetic"), eq(AiFeature.SUPPLEMENT), eq(GenerationStatus.success),
+            eq(StatusReasonCode.none), anyLong());
         assertThat(body.path("fallback_reason").isMissingNode()).isTrue();
         assertThat(body.path("sources").get(0).path("id").asText()).isEqualTo("INT_OMEGA3_ANTICOAGULANTS");
         fixture.server.verify();
@@ -177,6 +192,8 @@ class AiControllerFallbackTest {
         JsonNode body = objectMapper.readTree(response.getBody());
         assertThat(body.path("status").asText()).isEqualTo("fallback");
         assertThat(body.path("fallback_reason").asText()).isEqualTo("ai_remote_error");
+        verify(quality).recordCall(eq("synthetic"), eq(AiFeature.QUICKLOG), eq(GenerationStatus.fallback),
+            eq(StatusReasonCode.ai_remote_error), anyLong());
     }
 
     @Test
@@ -295,11 +312,12 @@ class AiControllerFallbackTest {
     private ControllerFixture controllerWithMockServer() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://ai.test/api/ai");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        when(security.getCurrentUserId()).thenReturn("synthetic");
         AiController controller = new AiController(
             builder.build(),
             objectMapper,
             new AiFallbackResponseFactory(objectMapper),
-            org.mockito.Mockito.mock(com.fitcore.api.domain.routine.service.RoutineService.class)
+            mock(com.fitcore.api.domain.routine.service.RoutineService.class), security, quality
         );
         return new ControllerFixture(controller, server);
     }

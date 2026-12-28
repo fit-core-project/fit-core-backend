@@ -29,6 +29,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fitcore.api.domain.routine.service.RoutineService;
 import com.fitcore.api.domain.trainer.paid.PaidAiException;
+import com.fitcore.api.domain.trainer.privacy.AiFeature;
+import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
+import com.fitcore.api.global.common.util.SecurityUtils;
+import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineResponse;
 
@@ -47,6 +51,8 @@ public class AiController {
     private final ObjectMapper objectMapper;
     private final AiFallbackResponseFactory fallbackResponseFactory;
     private final RoutineService routineService;
+    private final SecurityUtils security;
+    private final AiQualityHook quality;
 
     @Value("${ai.enable-fallback:true}")
     private boolean fallbackEnabled;
@@ -79,15 +85,16 @@ public class AiController {
 
     @PostMapping(value = "/stt", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<String> speechToText(@RequestPart("audio_file") MultipartFile audioFile) {
+        long startedAt = System.currentTimeMillis();
         if (audioFile.getSize() > AudioUpload.MAX_BYTES) return clientError(413);
         try {
-            return forwardMultipartToPythonServer("/stt", audioFile);
+            return forwardMultipartToPythonServer("/stt", audioFile, startedAt);
         } catch (PaidAiException e) {
             throw e;
         } catch (RestClientResponseException e) {
-            return upstreamError(AiEndpoint.STT, e);
+            return upstreamError(AiEndpoint.STT, e, startedAt);
         } catch (Exception e) {
-            return fallback(AiEndpoint.STT, AiFailureClassifier.classify(e));
+            return fallback(AiEndpoint.STT, AiFailureClassifier.classify(e), startedAt);
         }
     }
 
@@ -211,7 +218,7 @@ public class AiController {
             if (!response.getStatusCode().is2xxSuccessful() || responseBody == null || responseBody.isBlank()) {
                 return fallback(endpoint, StatusReasonCode.ai_bad_response, startedAt);
             }
-            if (!isValidEndpointResponse(endpoint, responseBody)) {
+            if (!validateAndRecord(endpoint, responseBody, startedAt)) {
                 return fallback(endpoint, StatusReasonCode.ai_schema_mismatch, startedAt);
             }
 
@@ -221,13 +228,14 @@ public class AiController {
         } catch (PaidAiException e) {
             throw e;
         } catch (RestClientResponseException e) {
-            return upstreamError(endpoint, e);
+            return upstreamError(endpoint, e, startedAt);
         } catch (Exception e) {
             return fallback(endpoint, AiFailureClassifier.classify(e), startedAt);
         }
     }
 
-    private ResponseEntity<String> forwardMultipartToPythonServer(String path, MultipartFile audioFile) throws Exception {
+    private ResponseEntity<String> forwardMultipartToPythonServer(String path, MultipartFile audioFile, long startedAt)
+        throws Exception {
         var audioResource = AudioUpload.part(audioFile);
         if (audioResource == null) return clientError(400);
         MultiValueMap<String, Object> multipartBody = new LinkedMultiValueMap<>();
@@ -244,8 +252,8 @@ public class AiController {
         if (!response.getStatusCode().is2xxSuccessful()
             || body == null
             || body.isBlank()
-            || !isValidEndpointResponse(AiEndpoint.STT, body)) {
-            return fallback(AiEndpoint.STT, StatusReasonCode.ai_bad_response);
+            || !validateAndRecord(AiEndpoint.STT, body, startedAt)) {
+            return fallback(AiEndpoint.STT, StatusReasonCode.ai_bad_response, startedAt);
         }
 
         return ResponseEntity.ok()
@@ -281,10 +289,10 @@ public class AiController {
         return node.isTextual() && !node.textValue().isBlank() && node.textValue().length() <= maxLength;
     }
 
-    private boolean isValidEndpointResponse(AiEndpoint endpoint, String body) {
+    private boolean validateAndRecord(AiEndpoint endpoint, String body, long startedAt) {
         try {
             JsonNode root = parseJson(body);
-            return switch (endpoint) {
+            boolean valid = switch (endpoint) {
                 case QUICKLOG -> root.path("diet_logs").isArray() && root.path("overall_summary").isTextual()
                     && (!root.has("workout_logs") || root.path("workout_logs").isArray());
                 case DIET -> validDietItems(root.path("items"));
@@ -295,6 +303,14 @@ public class AiController {
                     default -> false;
                 };
             };
+            if (valid) {
+                boolean degraded = "fallback".equals(root.path("mode").asText())
+                    || "fallback".equals(root.path("status").asText())
+                    || "unavailable".equals(root.path("status").asText());
+                recordOutcome(endpoint, degraded ? GenerationStatus.fallback : GenerationStatus.success,
+                    degraded ? StatusReasonCode.unknown_ai_error : StatusReasonCode.none, startedAt);
+            }
+            return valid;
         } catch (JsonProcessingException e) {
             return false;
         }
@@ -315,11 +331,11 @@ public class AiController {
         return true;
     }
 
-    private ResponseEntity<String> upstreamError(AiEndpoint endpoint, RestClientResponseException e) {
+    private ResponseEntity<String> upstreamError(AiEndpoint endpoint, RestClientResponseException e, long startedAt) {
         int status = e.getStatusCode().value();
         return switch (status) {
             case 400, 413, 415, 422, 429 -> clientError(status);
-            default -> fallback(endpoint, AiFailureClassifier.classify(e));
+            default -> fallback(endpoint, AiFailureClassifier.classify(e), startedAt);
         };
     }
 
@@ -329,11 +345,13 @@ public class AiController {
             .body("{\"status\":" + status + ",\"code\":\"" + code + "\"}");
     }
 
-    private ResponseEntity<String> fallback(AiEndpoint endpoint, StatusReasonCode reason) {
-        return fallback(endpoint, reason, System.currentTimeMillis());
+    private void recordOutcome(AiEndpoint endpoint, GenerationStatus status, StatusReasonCode reason, long startedAt) {
+        quality.recordCall(security.getCurrentUserId(), AiFeature.valueOf(endpoint.name()), status, reason,
+            Math.max(0, System.currentTimeMillis() - startedAt));
     }
 
     private ResponseEntity<String> fallback(AiEndpoint endpoint, StatusReasonCode reason, long startedAt) {
+        recordOutcome(endpoint, GenerationStatus.fallback, reason, startedAt);
         long elapsedMs = Math.max(0, System.currentTimeMillis() - startedAt);
         log.warn(
             "event=ai_fallback endpoint={} reason_category={} elapsed_ms={} fallback_used=true",
