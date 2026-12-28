@@ -79,7 +79,7 @@ The text endpoints do not accept image attachments. STT accepts an audio_file up
 Production demos default off. For an intentional demo set `APP_AUTH_DEMO_TOKEN_ENABLED=true`
 alongside the frontend demo flag. Demos can generate ephemeral routines, use STT and
 read the exercise catalog. They have no shared private account history.
-Demo administration requires the local profile and explicit `APP_AUTH_DEMO_TOKEN_ADMIN_ENABLED=true`.
+Demo sessions never receive administrator privileges, including in the local profile.
 
 ## Build
 

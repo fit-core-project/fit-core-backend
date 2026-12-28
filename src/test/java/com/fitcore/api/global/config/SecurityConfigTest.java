@@ -34,7 +34,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@ActiveProfiles("test")
+@ActiveProfiles({"local", "test"})
 @TestPropertySource(properties = {
     "CORS_ALLOWED_ORIGINS=https://fit-core-demo.trycloudflare.com",
     "app.auth.demo-token-enabled=true",
@@ -91,7 +91,7 @@ class SecurityConfigTest {
     }
 
     @Test
-    void enablingDemoOutsideLocalCannotGrantAdminPrivileges() throws Exception {
+    void legacyAdminFlagCannotGrantPrivilegesEvenInLocalDemo() throws Exception {
         mockMvc.perform(get("/api/admin/exercises").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
             .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/exercises/catalog").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))

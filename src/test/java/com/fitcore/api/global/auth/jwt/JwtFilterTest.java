@@ -66,20 +66,13 @@ class JwtFilterTest {
     }
 
     @Test
-    void demoTokenGetsAdminOnlyWhenAdminFlagIsOn() throws Exception {
-        JwtFilter filter = new JwtFilter(tokenProvider, true, true);
-        MockHttpServletRequest request = requestWithBearer(demoToken());
-        MockHttpServletResponse response = new MockHttpServletResponse();
-
-        filter.doFilter(request, response, new MockFilterChain());
+    void demoAuthenticationDoesNotKeepBearerCredentials() throws Exception {
+        JwtFilter filter = new JwtFilter(tokenProvider, true);
+        filter.doFilter(requestWithBearer(demoToken()), new MockHttpServletResponse(), new MockFilterChain());
 
         var authentication = SecurityContextHolder.getContext().getAuthentication();
-        assertThat(response.getStatus()).isEqualTo(200);
-        assertThat(authentication).isNotNull();
-        assertThat(authentication.getAuthorities())
-            .extracting("authority")
-            .contains("ROLE_ADMIN", "ROLE_USER");
-        verifyNoInteractions(tokenProvider);
+        assertThat(authentication.getCredentials()).isNull();
+        assertThat(authentication.getAuthorities()).extracting("authority").doesNotContain("ROLE_ADMIN", "ROLE_MANAGER");
     }
 
     @Test

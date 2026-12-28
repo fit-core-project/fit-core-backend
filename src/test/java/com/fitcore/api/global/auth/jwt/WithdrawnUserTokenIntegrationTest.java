@@ -3,6 +3,9 @@ package com.fitcore.api.global.auth.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.assertj.core.api.Assertions.assertThat;
+import com.fitcore.api.domain.user.enums.UserRole;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -119,6 +122,24 @@ class WithdrawnUserTokenIntegrationTest {
     void expiredSessionDoesNotRedirectApiRequestsToAnHtmlLogin() throws Exception {
         mockMvc.perform(get("/api/profile/me").accept(MediaType.APPLICATION_JSON))
             .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void profileUpdatesCannotSelfApproveOrAssignRoles() throws Exception {
+        var member = userRepository.saveAndFlush(UserProfileEntity.builder()
+            .email(UUID.randomUUID() + "@fitcore.test").status(UserStatus.ACTIVE).build());
+        String bearer = "Bearer " + issueToken(member);
+        mockMvc.perform(put("/api/profile/me").header(JwtFilter.AUTHORIZATION_HEADER, bearer)
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                    {"nickname":"member","role":"ROLE_ADMIN","roles":["ROLE_MANAGER"],
+                     "trainerStatus":"APPROVED","qualityConsent":true}
+                    """))
+            .andExpect(status().isOk());
+        var saved = userRepository.findById(member.getUserId()).orElseThrow();
+        assertThat(saved.getNickname()).isEqualTo("member");
+        assertThat(saved.getRole()).isEqualTo(UserRole.ROLE_USER);
+        mockMvc.perform(get("/api/admin/exercises").header(JwtFilter.AUTHORIZATION_HEADER, bearer))
+            .andExpect(status().isForbidden());
     }
 
     private String issueToken(UserProfileEntity user) {

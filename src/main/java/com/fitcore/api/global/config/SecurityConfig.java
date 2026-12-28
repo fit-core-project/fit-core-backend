@@ -10,7 +10,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
@@ -41,25 +40,16 @@ public class SecurityConfig {
     private final CustomOAuth2UserService customOAuth2UserService;
     private final OAuth2SuccessHandler oAuth2SuccessHandler;
     private final TokenProvider tokenProvider;
-    private final Environment environment;
     private final ObjectProvider<ClientRegistrationRepository> clientRegistrationRepositoryProvider;
 
     @Value("${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}")
     private String corsAllowedOriginsRaw;
 
-    @Value("${app.env:local}")
-    private String appEnv;
-
     @Value("${app.auth.demo-token-enabled:false}")
     private boolean demoTokenEnabled;
 
-    @Value("${app.auth.demo-token-admin-enabled:false}")
-    private boolean demoTokenAdminEnabled;
-
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
-        boolean localDemoAdmin = demoTokenAdminEnabled && environment.matchesProfiles("local & !prod & !production")
-            && "local".equalsIgnoreCase(appEnv);
         http
             // OAuth state still uses the session. APIs must authenticate on every request.
             .securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
@@ -108,7 +98,7 @@ public class SecurityConfig {
 
         http
             // JWT 필터 추가
-            .addFilterBefore(new JwtFilter(tokenProvider, demoTokenEnabled, localDemoAdmin), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(new JwtFilter(tokenProvider, demoTokenEnabled), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }
