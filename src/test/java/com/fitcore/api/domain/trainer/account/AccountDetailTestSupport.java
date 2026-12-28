@@ -52,6 +52,8 @@ abstract class AccountDetailTestSupport {
     @Autowired
     JdbcTemplate jdbc;
     @Autowired
+    com.fitcore.api.domain.trainer.privacy.PrivacyConsentService privacy;
+    @Autowired
     TokenProvider tokenProvider;
     @Autowired
     UserRepository userRepository;
@@ -100,6 +102,8 @@ abstract class AccountDetailTestSupport {
 
     /** 지금의 양쪽 epoch 로 연결한다. */
     String link(Login trainer, Login member) {
+        var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
+        privacy.grant(member.userId(), service, service.version());
         String id = linkRepository.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(trainer.userId())
             .memberId(member.userId())

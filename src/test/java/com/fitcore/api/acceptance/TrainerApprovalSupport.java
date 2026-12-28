@@ -4,6 +4,7 @@ import java.util.List;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fitcore.api.domain.trainer.account.MasterBootstrapService;
+import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,6 +15,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -81,11 +83,15 @@ abstract class TrainerApprovalSupport extends TrainerJourneySupport {
     static final String MEMBERS = "/api/trainer/members";
     static final String CAPACITY = "/api/admin/trainers/{id}/capacity";
 
-    String applyForMembership(Actor coach, Actor applicant) throws Exception {
-        applicant.call(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+    void agreeToService(Actor applicant) throws Exception {
+        applicant.call(put(
             "/api/trainer/privacy/consents/SERVICE").contentType(MediaType.APPLICATION_JSON).content(
-            json.createObjectNode().put("version", com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE.version())
+            json.createObjectNode().put("version", ConsentPurpose.SERVICE.version())
                 .put("confirmed", true).toString())).andExpect(status().isOk());
+    }
+
+    String applyForMembership(Actor coach, Actor applicant) throws Exception {
+        agreeToService(applicant);
         var issued = body(coach.call(post(MEMBERS + "/code")).andExpect(status().is2xxSuccessful()));
         var pending = body(applicant.call(submit(MEMBERS + "/applications",
             json.createObjectNode().set("code", issued.required("code")))).andExpect(status().is2xxSuccessful())

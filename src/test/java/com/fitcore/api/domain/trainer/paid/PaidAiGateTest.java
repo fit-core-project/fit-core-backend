@@ -225,6 +225,11 @@ class PaidAiGateTest {
             });
     }
 
+    @Test
+    void refusesAnInternalTokenLongerThanTheFastApiLimit() {
+        assertRefused(gate("x".repeat(257)), HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
     private PaidAiGate gate(String token) {
         return new PaidAiGate(securityUtils, access, memberships, ledger, token, true);
     }

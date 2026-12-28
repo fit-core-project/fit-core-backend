@@ -22,7 +22,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Component
 public class PaidAiGate {
-    private static final Pattern USABLE_TOKEN = Pattern.compile("[\\x21-\\x7E]{32,}");
+    private static final Pattern USABLE_TOKEN = Pattern.compile("[\\x21-\\x7E]{32,256}");
 
     private final SecurityUtils securityUtils;
     private final TrainerAccess access;

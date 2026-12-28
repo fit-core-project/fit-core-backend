@@ -105,6 +105,9 @@ public class PrivacyConsentService {
         // SERVICE 만 다시 동의해도 예전 공유가 되살아난다.
         if (purpose != ConsentPurpose.QUALITY) {
             withdrawLocked(userId, ConsentPurpose.SENSITIVE, "LAPSED");
+            if (purpose == ConsentPurpose.SERVICE) {
+                withdrawLocked(userId, ConsentPurpose.SERVICE, "LAPSED");
+            }
         }
         // 예전 안내문이나 예전 계정 상태에서 모은 기록은 새 동의로 넘기지 않는다.
         deleteCorrections(row.subjectKey());
@@ -121,6 +124,10 @@ public class PrivacyConsentService {
     /** 역할과 횟수에 관계없이 할 수 있다. 동의한 적이 없으면 아무 일도 하지 않는다. */
     @Transactional
     public void withdraw(String userId, ConsentPurpose purpose) {
+        if (purpose == ConsentPurpose.SERVICE) {
+            // Serialize with membership approval and consent grants before locking consent rows.
+            jdbc.queryForList("SELECT user_id FROM user_profiles WHERE user_id = ? FOR UPDATE", String.class, userId);
+        }
         lock(userId, ConsentPurpose.SERVICE);
         withdrawLocked(userId, purpose, "USER");
         if (purpose == ConsentPurpose.SERVICE) {

@@ -86,6 +86,8 @@ class LinkAcceptedCopiesIntegrationTest {
     @Autowired
     private TrainerLinks links;
     @Autowired
+    private com.fitcore.api.domain.trainer.privacy.PrivacyConsentService privacy;
+    @Autowired
     private TrainerAccess access;
     @Autowired
     private MasterBootstrapService masterBootstrap;
@@ -418,6 +420,8 @@ class LinkAcceptedCopiesIntegrationTest {
     // ------------------------------------------------------------ 연결과 계정
 
     private void approveMember(Login member, Login trainer) throws Exception {
+        var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
+        privacy.grant(member.userId(), service, service.version());
         var code = body(call(trainer, post("/api/trainer/members/code")), 200).required("code");
         var application = body(call(member, post("/api/trainer/members/applications"),
             "{\"code\":" + code + "}"), 200);

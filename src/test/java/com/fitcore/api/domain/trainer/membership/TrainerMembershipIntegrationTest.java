@@ -75,6 +75,8 @@ class TrainerMembershipIntegrationTest {
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
+    private com.fitcore.api.domain.trainer.privacy.PrivacyConsentService privacy;
+    @Autowired
     private TokenProvider tokenProvider;
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -393,6 +395,7 @@ class TrainerMembershipIntegrationTest {
         assertEnded(oldLink, trainerA, memberA);
         assertError(approve(trainerB, waiting), 409, "TRAINER_MEMBERSHIP_INVALID_STATE");
         changeAccount(memberA, "MEMBER", "ACTIVE");
+        grantService(memberA);
         assertEnded(oldLink, trainerA, memberA);
         assertThat(statusSeenBy(trainerA, first.path("applicationId").asText())).isEqualTo("RELEASED");
         assertThat(statusSeenBy(trainerB, waiting)).isEqualTo("CANCELED");
@@ -565,7 +568,13 @@ class TrainerMembershipIntegrationTest {
         String userId = users.saveAndFlush(UserProfileEntity.builder()
             .email(UUID.randomUUID() + "@fitcore.test").name("SECRET name").nickname(nickname).build()).getUserId();
         changeAccount(userId, role, "ACTIVE");
+        if ("MEMBER".equals(role)) grantService(userId);
         return userId;
+    }
+
+    private void grantService(String userId) {
+        var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
+        privacy.grant(userId, service, service.version());
     }
 
     private void changeAccount(String userId, String role, String status) {

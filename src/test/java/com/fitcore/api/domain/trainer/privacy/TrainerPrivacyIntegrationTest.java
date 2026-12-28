@@ -202,7 +202,8 @@ class TrainerPrivacyIntegrationTest {
         assertThat(trainerConsent.serviceAllowed(user)).isTrue();
         assertThat(trainerConsent.sensitiveAllowed(user)).isFalse();
         assertThat(events.stream(ConsentWithdrawnEvent.class))
-            .containsExactly(new ConsentWithdrawnEvent(user, ConsentPurpose.SENSITIVE, shareEpoch));
+            .containsExactly(new ConsentWithdrawnEvent(user, ConsentPurpose.SENSITIVE, shareEpoch),
+                new ConsentWithdrawnEvent(user, ConsentPurpose.SERVICE, 1));
 
         grant(user, ConsentPurpose.SENSITIVE);
         assertThat(trainerConsent.sensitiveAllowed(user)).isTrue();

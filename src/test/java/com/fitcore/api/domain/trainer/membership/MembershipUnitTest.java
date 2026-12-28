@@ -61,7 +61,7 @@ class MembershipUnitTest {
         SecurityUtils securityUtils = mock(SecurityUtils.class);
         when(securityUtils.getCurrentUserId()).thenReturn(JwtFilter.DEMO_USER_ID);
         MembershipService service =
-            new MembershipService(securityUtils, mock(TrainerAccess.class), null, limiter, null, null);
+            new MembershipService(securityUtils, mock(TrainerAccess.class), null, null, limiter, null, null);
 
         for (ThrowingCallable call : List.<ThrowingCallable>of(service::issueCode, service::members, service::capacity,
             service::applications, () -> service.approve("x"), () -> service.apply(new MembershipApplyRequest("x")))) {

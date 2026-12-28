@@ -57,6 +57,8 @@ class TrainerMembershipGateTest {
     @Autowired
     private MembershipStore store;
     @Autowired
+    private com.fitcore.api.domain.trainer.privacy.PrivacyConsentService privacy;
+    @Autowired
     private TrainerMemberships memberships;
 
     @Test
@@ -84,6 +86,8 @@ class TrainerMembershipGateTest {
         store.insertPending(applicationId, trainer, member, 1, 1, MembershipCodes.hash(applicationId), NOW);
         store.activate(applicationId, linkId, NOW);
 
+        var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
+        privacy.grant(member, service, service.version());
         // 기능이 켜져 있었다면 유효한 승인이다.
         TrainerMemberships enabled = new TrainerMemberships(store, trainerAccess, transactionManager, true);
         assertThat(enabled.approved(linkId)).isTrue();

@@ -12,11 +12,40 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Separate signed requests and committed database transactions from both threads. */
 class TrainerCapacityAcceptanceTest extends TrainerApprovalSupport {
+    @Test
+    void membershipRequiresServiceConsentAndDoesNotConsumeTheCodeWhenMissing() throws Exception {
+        var code = body(trainer.call(post(MEMBERS + "/code")).andExpect(status().isOk())).required("code");
+        var payload = json.createObjectNode();
+        payload.set("code", code);
+        member.call(submit(MEMBERS + "/applications", payload)).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("TRAINER_SERVICE_CONSENT_REQUIRED"));
+        agreeToService(member);
+        member.call(submit(MEMBERS + "/applications", payload)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("PENDING"));
+        expectCapacity(10, 0);
+    }
+
+    @Test
+    void withdrawingServiceCancelsPendingAndActiveRelationshipsEvenAfterReconsent() throws Exception {
+        connect(trainer, member);
+        String request = applyForMembership(otherTrainer, member);
+        member.call(delete("/api/trainer/privacy/consents/SERVICE")).andExpect(status().isOk());
+        agreeToService(member);
+        member.call(get(LINKS)).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        trainer.call(get(LINKS)).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        assertThat(approve(otherTrainer, request).andReturn().getResponse().getStatus()).isIn(404, 409);
+        expectCapacity(10, 0);
+        member.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.approved").value(false));
+        finishWorkout(member, playerPayload(member, saveRoutine(member)));
+    }
+
     private void expectCapacity(int max, int active) throws Exception {
         for (var view : List.of(owner.call(get(CAPACITY, trainer.id)), trainer.call(get(MEMBERS + "/capacity")))) {
             view.andExpect(status().isOk()).andExpect(jsonPath("$.maxMembers").value(max))

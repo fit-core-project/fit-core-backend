@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.link.entity.TrainerLinkEntity;
 import com.fitcore.api.domain.trainer.link.repository.TrainerLinkRepository;
+import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 import com.fitcore.api.global.error.ErrorCode;
@@ -39,6 +40,7 @@ public class MembershipService {
     private final SecurityUtils securityUtils;
     private final TrainerAccess trainerAccess;
     private final TrainerMemberships memberships;
+    private final TrainerConsent consent;
     private final MembershipRateLimiter rateLimiter;
     private final MembershipStore store;
     private final TrainerLinkRepository linkRepository;
@@ -135,6 +137,9 @@ public class MembershipService {
         store.lockAccounts(trainerId, memberId);
         long memberEpoch = trainerAccess.epoch(memberId);
         trainerAccess.requireMember(memberId);
+        if (!consent.serviceAllowed(memberId)) {
+            throw MembershipException.serviceConsentRequired();
+        }
         Optional<MembershipStore.Row> unclosed = store.lockUnclosed(trainerId, memberId);
         Optional<MembershipStore.Row> open = unclosed.filter(row -> row.status().open());
         if (open.isPresent() && codeHash.equals(open.get().codeHash())) {

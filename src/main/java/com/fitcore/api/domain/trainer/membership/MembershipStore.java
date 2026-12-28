@@ -6,15 +6,19 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.account.AccountRole;
+import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
+import com.fitcore.api.domain.trainer.privacy.ConsentWithdrawnEvent;
 
 /**
  * V20 테이블의 SQL. 잠금 순서는 항상 계정(ID 순), 정원, 신청, 연결이다. 코드 행은 계정을 잠근 뒤에만 바꾼다.
@@ -32,7 +36,10 @@ class MembershipStore {
     private static final String ACCOUNTS_VALID =
         "t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER' AND t.access_epoch = m.trainer_epoch"
             + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER'"
-            + " AND u.access_epoch = m.member_epoch";
+            + " AND u.access_epoch = m.member_epoch"
+            + " AND EXISTS (SELECT 1 FROM trainer_privacy_consents pc WHERE pc.user_id = m.member_id"
+            + " AND pc.purpose = 'SERVICE' AND pc.granted = 1 AND pc.access_epoch = m.member_epoch"
+            + " AND pc.notice_version = '" + ConsentPurpose.SERVICE.version() + "')";
     /** 승인할 때 만든 바로 그 연결이 아직 열려 있다. */
     private static final String LINK_VALID =
         "l.trainer_id = m.trainer_id AND l.member_id = m.member_id AND l.active_marker = 1 AND l.revoked_at IS NULL"
@@ -205,6 +212,19 @@ class MembershipStore {
         jdbc.update("UPDATE trainer_memberships SET status = 'ACTIVE', link_id = :linkId, approved_at = :now"
                 + " WHERE application_id = :id",
             new MapSqlParameterSource("id", applicationId).addValue("linkId", linkId).addValue("now", now));
+    }
+
+    /** Runs in the withdrawal transaction. A later grant must not reopen a link or pending request. */
+    @EventListener
+    void onWithdrawal(ConsentWithdrawnEvent event) {
+        if (event.purpose() != ConsentPurpose.SERVICE) return;
+        var args = new MapSqlParameterSource("member", event.userId())
+            .addValue("now", LocalDateTime.now(ZoneOffset.UTC));
+        jdbc.update("UPDATE trainer_memberships SET open_marker = NULL, closed_at = :now,"
+            + " status = CASE WHEN status = 'ACTIVE' THEN 'RELEASED' ELSE 'CANCELED' END"
+            + " WHERE member_id = :member AND open_marker = 1", args);
+        jdbc.update("UPDATE trainer_links SET revoked_at = :now, active_marker = NULL"
+            + " WHERE member_id = :member AND active_marker = 1", args);
     }
 
     void close(String applicationId, MembershipStatus status, LocalDateTime now) {

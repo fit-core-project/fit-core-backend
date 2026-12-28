@@ -44,6 +44,10 @@ public class MembershipException extends RuntimeException {
         return conflict("TRAINER_CAPACITY_FULL", "정원이 가득 차 회원을 승인할 수 없습니다.");
     }
 
+    static MembershipException serviceConsentRequired() {
+        return conflict("TRAINER_SERVICE_CONSENT_REQUIRED", "트레이너 기능 이용에 동의한 후 신청해 주세요.");
+    }
+
     static MembershipException invalidState() {
         return conflict("TRAINER_MEMBERSHIP_INVALID_STATE", "현재 상태에서는 할 수 없는 작업입니다.");
     }
