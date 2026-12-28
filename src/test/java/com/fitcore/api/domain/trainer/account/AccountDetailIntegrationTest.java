@@ -20,6 +20,7 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -140,12 +141,14 @@ class AccountDetailIntegrationTest extends AccountDetailTestSupport {
             "SECRET", "71.25", email(member), email(trainer), itemId, shareId, "DIET", "SENSITIVE");
     }
 
-    @Test
-    void aCounterpartWithoutANicknameIsNull() throws Exception {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "   ", "\u200B"})
+    void aCounterpartWithoutAVisibleNicknameIsNull(String nickname) throws Exception {
         Login trainer = newTrainer();
         Login member = newMember();
         link(trainer, member);
-        jdbc.update("UPDATE user_profiles SET nickname = NULL WHERE user_id = ?", member.userId());
+        jdbc.update("UPDATE user_profiles SET nickname = ? WHERE user_id = ?", nickname, member.userId());
 
         assertThat(detail(trainer).get("links").get(0).get("counterpartNickname").isNull()).isTrue();
     }

@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -111,7 +112,7 @@ public class TrainerShareService {
         Optional<Share> existing = store.activeShareOf(request.linkId(), request.itemType(), request.itemId());
         if (existing.isPresent()) {
             Share share = existing.get();
-            boolean expired = !now.isBefore(share.expiresAt());
+            boolean expired = expired(share, now);
             // 같은 내용을 다시 눌러도 기한은 늘어나지 않는다.
             if (!expired && share.consentId().equals(consent.consentId()) && share.contentHash().equals(hash)) {
                 return memberView(new Open(share, content));
@@ -148,9 +149,8 @@ public class TrainerShareService {
         Parties parties = trainerLink(userId, linkId);
         LocalDateTime now = now();
         Consent consent = openConsent(parties, false, now).orElseThrow(ShareException::notFound);
-        return store.activeShare(consent.consentId(), shareId)
-            .flatMap(share -> open(parties, share, now))
-            .filter(open -> stillOpen(consent, parties, now))
+        List<Share> found = store.activeShare(consent.consentId(), shareId).stream().toList();
+        return open(consent, found, parties, now).stream().findFirst()
             .map(open -> new ReceivedShareDetail(open.share().shareId(), open.share().type(),
                 iso(open.share().approvedAt()), iso(open.share().expiresAt()), open.content()))
             .orElseThrow(ShareException::notFound);
@@ -166,10 +166,11 @@ public class TrainerShareService {
         return store.activeConsent(linkId, false)
             .filter(consent -> allowed(consent, parties))
             .filter(consent -> store.activeShare(consent.consentId(), shareId)
-                .filter(share -> now.isBefore(share.expiresAt()))
+                .filter(share -> !expired(share, now))
                 .flatMap(share -> approvedContent(parties, share))
                 .isPresent())
-            // 원본을 읽는 동안 커밋된 철회도 이번 답에 반영한다.
+            // 원본을 읽는 동안 커밋된 철회도 이번 답에 반영한다. 부르는 쪽 트랜잭션이 REPEATABLE READ 면
+            // MariaDB 가 처음 읽은 값을 다시 주므로 다음 요청부터 반영된다.
             .filter(consent -> allowed(consent, parties))
             .isPresent();
     }
@@ -245,27 +246,36 @@ public class TrainerShareService {
         return Optional.empty();
     }
 
-    /** 원본을 읽는 동안 철회가 커밋됐으면 이미 읽은 내용도 내보내지 않는다. 그 사이 새로 받은 동의도 다른 동의다. */
-    private boolean stillOpen(Consent consent, Parties parties, LocalDateTime now) {
-        return openConsent(parties, false, now)
-            .filter(current -> current.consentId().equals(consent.consentId())).isPresent();
-    }
-
     private List<Open> openShares(Parties parties, LocalDateTime now) {
-        Optional<Consent> consent = openConsent(parties, false, now);
-        if (consent.isEmpty()) return List.of();
-        List<Open> opened = store.activeShares(consent.get().consentId()).stream()
-            .map(share -> open(parties, share, now)).flatMap(Optional::stream).toList();
-        return stillOpen(consent.get(), parties, now) ? opened : List.of();
+        return openConsent(parties, false, now)
+            .map(consent -> open(consent, store.activeShares(consent.consentId()), parties, now))
+            .orElse(List.of());
     }
 
-    private Optional<Open> open(Parties parties, Share share, LocalDateTime now) {
-        boolean expired = !now.isBefore(share.expiresAt());
-        Optional<ShareContent> content = expired ? Optional.empty() : approvedContent(parties, share);
-        if (content.isEmpty()) {
-            store.endShare(share.shareId(), expired ? EndReason.EXPIRED : EndReason.SOURCE_CHANGED, now);
+    /**
+     * 지금 보여줄 수 있는 공유만 돌려주고, 기한이 지났거나 원본이 바뀐 공유는 끝낸다.
+     *
+     * <p>원본을 다 읽은 뒤 동의를 다시 확인한다. 그 사이 철회가 커밋됐으면 이미 읽은 내용도 내보내지 않는다.
+     * 그 사이 새로 받은 동의는 다른 동의다. 공유는 그 뒤에 끝낸다. 먼저 끝내면 잠금 순서가 거꾸로 된다.
+     */
+    private List<Open> open(Consent consent, List<Share> shares, Parties parties, LocalDateTime now) {
+        List<Open> opened = new ArrayList<>();
+        List<Share> broken = new ArrayList<>();
+        for (Share share : shares) {
+            Optional<ShareContent> content = expired(share, now) ? Optional.empty() : approvedContent(parties, share);
+            content.ifPresentOrElse(approved -> opened.add(new Open(share, approved)), () -> broken.add(share));
         }
-        return content.map(approved -> new Open(share, approved));
+        boolean stillOpen = openConsent(parties, false, now)
+            .filter(current -> current.consentId().equals(consent.consentId())).isPresent();
+        if (!stillOpen) return List.of();
+        for (Share share : broken) {
+            store.endShare(share.shareId(), expired(share, now) ? EndReason.EXPIRED : EndReason.SOURCE_CHANGED, now);
+        }
+        return opened;
+    }
+
+    private static boolean expired(Share share, LocalDateTime now) {
+        return !now.isBefore(share.expiresAt());
     }
 
     /** 원본이 아직 회원 것이고, 회원이 승인한 미리보기와 똑같을 때만 내용을 돌려준다. */

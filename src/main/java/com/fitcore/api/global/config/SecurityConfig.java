@@ -69,7 +69,7 @@ public class SecurityConfig {
             // 경로별 권한 설정
             .authorizeHttpRequests(routes -> routes
                 .requestMatchers("/api/admin/accounts/**", "/api/admin/trainers/**",
-                    "/api/admin/trainer-applications/**", "/api/admin/audit-logs/**")
+                    "/api/admin/trainer-applications/**", "/api/admin/audit-logs/**", "/api/admin/ai-budget")
                 .access((authentication, context) ->
                     new AuthorizationDecision(trainerAccess.activeAdmin(authentication.get())))
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")

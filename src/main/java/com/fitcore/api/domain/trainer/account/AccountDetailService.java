@@ -63,8 +63,14 @@ public class AccountDetailService {
 
     private LinkDetail toDetail(TrainerLinkEntity link, String accountId, AdminAccountSummary counterpart) {
         return new LinkDetail(link.getId(), link.getTrainerId().equals(accountId),
-            counterpart.accountId(), counterpart.nickname(), LinkStatus.ACTIVE, activeShareCount(link.getId()),
-            link.getCreatedAt().toInstant(ZoneOffset.UTC), null);
+            counterpart.accountId(), publicNickname(counterpart.nickname()), LinkStatus.ACTIVE,
+            activeShareCount(link.getId()), link.getCreatedAt().toInstant(ZoneOffset.UTC), null);
+    }
+
+    /** 닉네임은 빈칸이나 보이지 않는 글자로도 저장된다. V15 의 상대 별칭과 같은 기준으로 정리하고, 남는 글자가 없으면 null 이다. */
+    private static String publicNickname(String value) {
+        String text = value == null ? "" : value.replaceAll("[\\p{C}\\s]+", " ").strip();
+        return text.isEmpty() ? null : text;
     }
 
     /** 공유 번호만 읽어 하나씩 V16 에 묻는다. 만료·원본 변경·동의 철회는 행에 바로 남지 않아 행만 세면 실제보다 많다. */

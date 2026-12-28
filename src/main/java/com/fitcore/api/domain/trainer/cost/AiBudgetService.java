@@ -1,0 +1,214 @@
+package com.fitcore.api.domain.trainer.cost;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.fitcore.api.domain.trainer.cost.BudgetReservation.Outcome;
+import com.fitcore.api.domain.trainer.cost.BudgetReservation.Status;
+
+/**
+ * 외부 모델 호출 전에 최대 비용을 예약하고, 호출 뒤 영수증으로 정산한다.
+ *
+ * <p>reserve 가 정상 반환했을 때만 호출할 수 있다. 예약은 부르는 쪽의 트랜잭션과 따로 커밋되므로 호출 중에 서버가 꺼져도
+ * 남는다. 정산되지 않은 예약은 시간이 지나도 풀지 않는다.
+ */
+@Slf4j
+@Service
+public class AiBudgetService {
+    /** 만료 직전에 시작한 호출이 만료 뒤에 청구되지 않도록 미리 닫는다. */
+    static final Duration EXPIRY_MARGIN = Duration.ofMinutes(10);
+    private static final String UUID_TEXT = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+
+    private final AiBudgetConfig config;
+    private final AiBudgetStore store;
+    private final TransactionTemplate ledger;
+    private final Clock clock;
+
+    @Autowired
+    AiBudgetService(Environment environment, AiBudgetStore store, PlatformTransactionManager transactionManager) {
+        this(AiBudgetConfig.read(environment::getProperty), store, transactionManager, Clock.systemUTC());
+    }
+
+    AiBudgetService(AiBudgetConfig config, AiBudgetStore store, PlatformTransactionManager transactionManager,
+                    Clock clock) {
+        this.config = config;
+        this.store = store;
+        this.clock = clock;
+        this.ledger = new TransactionTemplate(transactionManager);
+        this.ledger.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        // MariaDB 기본값(REPEATABLE READ)에서도 잠금을 기다린 뒤 최신 합계를 읽는다.
+        this.ledger.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        if (config.enabled() && config.problem() != null) {
+            log.warn("event=ai_budget_closed reason={}", config.problem());
+        }
+    }
+
+    /**
+     * 호출 한 번의 최대 비용을 예약한다. 재시도는 새 requestId 로 다시 예약해야 한다.
+     *
+     * @param requestId 서버가 만든 소문자 UUID. 한 번 쓴 값은 주기가 바뀌어도 거절한다.
+     * @param pool      MEMBER 또는 TRAINER
+     * @param feature   ROUTINE, DIET, WORKOUT, SUPPLEMENT
+     * @throws AiBudgetException 예약하지 못했을 때. 이때는 모델을 호출하지 않는다.
+     */
+    public BudgetHold reserve(String requestId, String pool, String feature) {
+        if (config.problem() != null) {
+            throw new AiBudgetException(config.problem());
+        }
+        BudgetPool budgetPool = BudgetPool.of(pool)
+            .orElseThrow(() -> new AiBudgetException(BudgetBlock.INVALID_REQUEST));
+        requireUuid(requestId);
+        FeaturePlan plan = config.plan(feature)
+            .orElseThrow(() -> new AiBudgetException(BudgetBlock.FEATURE_UNAVAILABLE));
+
+        String reservationId = UUID.randomUUID().toString();
+        inLedger(() -> hold(reservationId, requestId, budgetPool, plan));
+        return new BudgetHold(reservationId, plan.model(), plan.maxInput(), plan.maxOutput());
+    }
+
+    /**
+     * 예약을 영수증으로 닫는다. SETTLED 는 예약 당시 단가로 정산하고 UNUSED 는 예약을 푼다. 그 밖의 값, 빠진 수량, 상한을 넘은
+     * 수량은 UNKNOWN 으로 보고 예약액 전체를 계속 차감한다. 기능을 끄거나 주기가 끝난 뒤에도 정산할 수 있다.
+     *
+     * <p>같은 영수증을 다시 보내면 아무 일도 없다. 이미 닫힌 예약에 다른 영수증이 오면 어느 쪽도 믿지 않고 UNKNOWN 으로 되돌린다.
+     *
+     * @throws AiBudgetException 없는 예약이거나 저장하지 못했을 때. 저장하지 못한 예약은 그대로 묶여 있다.
+     */
+    public void settle(String reservationId, String usage, Integer inputTokens, Integer outputTokens) {
+        requireUuid(reservationId);
+        inLedger(() -> close(reservationId, usage, inputTokens, outputTokens));
+    }
+
+    AdminAiBudget adminView() {
+        BudgetCycle configured = config.cycle();
+        if (configured == null) {
+            return AdminAiBudget.unconfirmed(config.enabled(), config.problem());
+        }
+        try {
+            List<BudgetCycle> stored = store.cycles();
+            Optional<BudgetBlock> closed = Optional.ofNullable(config.problem())
+                .or(() -> cycleProblem(stored, clock.instant()));
+            return AdminAiBudget.of(config,
+                new BudgetPosition(currentCycle(stored), store.uses(configured.id())), closed);
+        } catch (DataAccessException | TransactionException e) {
+            throw unavailable(e);
+        }
+    }
+
+    /** 거절도 값으로 돌려준다. 예외로 되돌리면 방금 올린 외부 사용분이나 등록한 주기까지 사라진다. */
+    private Optional<BudgetBlock> hold(String reservationId, String requestId, BudgetPool pool, FeaturePlan plan) {
+        store.lock();
+        // 시각, 주기, 중복, 합계는 모두 잠금을 얻은 뒤의 값으로 판단한다.
+        Instant now = clock.instant();
+        List<BudgetCycle> stored = store.cycles();
+        Optional<BudgetBlock> problem = cycleProblem(stored, now);
+        if (problem.isPresent()) {
+            return problem;
+        }
+        BudgetCycle cycle = currentCycle(stored);
+        if (find(stored, cycle.id()).isPresent()) {
+            store.raiseExternal(cycle);
+        } else {
+            store.insertCycle(cycle, now);
+        }
+        if (store.requestUsed(requestId)) {
+            return Optional.of(BudgetBlock.DUPLICATE_REQUEST);
+        }
+        Optional<BudgetBlock> limit = new BudgetPosition(cycle, store.uses(cycle.id())).check(pool, plan);
+        if (limit.isEmpty()) {
+            store.insertHold(reservationId, requestId, cycle.id(), pool, plan, now);
+        }
+        return limit;
+    }
+
+    private Optional<BudgetBlock> close(
+        String reservationId, String usage, Integer inputTokens, Integer outputTokens) {
+        store.lock();
+        Optional<BudgetReservation> found = store.reservation(reservationId);
+        if (found.isEmpty()) {
+            return Optional.of(BudgetBlock.RESERVATION_NOT_FOUND);
+        }
+        Outcome before = found.get().outcome();
+        Outcome receipt = found.get().read(usage, inputTokens, outputTokens);
+        if (before.status() == Status.HELD) {
+            if (receipt.status() == Status.UNKNOWN) {
+                log.warn("event=ai_budget_receipt_unknown");
+            }
+            store.close(reservationId, receipt, clock.instant());
+        } else if (before.status() != Status.UNKNOWN && !before.equals(receipt)) {
+            log.warn("event=ai_budget_receipt_conflict");
+            store.close(reservationId, Outcome.UNKNOWN, clock.instant());
+        }
+        return Optional.empty();
+    }
+
+    /** 설정한 주기를 지금 쓸 수 없는 이유. 다른 이름으로 같은 기간을 다시 등록해 사용액을 0 으로 만들 수 없게 한다. */
+    private Optional<BudgetBlock> cycleProblem(List<BudgetCycle> stored, Instant now) {
+        BudgetCycle configured = config.cycle();
+        if (now.isBefore(configured.startsAt())) {
+            return Optional.of(BudgetBlock.CYCLE_NOT_STARTED);
+        }
+        if (!now.isBefore(configured.expiresAt().minus(EXPIRY_MARGIN))) {
+            return Optional.of(BudgetBlock.CYCLE_EXPIRED);
+        }
+        boolean conflict = stored.stream().anyMatch(row -> row.id().equals(configured.id())
+            ? !row.sameTerms(configured) : row.expiresAt().isAfter(configured.startsAt()));
+        return conflict ? Optional.of(BudgetBlock.CYCLE_CONFLICT) : Optional.empty();
+    }
+
+    /** 이미 등록된 주기가 우선이고, 외부 사용분은 저장값과 설정값 중 큰 쪽을 쓴다. */
+    private BudgetCycle currentCycle(List<BudgetCycle> stored) {
+        BudgetCycle configured = config.cycle();
+        return find(stored, configured.id())
+            .map(row -> row.withExternal(Math.max(row.external(), configured.external())))
+            .orElse(configured);
+    }
+
+    private static Optional<BudgetCycle> find(List<BudgetCycle> stored, String cycleId) {
+        return stored.stream().filter(row -> row.id().equals(cycleId)).findFirst();
+    }
+
+    /** 커밋까지 끝난 뒤에만 정상 반환한다. */
+    private void inLedger(Supplier<Optional<BudgetBlock>> work) {
+        Optional<BudgetBlock> block;
+        try {
+            block = ledger.execute(status -> work.get());
+        } catch (DuplicateKeyException e) {
+            throw new AiBudgetException(BudgetBlock.DUPLICATE_REQUEST);
+        } catch (DataAccessException | TransactionException e) {
+            throw unavailable(e);
+        }
+        block.ifPresent(reason -> {
+            throw new AiBudgetException(reason);
+        });
+    }
+
+    /** DB 예외 메시지에는 값이 섞일 수 있어 종류만 남긴다. */
+    private static AiBudgetException unavailable(RuntimeException e) {
+        log.warn("event=ai_budget_ledger_unavailable type={}", e.getClass().getSimpleName());
+        return new AiBudgetException(BudgetBlock.LEDGER_UNAVAILABLE);
+    }
+
+    private static void requireUuid(String value) {
+        if (value == null || !value.matches(UUID_TEXT)) {
+            throw new AiBudgetException(BudgetBlock.INVALID_REQUEST);
+        }
+    }
+}

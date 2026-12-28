@@ -50,7 +50,7 @@ class ShareStore {
      * 시작하므로, 철회가 커밋된 뒤에 살아 있는 공유가 새로 생기지 않는다.
      * 허용 여부는 여기서 판단하지 않는다 (TrainerConsent 가 한다).
      *
-     * <p>잠금 순서는 어디서나 V17 행, 공유 동의, 공유다. 공유 동의를 잠그기 전에 불러야 한다.
+     * <p>잠금 순서는 V17 행, 공유 동의, 공유다. 공유 동의를 잠그기 전에 불러야 한다.
      */
     void lockSensitiveConsent(String memberId) {
         jdbc.queryForList("SELECT purpose FROM trainer_privacy_consents"
@@ -106,13 +106,17 @@ class ShareStore {
         return ended > 0;
     }
 
-    /** 이 회원이 maxSensitiveEpoch 세대까지 해 둔 동의와 공유를 모든 연결에서 끝낸다. 그 뒤 세대는 건드리지 않는다. */
+    /**
+     * 이 회원이 maxSensitiveEpoch 세대까지 해 둔 동의와 공유를 모든 연결에서 끝낸다. 그 뒤 세대는 건드리지 않는다.
+     *
+     * <p>동의 id 를 먼저 찾아 하나씩 끝낸다. 철회 트랜잭션은 REPEATABLE READ 일 수 있어, 서브쿼리로 한 번에 바꾸면
+     * MariaDB 가 공유 테이블을 훑으며 다른 회원의 행까지 잠글 수 있다.
+     */
     void withdrawUpTo(String memberId, long maxSensitiveEpoch, LocalDateTime now) {
-        MapSqlParameterSource params = end(EndReason.WITHDRAWN, now)
-            .addValue("memberId", memberId).addValue("maxEpoch", maxSensitiveEpoch);
-        jdbc.update(END_CONSENT + "member_id = :memberId AND sensitive_epoch <= :maxEpoch", params);
-        jdbc.update(END_SHARE + "consent_id IN (SELECT consent_id FROM trainer_share_consents"
-            + " WHERE member_id = :memberId AND sensitive_epoch <= :maxEpoch)", params);
+        jdbc.queryForList("SELECT consent_id FROM trainer_share_consents"
+                + " WHERE member_id = :memberId AND sensitive_epoch <= :maxEpoch AND ended_at IS NULL FOR UPDATE",
+            new MapSqlParameterSource("memberId", memberId).addValue("maxEpoch", maxSensitiveEpoch), String.class)
+            .forEach(consentId -> endConsent(consentId, EndReason.WITHDRAWN, now));
     }
 
     // ---- 공유 ----
