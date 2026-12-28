@@ -37,6 +37,8 @@ import com.fitcore.api.domain.routine.entity.RoutineFinalEntity;
 import com.fitcore.api.domain.routine.repository.RoutineDraftRepository;
 import com.fitcore.api.domain.routine.repository.RoutineFinalRepository;
 import com.fitcore.api.domain.trainer.paid.PaidAiException;
+import com.fitcore.api.domain.trainer.privacy.AiFeature;
+import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
 import com.fitcore.api.domain.user.components.UserComponent;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
@@ -64,6 +66,7 @@ public class RoutineService {
     private final SecurityUtils securityUtils;
     private final ObjectMapper objectMapper;
     private final AiClient aiClient;
+    private final AiQualityHook quality;
     private final UserComponent userComponent;
     private final ExerciseTierRepository exerciseTierRepository;
 
@@ -115,6 +118,7 @@ public class RoutineService {
     }
 
     private AiRoutineResponse requestRoutine(AiRoutineRequest aiRequest, Optional<UserProfileEntity> profile) {
+        long started = System.nanoTime();
         AiRoutineResponse result = null;
         StatusReasonCode reason = StatusReasonCode.ai_schema_mismatch;
         try {
@@ -135,12 +139,14 @@ public class RoutineService {
         });
         painAreas.addAll(MuscleMapper.painTriggers(painAreas));
         Set<String> unavailable = Set.copyOf(aiRequest.getEquipment());
-        if (isUsable(result, painAreas, unavailable)) {
-            return result;
+        if (!isUsable(result, painAreas, unavailable)) {
+            log.warn("event=ai_fallback endpoint=generate-routine reason_category={}", reason);
+            List<RoutineBlock> blocks = buildCatalogFallbackBlocks(aiRequest, painAreas, unavailable);
+            result = createAiFailResponse(blocks, reason);
         }
-        log.warn("event=ai_fallback endpoint=generate-routine reason_category={}", reason);
-        List<RoutineBlock> blocks = buildCatalogFallbackBlocks(aiRequest, painAreas, unavailable);
-        return createAiFailResponse(blocks, reason);
+        quality.recordCall(aiRequest.getUserId(), AiFeature.ROUTINE, result.getGenerationStatus(),
+            result.getStatusReasonCode(), (System.nanoTime() - started) / 1_000_000);
+        return result;
     }
 
     private boolean isUsable(AiRoutineResponse response, Set<String> painAreas, Set<String> unavailable) {
@@ -479,6 +485,12 @@ public class RoutineService {
             .build();
 
         RoutineFinalEntity savedFinal = routineFinalRepository.save(finalEntity);
+        // Manual and imported drafts have no AI adapter snapshot.
+        if (draft.getAdapterRequestSnapshot() != null && !draft.isFallback()
+            && draft.getGenerationStatus() == GenerationStatus.success && draft.getResponsePayloadSnapshot() != null) {
+            quality.recordRoutineCorrections(currentUserId, draft.getResponsePayloadSnapshot().getRoutineBlocks(),
+                request.getFinalRoutinePayload().getRoutineBlocks());
+        }
         return RoutineFinalResponse.fromEntity(savedFinal);
     }
 

@@ -43,6 +43,11 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import com.fitcore.api.domain.trainer.privacy.AiFeature;
+import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -70,6 +75,9 @@ class RoutineWorkoutFlowIntegrationTest {
     private AiClient aiClient;
 
     @MockitoBean
+    private AiQualityHook quality;
+
+    @MockitoBean
     private RestClient aiRestClient;
 
     @Test
@@ -85,6 +93,8 @@ class RoutineWorkoutFlowIntegrationTest {
             .andExpect(jsonPath("$.statusReasonCode").value("emptyCandidate"));
         var captor = ArgumentCaptor.forClass(AiRoutineRequest.class);
         verify(aiClient).generateRoutine(captor.capture());
+        verify(quality).recordCall(eq("owner"), eq(AiFeature.ROUTINE), eq(GenerationStatus.failed),
+            eq(StatusReasonCode.emptyCandidate), anyLong());
         Assertions.assertThat(captor.getValue().getUserId()).isEqualTo("owner");
     }
 
@@ -163,6 +173,9 @@ class RoutineWorkoutFlowIntegrationTest {
             .getResponse()
             .getContentAsString();
 
+        verify(quality).recordCall(eq("member-001"), eq(AiFeature.ROUTINE), eq(GenerationStatus.success),
+            eq(StatusReasonCode.none), anyLong());
+        verify(quality).recordRoutineCorrections(eq("member-001"), anyList(), anyList());
         String finalId = objectMapper.readTree(finalizeResponse).get("routineFinalId").asText();
 
         mockMvc.perform(post("/api/workouts")
