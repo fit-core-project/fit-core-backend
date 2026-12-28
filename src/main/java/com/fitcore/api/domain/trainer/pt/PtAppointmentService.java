@@ -41,7 +41,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
 public class PtAppointmentService {
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final int MAX_RANGE_DAYS = 42;
-    /** 대소문자를 구분하지 않는 DB collation 이 다른 표기의 ID 를 같은 연결로 보지 않게 한다. */
+    /** 대소문자나 뒤 공백을 구분하지 않는 DB 비교가 다른 표기의 ID 를 같은 연결이나 일정으로 보지 않게 한다. */
     private static final String ID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 
     private final SecurityUtils securityUtils;
@@ -181,6 +181,7 @@ public class PtAppointmentService {
 
     /** 커밋할 때까지 일정 행을 잠근다. */
     private Appointment current(String linkId, String id, long version, Status... allowed) {
+        if (id == null || !id.matches(ID)) throw error(HttpStatus.NOT_FOUND);
         Appointment found = store.lockAppointment(linkId, id).orElseThrow(() -> error(HttpStatus.NOT_FOUND));
         if (found.version() != version || !List.of(allowed).contains(found.status())) {
             throw error(HttpStatus.CONFLICT);
