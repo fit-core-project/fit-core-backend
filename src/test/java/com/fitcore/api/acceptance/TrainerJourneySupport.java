@@ -75,18 +75,18 @@ abstract class TrainerJourneySupport {
     Actor register(String label, String subject) {
         var user = users.saveAndFlush(UserProfileEntity.builder()
             .email(subject + "@fitcore.test").nickname(label + "-" + UUID.randomUUID().toString().substring(0, 8)).build());
-        socialAccounts.saveAndFlush(SocialAccountEntity.builder()
+        var account = socialAccounts.saveAndFlush(SocialAccountEntity.builder()
             .user(user).provider("google").providerId(subject).build());
-        return new Actor(user);
+        return new Actor(user, account.getId());
     }
 
     final class Actor {
         final String id;
         private final String bearer;
 
-        Actor(UserProfileEntity user) {
+        Actor(UserProfileEntity user, String socialId) {
             this.id = user.getUserId();
-            var principal = new PrincipalDetails(user);
+            var principal = new PrincipalDetails(user, null, socialId);
             var login = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
             bearer = "Bearer " + tokens.createToken(login, null);
         }

@@ -4,74 +4,20 @@ import java.time.Instant;
 import java.util.List;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Bind the V14 test-only OAuth identity and approval flow in a concrete subclass. */
-abstract class TrainerInvitationAcceptance extends TrainerJourneySupport {
-    static final String ME = "/api/trainer/me";
-    static final String INVITES = "/api/trainer/invites";
-    static final String LINKS = "/api/trainer/links";
-
-    static final String H2_SUBJECT = "synthetic-acceptance-operator";
-
-    @Override
-    Actor registerOperator() {
-        return socialAccounts.findByProviderAndProviderId("google", H2_SUBJECT)
-            .map(account -> new Actor(account.getUser()))
-            .orElseGet(() -> register("operator", H2_SUBJECT));
-    }
-
-    abstract String noticeVersion();
-
-    private void applyAndApprove(Actor applicant) throws Exception {
-        var request = json.createObjectNode().put("displayName", "코치" + applicant.id.substring(0, 8))
-            .put("noticeVersion", noticeVersion()).put("confirmed", true);
-        var pending = body(applicant.call(submit("/api/trainer-applications", request))
-            .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING")));
-        expectRole(applicant, "MEMBER").andExpect(jsonPath("$.applicationStatus").value("PENDING"));
-        applicant.call(get(INVITES)).andExpect(status().isForbidden());
-        String approval = "/api/admin/trainer-applications/" + pending.required("applicationId").asText() + "/approve";
-        var decision = json.createObjectNode().put("reasonCode", "OWNER_REQUEST");
-        applicant.call(submit(approval, decision)).andExpect(status().isForbidden());
-        owner.call(submit(approval, decision)).andExpect(status().isOk());
-    }
-
-    @BeforeEach
-    void verifyRoles() throws Exception {
-        expectRole(owner, "ADMIN");
-        expectRole(member, "MEMBER");
-        expectRole(otherMember, "MEMBER");
-        for (Actor applicant : List.of(trainer, otherTrainer)) {
-            expectRole(applicant, "MEMBER");
-            applyAndApprove(applicant);
-            expectRole(applicant, "TRAINER").andExpect(jsonPath("$.applicationStatus").value("APPROVED"));
-        }
-    }
-
-    ResultActions expectRole(Actor actor, String role) throws Exception {
-        return actor.call(get(ME)).andExpect(status().isOk()).andExpect(jsonPath("$.role").value(role));
-    }
-
-    MockHttpServletRequestBuilder submit(String url, ObjectNode payload) {
-        return post(url).contentType(MediaType.APPLICATION_JSON).content(payload.toString());
-    }
-
+class TrainerInvitationAcceptance extends TrainerApprovalSupport {
     private MockHttpServletRequestBuilder issue(String finalId) {
         return submit(INVITES, json.createObjectNode().put("routineFinalId", finalId));
     }
