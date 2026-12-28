@@ -1,6 +1,7 @@
 package com.fitcore.api.domain.trainer.share;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -19,8 +20,11 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -210,6 +215,59 @@ class ShareReadWithdrawalAuditTest {
         assertThat(receivedIds(link)).isEmpty();
         String renewed = share(stoppedItem);
         assertThat(receivedIds(link)).containsExactly(renewed);
+    }
+
+    /** 부분 복원처럼 유효했던 예전 세대의 행이 돌아온 경우. 철회는 그 세대까지만 끝내므로 뒤 세대의 공유가 남는다. */
+    @Test
+    void consentingAgainAfterAnOlderSensitiveRowIsRestoredDoesNotReopenLaterShares() throws Exception {
+        ok(call(member, delete("/api/trainer/privacy/consents/SENSITIVE")));
+        agree(ConsentPurpose.SENSITIVE);
+        stopped = share(stoppedItem);
+        assertThat(receivedIds(link)).containsExactly(stopped);
+        assertThat(jdbc.update("UPDATE trainer_privacy_consents SET generation = generation - 1, notice_version = 'old'"
+            + " WHERE user_id = ? AND purpose = 'SENSITIVE' AND granted = 1", member)).isEqualTo(1);
+
+        agree(ConsentPurpose.SENSITIVE);
+
+        assertThat(rows("trainer_share_consents WHERE link_id = ? AND ended_at IS NULL", link)).isZero();
+        assertThat(rows("trainer_shares WHERE link_id = ? AND ended_at IS NULL", link)).isZero();
+        assertOldShareIsGone(link);
+        confirmTrainer();
+        assertOldShareIsGone(link);
+        assertThat(receivedIds(link)).isEmpty();
+    }
+
+    /** 목록이 만료된 공유 여러 건을 끝내는 사이에 온 철회. 서로가 쥔 공유를 기다리면 둘 중 하나가 오류로 끝난다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aWithdrawalWhileTheListEndsSeveralExpiredSharesDoesNotDeadlock(boolean sensitive) throws Exception {
+        String consent = sensitive ? "/api/trainer/privacy/consents/SENSITIVE" : SHARES + "/links/" + link + "/consent";
+        // 목록은 나중에 승인한 kept 부터 끝내고, 철회는 먼저 저장된 stopped 부터 잠근다.
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).withNano(0);
+        for (String shareId : List.of(stopped, kept)) {
+            jdbc.update("UPDATE trainer_shares SET approved_at = ?, expires_at = ? WHERE share_id = ?",
+                now.minusMinutes(shareId.equals(stopped) ? 2 : 1), now.minusSeconds(5), shareId);
+        }
+        AtomicReference<Future<Integer>> withdrawal = new AtomicReference<>();
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            doAnswer(call -> {
+                Object ended = call.callRealMethod();
+                if (withdrawal.get() == null) {
+                    Future<Integer> running = pool.submit(() -> call(member, delete(consent)).getStatus());
+                    withdrawal.set(running);
+                    // 철회가 잠금을 기다리는 상태에서 다음 공유를 끝내게 한다. H2 의 잠금 대기 한도보다 짧다.
+                    assertThatThrownBy(() -> running.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                }
+                return ended;
+            }).when(store).endShare(anyString(), any(), any());
+
+            assertThat(receivedIds(link)).isEmpty();
+            assertThat(withdrawal.get().get(10, TimeUnit.SECONDS)).isEqualTo(sensitive ? 200 : 204);
+        }
+        assertThat(rows("trainer_share_consents WHERE link_id = ? AND ended_at IS NULL", link)).isZero();
+        assertThat(rows("trainer_shares WHERE link_id = ? AND ended_at IS NULL", link)).isZero();
+        assertThat(rows("trainer_coaching_comments WHERE share_id = ? AND body IS NOT NULL", stopped)).isZero();
+        assertOldShareIsGone(link);
     }
 
     // ---------------------------------------------------------------- 중단

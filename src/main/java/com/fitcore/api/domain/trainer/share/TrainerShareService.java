@@ -258,6 +258,10 @@ public class TrainerShareService {
      *
      * <p>동의가 그대로여도 역할이나 연결이 끝났거나 이 항목만 멈췄을 수 있어 함께 다시 본다. 공유를 끝내며 잠금을 기다릴
      * 수 있으므로 그 뒤에 본다. 동의가 끝나면 그 공유도 같은 트랜잭션에서 끝나므로 공유를 마지막에 본다.
+     *
+     * <p>여러 건을 끝낼 때는 철회와 같은 순서(V17 행, 공유 동의, 공유)로 먼저 잠근다. 공유만 하나씩 잠그면 같은 공유를
+     * 다른 순서로 잠그는 철회와 교착돼 철회가 실패할 수 있다. 한 건이면 맞물릴 것이 없고, 코칭은 동의와 공유를 이미
+     * 잠근 채 한 건만 확인하므로 거기서 V17 행을 잠그면 오히려 순서가 거꾸로 된다.
      */
     private List<Open> open(Consent consent, List<Share> shares, Parties parties, LocalDateTime now) {
         List<Open> opened = new ArrayList<>();
@@ -266,7 +270,9 @@ public class TrainerShareService {
             Optional<ShareContent> content = expired(share, now) ? Optional.empty() : approvedContent(parties, share);
             content.ifPresentOrElse(approved -> opened.add(new Open(share, approved)), () -> broken.add(share));
         }
-        boolean stillOpen = openConsent(parties, false, now)
+        boolean endsSeveral = broken.size() > 1;
+        if (endsSeveral) store.lockSensitiveConsent(parties.memberId());
+        boolean stillOpen = openConsent(parties, endsSeveral, now)
             .filter(current -> current.consentId().equals(consent.consentId())).isPresent();
         if (!stillOpen) return List.of();
         for (Share share : broken) {

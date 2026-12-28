@@ -74,8 +74,8 @@ public class PrivacyConsentService {
     }
 
     /**
-     * 민감정보 동의가 없던 상태에서 새로 시작한다. 동의 행이 사라졌다 다시 생기면 세대가 처음부터 시작해 예전 공유의
-     * 세대와 겹칠 수 있으므로, 남은 공유를 먼저 닫는다.
+     * 유효한 민감정보 동의가 없던 상태에서 새로 시작한다. 동의 행이 사라졌거나 예전 행으로 되돌아갔으면 새 세대가 예전
+     * 공유의 세대와 겹칠 수 있으므로, 남은 공유를 먼저 닫는다.
      */
     public record SensitiveConsentStarting(String userId) {
     }
@@ -122,7 +122,8 @@ public class PrivacyConsentService {
                 } else {
                     events.publishEvent(new ServiceConsentStarting(userId));
                 }
-            } else if (!row.granted()) {
+            } else {
+                // 위의 철회는 이 행의 세대까지만 공유를 끝낸다. 행이 예전 세대로 돌아갔으면 더 뒤의 공유가 남는다.
                 events.publishEvent(new SensitiveConsentStarting(userId));
             }
         }
