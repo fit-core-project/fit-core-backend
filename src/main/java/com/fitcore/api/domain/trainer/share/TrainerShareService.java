@@ -63,6 +63,8 @@ public class TrainerShareService {
         if (!ShareNotice.VERSION.equals(request.noticeVersion())) throw ShareException.noticeChanged();
         LocalDateTime now = now();
         store.lockSensitiveConsent(parties.memberId());
+        store.lockLink(linkId);
+        if (!parties.equals(memberLink(userId, linkId))) throw ShareException.notFound();
         Optional<Consent> current = openConsent(parties, true, now);
         long sensitiveEpoch = gate.sensitiveEpoch(parties.memberId())
             .orElseThrow(ShareException::sensitiveConsentRequired);
@@ -102,6 +104,8 @@ public class TrainerShareService {
         if (!ShareNotice.VERSION.equals(request.noticeVersion())) throw ShareException.noticeChanged();
         LocalDateTime now = now();
         store.lockSensitiveConsent(parties.memberId());
+        store.lockLink(request.linkId());
+        if (!parties.equals(memberLink(userId, request.linkId()))) throw ShareException.notFound();
         Optional<Consent> open = openConsent(parties, true, now);
         if (gate.sensitiveEpoch(parties.memberId()).isEmpty()) throw ShareException.sensitiveConsentRequired();
         Consent consent = open.orElseThrow(ShareException::consentRequired);
@@ -160,21 +164,15 @@ public class TrainerShareService {
 
     // ---- TrainerShares, ShareConsentListener, ShareSweeper 가 쓴다 ----
 
-    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    /** 코칭 경로도 원본 변경을 확인한 순간 공유를 끝내야 원래 값으로 되돌려도 다시 열리지 않는다. */
     public boolean isActive(String linkId, String shareId) {
         Parties parties = gate.parties(linkId).orElse(null);
         if (parties == null || shareId == null) return false;
         LocalDateTime now = now();
-        return store.activeConsent(linkId, false)
-            .filter(consent -> allowed(consent, parties))
-            .filter(consent -> store.activeShare(consent.consentId(), shareId)
-                .filter(share -> !expired(share, now))
-                .flatMap(share -> approvedContent(parties, share))
-                .isPresent())
-            // 원본을 읽는 동안 커밋된 철회도 이번 답에 반영한다. 부르는 쪽 트랜잭션이 REPEATABLE READ 면
-            // MariaDB 가 처음 읽은 값을 다시 주므로 다음 요청부터 반영된다.
-            .filter(consent -> allowed(consent, parties))
-            .isPresent();
+        return openConsent(parties, false, now)
+            .flatMap(consent -> store.activeShare(consent.consentId(), shareId)
+                .map(share -> !open(consent, List.of(share), parties, now).isEmpty()))
+            .orElse(false);
     }
 
     public void withdrawAll(String memberId) {
@@ -184,13 +182,6 @@ public class TrainerShareService {
     /** 부르는 쪽의 트랜잭션이 있으면 거기에 참여한다. */
     public void withdrawUpTo(String memberId, long maxSensitiveEpoch) {
         store.withdrawUpTo(memberId, maxSensitiveEpoch, now());
-    }
-
-    /** 부르는 쪽의 트랜잭션에 참여한다. 기능이 꺼져 있으면 recheck 도 이 동의를 끝내지 않으므로 스위치를 보지 않는다. */
-    public void endLink(String linkId) {
-        LocalDateTime now = now();
-        store.activeConsent(linkId, true)
-            .ifPresent(consent -> store.endConsent(consent.consentId(), EndReason.ACCESS_ENDED, now));
     }
 
     /**

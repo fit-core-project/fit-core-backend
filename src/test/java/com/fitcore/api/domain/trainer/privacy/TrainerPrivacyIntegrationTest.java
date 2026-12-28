@@ -247,6 +247,46 @@ class TrainerPrivacyIntegrationTest {
     }
 
     @Test
+    void qualityWithdrawalDropsPendingAndNewCorrectionsEvenWhenTheMemberOptsBackIn() throws Exception {
+        String user = newId();
+        String other = newId();
+        grant(user, ConsentPurpose.QUALITY);
+        grant(other, ConsentPurpose.QUALITY);
+        correct(user, afterGrant());
+        correct(other, afterGrant());
+        String previousKey = qualityKey(user);
+        assertThat(count("trainer_privacy_corrections")).isEqualTo(2);
+
+        // 철회 전과 철회 중 발생했으나 재동의 후 커밋되어 큐에 들어가는 지연 기록.
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            hook.recordCorrections(user, AiFeature.ROUTINE, Set.of(CorrectionType.REPS_CHANGED));
+            consentService.withdraw(user, ConsentPurpose.QUALITY);
+            assertThat(qualityKey(user)).isNull();
+            assertThat(count("trainer_privacy_corrections")).isOne();
+            hook.recordCorrections(user, AiFeature.ROUTINE, Set.of(CorrectionType.REST_CHANGED));
+            grant(user, ConsentPurpose.QUALITY);
+        });
+        String newKey = qualityKey(user);
+        assertThat(newKey).isNotNull().isNotEqualTo(previousKey);
+        // 시간 조건을 통과하는 지연 기록도 동의 키가 바뀌었다면 저장할 수 없다.
+        hook.saveCorrections(user, previousKey, AiFeature.ROUTINE, Set.of(CorrectionType.REPS_CHANGED), afterGrant());
+        // 같은 작업 큐의 마지막 기록이 저장되면 그 앞의 지연 기록 판정도 모두 끝났다.
+        hook.recordCorrections(user, AiFeature.ROUTINE, Set.of(CorrectionType.SET_COUNT_CHANGED));
+        for (int i = 0; i < 100 && count("trainer_privacy_corrections") < 2; i++) {
+            Thread.sleep(50);
+        }
+        assertThat(jdbc.queryForList("SELECT subject_key FROM trainer_privacy_corrections", String.class))
+            .containsExactlyInAnyOrder(qualityKey(other), newKey);
+        assertThat(jdbc.queryForList("SELECT correction_type FROM trainer_privacy_corrections"
+            + " WHERE subject_key = ?", String.class, newKey)).containsExactly("SET_COUNT_CHANGED");
+    }
+
+    private String qualityKey(String user) {
+        return jdbc.queryForObject("SELECT subject_key FROM trainer_privacy_consents"
+            + " WHERE user_id = ? AND purpose = 'QUALITY'", String.class, user);
+    }
+
+    @Test
     void publicHookStoresCallsInTheBackgroundAndIgnoresTheDemoUser() throws Exception {
         hook.recordCall(JwtFilter.DEMO_USER_ID, AiFeature.DIET, GenerationStatus.success, StatusReasonCode.none, 10);
         hook.recordCall(newId(), AiFeature.DIET, GenerationStatus.fallback, null, 10);
@@ -480,7 +520,8 @@ class TrainerPrivacyIntegrationTest {
     }
 
     private void correct(String user, Instant occurredAt) {
-        hook.saveCorrections(user, AiFeature.ROUTINE, Set.of(CorrectionType.SET_COUNT_CHANGED), occurredAt);
+        hook.saveCorrections(user, hook.currentSubject(user), AiFeature.ROUTINE,
+            Set.of(CorrectionType.SET_COUNT_CHANGED), occurredAt);
     }
 
     private static Instant afterGrant() {

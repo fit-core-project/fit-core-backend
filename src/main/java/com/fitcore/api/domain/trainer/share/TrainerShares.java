@@ -32,12 +32,4 @@ public class TrainerShares {
     public void withdrawAll(String memberId) {
         service.withdrawAll(memberId);
     }
-
-    /**
-     * 연결을 해제하는 트랜잭션 안에서 불러 공유 동의와 공유를 함께 끝낸다. 여러 번 불러도 된다.
-     * 부른 사람이 연결의 당사자인지는 호출하는 쪽이 먼저 확인한다.
-     */
-    public void endLink(String linkId) {
-        service.endLink(linkId);
-    }
 }

@@ -1,6 +1,8 @@
 package com.fitcore.api.domain.nutrition.service;
 
 import com.fitcore.api.domain.nutrition.entity.DietLogEntity;
+import com.fitcore.api.domain.trainer.share.ShareItemType;
+import com.fitcore.api.domain.trainer.share.TrainerShareCleanup;
 import com.fitcore.api.domain.nutrition.repository.DietLogRepository;
 import com.fitcore.api.domain.nutrition.request.DietLogRequest;
 import com.fitcore.api.domain.nutrition.request.DietLogUpdateRequest;
@@ -35,6 +37,7 @@ public class DietLogService {
     private static final DateTimeFormatter TIME_FORMAT  = DateTimeFormatter.ofPattern("HH:mm");
 
     private final DietLogRepository dietLogRepository;
+    private final TrainerShareCleanup shareCleanup;
     private final SecurityUtils securityUtils;
 
     @Transactional
@@ -166,6 +169,7 @@ public class DietLogService {
         DietLogEntity entity = dietLogRepository.findById(id)
                 .filter(e -> e.getUserId().equals(userId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        shareCleanup.sourceChanged(userId, ShareItemType.DIET, entity.getId());
         dietLogRepository.delete(entity);
     }
 
@@ -179,6 +183,7 @@ public class DietLogService {
         int kcal = resolveKcalForManual(req.getKcal(), req.getProteinG(), req.getCarbsG(), req.getFatG());
         LocalDateTime loggedAt = parseLoggedAt(existing.getLogDate(), req.getLoggedAt());
 
+        shareCleanup.sourceChanged(userId, ShareItemType.DIET, existing.getId());
         existing.edit(req, loggedAt, kcal);
         return DietLogResponse.fromEntity(existing);
     }

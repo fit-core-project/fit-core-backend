@@ -39,7 +39,7 @@ public class CoachingCommentService {
     private final CoachingNoticeService notices;
     private final NamedParameterJdbcTemplate jdbc;
 
-    @Transactional(readOnly = true)
+    @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = CoachingGate.ShareClosed.class)
     public List<ThreadView> threads(String linkId) {
         gate.requireParty(linkId);
         return jdbc.query("SELECT share_id, COUNT(*) AS comment_count, MAX(created_at) AS last_at"
@@ -53,7 +53,7 @@ public class CoachingCommentService {
             .toList();
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = CoachingGate.ShareClosed.class)
     public List<CommentView> list(String linkId, String shareId) {
         Party party = gate.requireShare(linkId, shareId);
         return jdbc.query(COLUMNS + IN_THREAD + " ORDER BY created_at, comment_id", params(party, shareId),
@@ -62,7 +62,7 @@ public class CoachingCommentService {
     }
 
     // READ_COMMITTED: 동시 중복 요청에서 진 쪽이 먼저 커밋된 행을 읽을 수 있어야 같은 결과를 돌려준다.
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = CoachingGate.ShareClosed.class)
     public CommentView add(String linkId, String shareId, CommentRequest request) {
         Party party = gate.lockShare(linkId, shareId);
         String body = request.body() == null ? "" : request.body().strip();
@@ -112,9 +112,9 @@ public class CoachingCommentService {
 
     /**
      * 본인 코멘트만. 본문은 바로 지우고 답글이 끊기지 않게 자리만 남긴다.
-     * 공유나 연결이 끝난 뒤에는 작성자에게도 404 이고 아무것도 바꾸지 않는다. 그때의 삭제는 COACH.md 에 따로 적었다.
+     * 공유나 연결이 끝난 뒤에는 작성자에게도 404 이고 아무것도 바꾸지 않는다. 공유 종료 시 서버가 정리한다.
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = CoachingGate.ShareClosed.class)
     public void delete(String linkId, String shareId, String commentId) {
         Party party = gate.lockShare(linkId, shareId);
         MapSqlParameterSource params = params(party, shareId)

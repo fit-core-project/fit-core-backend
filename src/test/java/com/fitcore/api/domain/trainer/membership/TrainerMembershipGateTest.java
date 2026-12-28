@@ -80,14 +80,14 @@ class TrainerMembershipGateTest {
     void storedApprovalsAreInertWhileTheFeatureIsOff() {
         String trainer = user("TRAINER");
         String member = user("MEMBER");
+        var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
+        privacy.grant(member, service, service.version());
         String linkId = linkRepository.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(trainer).memberId(member).trainerEpoch(1).memberEpoch(1).createdAt(NOW).build()).getId();
         String applicationId = UUID.randomUUID().toString();
         store.insertPending(applicationId, trainer, member, 1, 1, MembershipCodes.hash(applicationId), NOW);
         store.activate(applicationId, linkId, NOW);
 
-        var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
-        privacy.grant(member, service, service.version());
         // 기능이 켜져 있었다면 유효한 승인이다.
         TrainerMemberships enabled = new TrainerMemberships(store, trainerAccess, transactionManager, true);
         assertThat(enabled.approved(linkId)).isTrue();

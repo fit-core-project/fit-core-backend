@@ -13,6 +13,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fitcore.api.domain.trainer.coaching.CoachingDtos.NoticeList;
@@ -49,7 +50,7 @@ public class CoachingNoticeService {
         }
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public NoticeList list() {
         String userId = gate.requireMemberOrTrainer();
         List<String> linkIds = gate.activeLinkIds(userId);
@@ -72,7 +73,7 @@ public class CoachingNoticeService {
         return new NoticeList((int) items.stream().filter(notice -> !notice.read()).count(), items);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = CoachingGate.ShareClosed.class)
     public void markRead(String noticeId) {
         String userId = gate.requireMemberOrTrainer();
         record Target(String linkId, String kind, String targetId) {

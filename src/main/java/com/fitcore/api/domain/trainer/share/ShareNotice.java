@@ -12,7 +12,7 @@ import com.fitcore.api.domain.trainer.share.ShareContract.NoticeLine;
  */
 final class ShareNotice {
 
-    static final String VERSION = "trainer-share-v1";
+    static final String VERSION = "trainer-share-v2";
     static final int SHARE_DAYS = 30;
     static final int AUDIT_DAYS = 90;
 
@@ -29,7 +29,7 @@ final class ShareNotice {
         new NoticeLine("거부할 권리", "동의하지 않아도 돼요. 트레이너가 내 기록을 볼 수 없을 뿐, 다른 기능은 그대로 쓸 수 있어요."),
         new NoticeLine("철회", "항목별로 멈추거나 전체 동의를 철회할 수 있고, 그때부터 트레이너가 조회할 수 없어요."
             + " 트레이너가 이미 본 내용까지 되돌릴 수는 없어요."),
-        new NoticeLine("보관", "공유가 끝나면 기록과의 연결은 바로 지우고,"
+        new NoticeLine("보관", "공유가 끝나면 해당 코멘트와 알림, 기록과의 연결은 바로 지우고,"
             + " 동의·승인·철회 시각과 기록 종류만 " + AUDIT_DAYS + "일 뒤에 지워요.")
     );
 

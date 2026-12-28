@@ -147,6 +147,9 @@ class RevocationBoundaryTest {
         // 끝난 공유에는 원본을 가리키는 값도 남지 않는다.
         assertThat(rows("trainer_shares WHERE link_id = ?"
             + " AND (ended_at IS NULL OR item_id IS NOT NULL OR content_hash IS NOT NULL)", before.linkId())).isZero();
+        assertThat(rows("trainer_coaching_comments WHERE link_id = ? AND body IS NOT NULL", before.linkId())).isZero();
+        assertThat(rows("trainer_coaching_notices WHERE link_id = ?", before.linkId())).isZero();
+        assertThat(rows("trainer_coaching_schedules WHERE link_id = ?", before.linkId())).isZero();
         assertClosed(before);
         assertThat(memberships.approvedTrainerIds(member)).isEmpty();
         assertThat(memberships.capacity(trainer)).isEqualTo(new Capacity(4, 3, 1));
@@ -176,6 +179,104 @@ class RevocationBoundaryTest {
     }
 
     // ---------------------------------------------------------------- 확인
+
+    @Test
+    void regrantWithoutAnEffectiveConsentCannotReopenLegacyApprovalsOrApplications() throws Exception {
+        String trainer = trainerWithCapacity();
+        String other = trainerWithCapacity();
+        String member = user("MEMBER");
+        consent(member, ConsentPurpose.SERVICE);
+        String link = connect(trainer, member);
+        String pending = apply(other, member);
+        // 정상 경로에서 생기지 않는 과거 행을 H2에만 구성한다.
+        jdbc.update("UPDATE trainer_privacy_consents SET granted = 0 WHERE user_id = ? AND purpose = 'SERVICE'", member);
+        assertThat(links.active(link)).isFalse();
+        consent(member, ConsentPurpose.SERVICE);
+        assertThat(links.active(link)).isFalse();
+        assertThat(memberships.approvedTrainerIds(member)).isEmpty();
+        assertThat(rows("trainer_memberships WHERE member_id = ? AND open_marker = 1", member)).isZero();
+        assertThat(call(other, post("/api/trainer/members/{id}/approve", pending)).getStatus()).isEqualTo(409);
+
+        String fresh = connect(trainer, member);
+        consent(member, ConsentPurpose.SERVICE);
+        assertThat(links.active(fresh)).isTrue();
+        jdbc.update("DELETE FROM trainer_privacy_consents WHERE user_id = ? AND purpose = 'SERVICE'", member);
+        consent(member, ConsentPurpose.SERVICE);
+        assertThat(links.active(fresh)).isFalse();
+    }
+
+    private String trainerWithCapacity() {
+        String trainer = user("TRAINER");
+        jdbc.update("INSERT INTO trainer_member_capacities (trainer_id, max_members, updated_at) VALUES (?, 4, ?)",
+            trainer, LocalDateTime.of(2026, 12, 29, 0, 0));
+        return trainer;
+    }
+
+    @Test
+    void editingThenRestoringDietWithoutAnInterveningReadEndsOnlyThatSharedItem() throws Exception {
+        String trainer = trainerWithCapacity();
+        String member = user("MEMBER");
+        consent(member, ConsentPurpose.SERVICE);
+        consent(member, ConsentPurpose.SENSITIVE);
+        String link = connect(trainer, member);
+        String item = share(member, link);
+        String other = share(member, link);
+        body(comment(trainer, link, item, uuid()), 201);
+        body(comment(trainer, link, other, uuid()), 201);
+        String source = jdbc.queryForObject("SELECT item_id FROM trainer_shares WHERE share_id = ?", String.class, item);
+        for (String food : List.of("changed", FOOD)) {
+            body(call(member, put("/api/diet-logs/{id}", source),
+                "{\"foodName\":\"%s\",\"mealType\":\"lunch\",\"kcal\":300}".formatted(food)), 200);
+        }
+        assertThat(rows("trainer_shares WHERE share_id = ? AND end_reason = 'SOURCE_CHANGED'", item)).isOne();
+        assertThat(rows("trainer_coaching_comments WHERE share_id = ? AND body IS NOT NULL", item)).isZero();
+        assertThat(rows("trainer_coaching_notices WHERE target_id = ?", item)).isZero();
+        assertNotFound(call(trainer, get(comments(link, item))));
+        assertNotFound(call(trainer, get(SHARES + "/received/" + link + "/" + item)));
+        assertThat(body(call(trainer, get(comments(link, other))), 200).findValuesAsText("body")).containsExactly(COMMENT);
+    }
+
+    @Autowired
+    private com.fitcore.api.domain.trainer.share.TrainerShareService shares;
+
+    @Test
+    void endingJustOneShareErasesItsTextWithoutResettingTheLinkRateLimit() throws Exception {
+        String trainer = trainerWithCapacity();
+        String member = user("MEMBER");
+        consent(member, ConsentPurpose.SERVICE);
+        consent(member, ConsentPurpose.SENSITIVE);
+        String link = connect(trainer, member);
+        String item = share(member, link);
+        String other = share(member, link);
+        for (int i = 0; i < 10; i++) body(comment(trainer, link, item, uuid()), 201);
+        assertThat(call(member, delete(SHARES + "/" + item)).getStatus()).isEqualTo(204);
+        assertThat(rows("trainer_coaching_comments WHERE share_id = ? AND body IS NOT NULL", item)).isZero();
+        assertThat(rows("trainer_coaching_notices WHERE target_id = ?", item)).isZero();
+        assertThat(comment(trainer, link, other, uuid()).getStatus()).isEqualTo(429);
+        jdbc.update("UPDATE trainer_coaching_comments SET created_at = ? WHERE share_id = ?",
+            LocalDateTime.of(2020, 1, 1, 0, 0), item);
+        shares.purge();
+        assertThat(rows("trainer_coaching_comments WHERE share_id = ?", item)).isZero();
+        body(comment(trainer, link, other, uuid()), 201);
+    }
+
+    @Test
+    void coachingRequestDetectingAnExternalChangeCommitsClosureEvenOn404() throws Exception {
+        String trainer = trainerWithCapacity();
+        String member = user("MEMBER");
+        consent(member, ConsentPurpose.SERVICE);
+        consent(member, ConsentPurpose.SENSITIVE);
+        String link = connect(trainer, member);
+        String item = share(member, link);
+        body(comment(trainer, link, item, uuid()), 201);
+        String source = jdbc.queryForObject("SELECT item_id FROM trainer_shares WHERE share_id = ?", String.class, item);
+        jdbc.update("UPDATE diet_logs SET kcal = 301 WHERE id = ?", source);
+        assertNotFound(call(trainer, get(comments(link, item))));
+        jdbc.update("UPDATE diet_logs SET kcal = 300 WHERE id = ?", source);
+        assertNotFound(call(trainer, get(comments(link, item))));
+        assertThat(rows("trainer_shares WHERE share_id = ? AND end_reason = 'SOURCE_CHANGED'", item)).isOne();
+        assertThat(rows("trainer_coaching_comments WHERE share_id = ? AND body IS NOT NULL", item)).isZero();
+    }
 
     private void assertClosed(Before before) throws Exception {
         String trainer = before.trainer();
@@ -314,10 +415,14 @@ class RevocationBoundaryTest {
 
     /** 참여 코드, 회원 신청, 트레이너 승인. */
     private String connect(String trainer, String member) throws Exception {
+        return body(call(trainer, post("/api/trainer/members/{id}/approve", apply(trainer, member))), 200)
+            .path("linkId").asText();
+    }
+
+    private String apply(String trainer, String member) throws Exception {
         String code = body(call(trainer, post("/api/trainer/members/code")), 200).path("code").asText();
-        String applicationId = body(call(member, post("/api/trainer/members/applications"),
+        return body(call(member, post("/api/trainer/members/applications"),
             "{\"code\":\"%s\"}".formatted(code)), 200).path("applicationId").asText();
-        return body(call(trainer, post("/api/trainer/members/{id}/approve", applicationId)), 200).path("linkId").asText();
     }
 
     /** 이 트레이너에게 제공하는 동의, 미리보기, 항목 승인. */

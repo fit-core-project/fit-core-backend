@@ -42,7 +42,7 @@ import com.fitcore.api.domain.trainer.link.response.InvitePreviewResponse;
 import com.fitcore.api.domain.trainer.link.response.InviteResponse;
 import com.fitcore.api.domain.trainer.link.response.TrainerLinkResponse;
 import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
-import com.fitcore.api.domain.trainer.share.TrainerShares;
+import com.fitcore.api.domain.trainer.share.TrainerShareCleanup;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
@@ -74,7 +74,7 @@ public class TrainerLinkService {
     private final TrainerAccess trainerAccess;
     private final TrainerLinks trainerLinks;
     private final TrainerMemberships memberships;
-    private final TrainerShares trainerShares;
+    private final TrainerShareCleanup shareCleanup;
     private final InviteRateLimiter rateLimiter;
     private final TrainerInviteRepository inviteRepository;
     private final TrainerLinkRepository linkRepository;
@@ -205,18 +205,21 @@ public class TrainerLinkService {
 
     /**
      * Either side may always cut its own link, even after losing its role or approval, so neither is checked here.
-     * The shares on it end in the same transaction. Lock order is link, then share consent, as in a SERVICE withdrawal.
+     * The shares on it end in the same transaction.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void disconnect(String linkId) {
         String userId = currentUserId();
+        // Consent changes lock the member's consent row first and then reach links and shares in either order, so
+        // taking that row before the link keeps the two from deadlocking.
+        linkRepository.findMemberIdForParty(linkId, userId).ifPresent(shareCleanup::lockConsent);
         TrainerLinkEntity link = linkRepository.findForUpdateById(linkId)
             .filter(found -> found.involves(userId))
             .orElseThrow(TrainerLinkService::notFound);
         if (link.getRevokedAt() == null) {
             link.revoke(utcNow());
         }
-        trainerShares.endLink(link.getId());
+        shareCleanup.endLink(link.getId());
     }
 
     /** One 404 for every dead code, so an answer never tells whether it once existed or who used it. */

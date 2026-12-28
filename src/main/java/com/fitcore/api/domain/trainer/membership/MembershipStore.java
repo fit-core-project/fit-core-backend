@@ -17,8 +17,11 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.account.AccountRole;
+import com.fitcore.api.domain.trainer.share.TrainerShareCleanup;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.ConsentWithdrawnEvent;
+import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.AccountAccessEnded;
+import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.ServiceConsentStarting;
 
 /**
  * V20 테이블의 SQL. 잠금 순서는 항상 계정(ID 순), 정원, 신청, 연결이다. 코드 행은 계정을 잠근 뒤에만 바꾼다.
@@ -52,6 +55,7 @@ class MembershipStore {
         + " THEN 1 ELSE 0 END AS still_valid" + FROM;
 
     private final NamedParameterJdbcTemplate jdbc;
+    private final TrainerShareCleanup shareCleanup;
 
     /** status 는 저장된 값이 아니라 계정과 연결까지 본 실제 상태다. */
     record Row(String applicationId, String trainerId, String memberId, long trainerEpoch, long memberEpoch,
@@ -217,14 +221,33 @@ class MembershipStore {
     /** Runs in the withdrawal transaction. A later grant must not reopen a link or pending request. */
     @EventListener
     void onWithdrawal(ConsentWithdrawnEvent event) {
-        if (event.purpose() != ConsentPurpose.SERVICE) return;
-        var args = new MapSqlParameterSource("member", event.userId())
-            .addValue("now", LocalDateTime.now(ZoneOffset.UTC));
+        if (event.purpose() == ConsentPurpose.SERVICE) closeRelationships(event.userId(), false);
+    }
+
+    @EventListener
+    void beforeGrant(ServiceConsentStarting event) {
+        closeRelationships(event.userId(), false);
+    }
+
+    @EventListener
+    void onAccountEnd(AccountAccessEnded event) {
+        closeRelationships(event.userId(), true);
+    }
+
+    private void closeRelationships(String userId, boolean bothRoles) {
+        String party = bothRoles ? "(member_id = :userId OR trainer_id = :userId)" : "member_id = :userId";
+        var args = new MapSqlParameterSource("userId", userId).addValue("now", LocalDateTime.now(ZoneOffset.UTC));
         jdbc.update("UPDATE trainer_memberships SET open_marker = NULL, closed_at = :now,"
             + " status = CASE WHEN status = 'ACTIVE' THEN 'RELEASED' ELSE 'CANCELED' END"
-            + " WHERE member_id = :member AND open_marker = 1", args);
+            + " WHERE " + party + " AND open_marker = 1", args);
+        List<String> links = jdbc.queryForList("SELECT link_id FROM trainer_links"
+            + " WHERE " + party + " AND active_marker = 1 ORDER BY link_id FOR UPDATE", args, String.class);
         jdbc.update("UPDATE trainer_links SET revoked_at = :now, active_marker = NULL"
-            + " WHERE member_id = :member AND active_marker = 1", args);
+            + " WHERE " + party + " AND active_marker = 1", args);
+        for (String link : links) {
+            if (bothRoles) shareCleanup.endLink(link);
+            else shareCleanup.withdrawLink(link);
+        }
     }
 
     void close(String applicationId, MembershipStatus status, LocalDateTime now) {

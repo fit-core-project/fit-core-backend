@@ -94,6 +94,8 @@ class ShareStopWhileDisabledIntegrationTest {
     private String first;
     private String second;
     private String otherShare;
+    private String unsharedItem;
+    private String unsharedHash;
 
     @BeforeEach
     void shareBeforeTheSwitchGoesOff() throws Exception {
@@ -107,6 +109,8 @@ class ShareStopWhileDisabledIntegrationTest {
         first = share(member, linkId);
         second = share(member, linkId);
         otherShare = share(otherMember, otherLink);
+        unsharedItem = diet(member);
+        unsharedHash = previewHash(member, linkId, unsharedItem);
         // 켜져 있으면 모두 보인다. 여기서 보이던 것만 나중에 멈췄다고 말할 수 있다.
         assertThat(visibleOnceSwitchedOn(linkId)).containsExactlyInAnyOrder(first, second);
         assertThat(visibleOnceSwitchedOn(otherLink)).containsExactly(otherShare);
@@ -182,8 +186,13 @@ class ShareStopWhileDisabledIntegrationTest {
         assertNotFound(call(member, get(consentPath(linkId))));
         assertNotFound(call(member, put(consentPath(linkId)).contentType(MediaType.APPLICATION_JSON)
             .content("{\"noticeVersion\":\"%s\",\"confirmed\":true}".formatted(ShareNotice.VERSION))));
+        // 켜져 있으면 미리보기도 승인도 되는 기록이라, 404 는 기능이 꺼져 있어서 난 것이다.
         assertNotFound(call(member, post(SHARES + "/preview").contentType(MediaType.APPLICATION_JSON)
-            .content("{\"linkId\":\"%s\",\"itemType\":\"DIET\",\"itemId\":\"%s\"}".formatted(linkId, uuid()))));
+            .content("{\"linkId\":\"%s\",\"itemType\":\"DIET\",\"itemId\":\"%s\"}".formatted(linkId, unsharedItem))));
+        assertNotFound(call(member, post(SHARES).contentType(MediaType.APPLICATION_JSON)
+            .content(("{\"linkId\":\"%s\",\"itemType\":\"DIET\",\"itemId\":\"%s\",\"previewHash\":\"%s\","
+                + "\"noticeVersion\":\"%s\",\"confirmed\":true}")
+                .formatted(linkId, unsharedItem, unsharedHash, ShareNotice.VERSION))));
     }
 
     private static void assertStopped(MockHttpServletResponse response) {
@@ -226,14 +235,22 @@ class ShareStopWhileDisabledIntegrationTest {
     }
 
     private String share(String owner, String link) {
+        String itemId = diet(owner);
+        TrainerShareService on = switchedOn();
+        on.grant(owner, link, new ConsentRequest(ShareNotice.VERSION, true));
+        return on.create(owner, new CreateRequest(link, ShareItemType.DIET, itemId, previewHash(owner, link, itemId),
+            ShareNotice.VERSION, true)).shareId();
+    }
+
+    private String previewHash(String owner, String link, String itemId) {
+        return switchedOn().preview(owner, new PreviewRequest(link, ShareItemType.DIET, itemId)).previewHash();
+    }
+
+    private String diet(String owner) {
         String itemId = uuid();
         jdbc.update("INSERT INTO diet_logs (id, user_id, log_date, meal_type, food_name, kcal, source)"
             + " VALUES (?, ?, ?, 'lunch', ?, 300, 'manual')", itemId, owner, LocalDate.of(2026, 12, 1), FOOD);
-        TrainerShareService on = switchedOn();
-        on.grant(owner, link, new ConsentRequest(ShareNotice.VERSION, true));
-        String hash = on.preview(owner, new PreviewRequest(link, ShareItemType.DIET, itemId)).previewHash();
-        return on.create(owner, new CreateRequest(link, ShareItemType.DIET, itemId, hash, ShareNotice.VERSION, true))
-            .shareId();
+        return itemId;
     }
 
     private String user(String role) {

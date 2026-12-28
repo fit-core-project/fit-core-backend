@@ -58,6 +58,11 @@ class ShareStore {
             new MapSqlParameterSource("memberId", memberId), String.class);
     }
 
+    void lockLink(String linkId) {
+        jdbc.queryForList("SELECT link_id FROM trainer_links WHERE link_id = :linkId FOR UPDATE",
+            new MapSqlParameterSource("linkId", linkId), String.class);
+    }
+
     /** lock 이면 같은 연결의 승인과 철회를 한 줄로 세운다. */
     Optional<Consent> activeConsent(String linkId, boolean lock) {
         return jdbc.query(SELECT_CONSENT + " WHERE active_link_id = :linkId" + (lock ? " FOR UPDATE" : ""),
@@ -95,15 +100,15 @@ class ShareStore {
         MapSqlParameterSource params = end(reason, now).addValue("consentId", consentId);
         jdbc.update(END_CONSENT + "consent_id = :consentId", params);
         jdbc.update(END_SHARE + "consent_id = :consentId", params);
+        removeThreads("SELECT share_id FROM trainer_shares WHERE consent_id = :consentId", params);
     }
 
     boolean withdraw(String memberId, String linkId, LocalDateTime now) {
-        MapSqlParameterSource params = end(EndReason.WITHDRAWN, now)
-            .addValue("memberId", memberId).addValue("linkId", linkId);
-        int ended = jdbc.update(END_CONSENT + "active_link_id = :linkId AND member_id = :memberId", params);
-        jdbc.update(END_SHARE + "consent_id IN (SELECT consent_id FROM trainer_share_consents"
-            + " WHERE link_id = :linkId AND member_id = :memberId)", params);
-        return ended > 0;
+        List<String> owned = jdbc.queryForList("SELECT consent_id FROM trainer_share_consents"
+                + " WHERE active_link_id = :linkId AND member_id = :memberId FOR UPDATE",
+            new MapSqlParameterSource("memberId", memberId).addValue("linkId", linkId), String.class);
+        owned.forEach(id -> endConsent(id, EndReason.WITHDRAWN, now));
+        return !owned.isEmpty();
     }
 
     /**
@@ -161,19 +166,58 @@ class ShareStore {
     }
 
     void endShare(String shareId, EndReason reason, LocalDateTime now) {
-        jdbc.update(END_SHARE + "share_id = :shareId", end(reason, now).addValue("shareId", shareId));
+        MapSqlParameterSource params = end(reason, now).addValue("shareId", shareId);
+        if (jdbc.update(END_SHARE + "share_id = :shareId", params) > 0) {
+            removeThreads(":shareId", params);
+        }
     }
 
     boolean revoke(String memberId, String shareId, LocalDateTime now) {
-        return jdbc.update(END_SHARE + "share_id = :shareId AND consent_id IN"
-                + " (SELECT consent_id FROM trainer_share_consents WHERE member_id = :memberId)",
-            end(EndReason.REVOKED, now).addValue("shareId", shareId).addValue("memberId", memberId)) > 0;
+        MapSqlParameterSource params = end(EndReason.REVOKED, now)
+            .addValue("shareId", shareId).addValue("memberId", memberId);
+        int ended = jdbc.update(END_SHARE + "share_id = :shareId AND consent_id IN"
+            + " (SELECT consent_id FROM trainer_share_consents WHERE member_id = :memberId)", params);
+        if (ended > 0) removeThreads(":shareId", params);
+        return ended > 0;
+    }
+
+    void endSource(String memberId, ShareItemType type, String itemId, LocalDateTime now) {
+        // 현재 읽기로 승인 트랜잭션의 커밋을 확인한다. 다른 회원의 동일한 원본 번호는 건드리지 않는다.
+        jdbc.queryForList("SELECT s.share_id FROM trainer_share_consents c"
+                + " JOIN trainer_shares s ON s.link_id = c.active_link_id AND s.consent_id = c.consent_id"
+                + " WHERE c.member_id = :memberId AND s.item_type = :type AND s.item_id = :itemId FOR UPDATE",
+            new MapSqlParameterSource("memberId", memberId).addValue("type", type.name()).addValue("itemId", itemId),
+            String.class).forEach(id -> endShare(id, EndReason.SOURCE_CHANGED, now));
     }
 
     // ---- 정리 ----
 
+    /** 공유의 수명과 같은 코멘트·답글·알림만 지운다. 일정은 공유와 독립적이다. */
+    private void removeThreads(String shareIds, MapSqlParameterSource params) {
+        // 같은 연결의 1분 작성 한도가 철회로 초기화되지 않도록 본문을 먼저 비우고 행은 다음 정리 때 지운다.
+        jdbc.update("UPDATE trainer_coaching_comments SET body = NULL, deleted_at = :now"
+            + " WHERE body IS NOT NULL AND share_id IN (" + shareIds + ")", params);
+        jdbc.update("DELETE FROM trainer_coaching_notices WHERE kind = 'COMMENT' AND target_id IN (" + shareIds + ")",
+            params);
+    }
+
+    void deleteCoachingForLink(String linkId) {
+        var params = new MapSqlParameterSource("linkId", linkId);
+        jdbc.update("DELETE FROM trainer_coaching_comments WHERE link_id = :linkId", params);
+        jdbc.update("DELETE FROM trainer_coaching_schedules WHERE link_id = :linkId", params);
+        jdbc.update("DELETE FROM trainer_coaching_notices WHERE link_id = :linkId", params);
+    }
+
     int endExpired(LocalDateTime now) {
-        return jdbc.update(END_SHARE + "expires_at <= :now", end(EndReason.EXPIRED, now));
+        MapSqlParameterSource params = end(EndReason.EXPIRED, now);
+        int ended = jdbc.update(END_SHARE + "expires_at <= :now", params);
+        // 배포 전 이미 끝났거나 만료 이력까지 지워진 공유도 정리한다. 열린 공유의 삭제 표시는 답글 때문에 유지한다.
+        params.addValue("cutoff", now.minusMinutes(1));
+        jdbc.update("DELETE FROM trainer_coaching_comments WHERE created_at <= :cutoff AND NOT EXISTS"
+            + " (SELECT 1 FROM trainer_shares s WHERE s.share_id = trainer_coaching_comments.share_id"
+            + " AND s.ended_at IS NULL)", params);
+        removeThreads("SELECT share_id FROM trainer_shares WHERE ended_at IS NOT NULL", params);
+        return ended;
     }
 
     int deleteEndedBefore(LocalDateTime cutoff) {

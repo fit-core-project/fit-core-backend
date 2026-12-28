@@ -61,7 +61,8 @@ import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 
 /**
  * 철회가 아직 커밋되지 않은 순간에 도착한 쓰기. 첫 확인은 통과하지만 철회를 기다린 뒤 다시 확인해 404 로 끝나야 한다.
- * 로그인한 사용자만 흉내 내고 역할, 승인, 연결, 공유, 동의는 실제 코드와 H2 를 쓴다. 모두 합성 자료다.
+ * 승인, 연결, 공유, 동의와 그 철회는 실제 코드와 H2 를 쓴다. 로그인한 사용자는 흉내 내고, 역할·정원·정지는 SQL 로 넣는다.
+ * 정지 SQL 은 AccountAccessStore.change 와 같은 계정 행을 잠근다. 모두 합성 자료다.
  *
  * <p>H2 는 InnoDB 의 인덱스 잠금과 교착을 재현하지 않는다. MariaDB 에서도 따로 돌려야 한다.
  */
@@ -138,6 +139,7 @@ class CoachingRevocationRaceIntegrationTest {
         String commentId = body(comment(KEPT), 201).path("commentId").asText();
         String scheduleId = body(propose(proposedCopy), 201).path("scheduleId").asText();
         int notices = notices();
+        assertThat(notices).isEqualTo(2);
 
         List<Callable<MockHttpServletResponse>> writes = new ArrayList<>();
         writes.add(() -> comment("늦은 글"));
@@ -160,11 +162,14 @@ class CoachingRevocationRaceIntegrationTest {
             }
         }
 
-        assertThat(jdbc.queryForList("SELECT body FROM trainer_coaching_comments WHERE link_id = ?",
-            String.class, link)).containsExactly(KEPT);
+        // 정지는 SQL 한 줄로 권한만 변경한다. 실제 서비스로 철회한 경로에서는 기존 본문과 알림도 사라진다.
+        boolean statusOnly = revocation == Revocation.TRAINER_SUSPENDED;
+        assertThat(jdbc.queryForList("SELECT body FROM trainer_coaching_comments WHERE link_id = ? AND body IS NOT NULL",
+            String.class, link)).isEqualTo(statusOnly ? List.of(KEPT) : List.of());
+        boolean clearedLink = revocation.closesLink && !statusOnly;
         assertThat(jdbc.queryForList("SELECT status FROM trainer_coaching_schedules WHERE link_id = ?",
-            String.class, link)).containsExactly("PROPOSED");
-        assertThat(notices()).isEqualTo(notices);
+            String.class, link)).isEqualTo(clearedLink ? List.of() : List.of("PROPOSED"));
+        assertThat(notices()).isEqualTo(statusOnly ? notices : clearedLink ? 0 : 1);
         if (!revocation.closesLink) {
             assertThat(propose(otherCopy).getStatus()).isEqualTo(201);
         }

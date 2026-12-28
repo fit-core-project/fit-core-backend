@@ -2,6 +2,9 @@ package com.fitcore.api.domain.trainer.coaching;
 
 import lombok.RequiredArgsConstructor;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -32,6 +35,7 @@ public class CoachingGate {
     private final TrainerLinks links;
     private final TrainerShares shares;
     private final NamedParameterJdbcTemplate jdbc;
+    private final EntityManager entityManager;
 
     public enum Role { MEMBER, TRAINER }
 
@@ -80,10 +84,17 @@ public class CoachingGate {
         return party;
     }
 
+    /** 공유 종료를 기록한 직후의 거부만 커밋하고 다른 오류는 정상적으로 롤백한다. */
+    static final class ShareClosed extends ResponseStatusException {
+        ShareClosed() {
+            super(HttpStatus.NOT_FOUND);
+        }
+    }
+
     public Party requireShare(String linkId, String shareId) {
         Party party = requireParty(linkId);
         if (!shares.active(linkId, shareId)) {
-            throw error(HttpStatus.NOT_FOUND);
+            throw new ShareClosed();
         }
         return party;
     }
@@ -103,7 +114,7 @@ public class CoachingGate {
     }
 
     /** {@link #lockRole} 과 같고, 이 공유와 그 동의까지 잠근다. */
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = ShareClosed.class)
     public Party lockShare(String linkId, String shareId) {
         lockLink(requireParty(linkId));
         MapSqlParameterSource params = new MapSqlParameterSource("linkId", linkId).addValue("shareId", shareId);
@@ -118,9 +129,20 @@ public class CoachingGate {
     }
 
     private void lockLink(Party party) {
-        Stream.of(party.trainerId(), party.memberId()).sorted()
-            .forEach(userId -> lockRow("user_profiles", "user_id", userId));
+        Stream.of(party.trainerId(), party.memberId()).sorted().forEach(this::holdAccount);
         lockRow("trainer_links", "link_id", party.linkId());
+    }
+
+    /**
+     * 정지와 SERVICE 철회만 막는 공유 잠금. 연결 해제는 연결 행을 쥔 채 외래 키 확인으로 트레이너 계정에 공유 잠금을
+     * 걸기 때문에, 여기서 배타 잠금을 쥐고 연결을 기다리면 InnoDB 에서 교착된다.
+     * 공유 잠금 문법은 DB 마다 달라 Hibernate 에 맡긴다 (H2 에서는 FOR UPDATE). 엔티티는 불러오지 않는다.
+     */
+    private void holdAccount(String userId) {
+        entityManager.createQuery("select u.userId from UserProfileEntity u where u.userId = :userId", String.class)
+            .setParameter("userId", userId)
+            .setLockMode(LockModeType.PESSIMISTIC_READ)
+            .getResultList();
     }
 
     /** 잠그기만 한다. 행이 없거나 끝났는지는 이어지는 확인이 판단한다. */

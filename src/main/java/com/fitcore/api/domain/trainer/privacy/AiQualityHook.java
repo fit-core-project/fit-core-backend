@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,7 +34,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * AI 호출과 수정 유형을 받는 유일한 입구. 정해진 enum 과 숫자만 받고, 별도 스레드 하나에서 저장하므로 부르는 쪽의
- * 응답, 트랜잭션, 커넥션에 영향을 주지 않는다. 밀리거나 실패한 기록은 버린다.
+ * 저장을 지연시키지 않는다. 수정 유형은 요청 중에 현재 동의 키를 한 번 읽고, 저장 전 같은 키인지 다시 본다.
+ * 밀리거나 실패한 기록은 버린다.
  *
  * <p>호출 집계에 넘긴 userId 는 최소 집단 기준을 세는 동안 메모리에만 두고 저장하거나 로그에 쓰지 않는다.
  */
@@ -88,31 +90,39 @@ public class AiQualityHook implements DisposableBean {
      * 트랜잭션 안에서 부르면 커밋된 뒤에 저장하고, 롤백되면 버린다.
      */
     public void recordCorrections(String userId, AiFeature feature, Set<CorrectionType> types) {
-        if (skip(userId) || feature == null || types == null || types.isEmpty()) {
-            return;
-        }
-        Set<CorrectionType> copy = Set.copyOf(types);
-        Instant occurredAt = Instant.now();
-        Runnable save = () -> saveCorrections(userId, feature, copy, occurredAt);
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    submit(save);
-                }
-            });
-        } else {
-            submit(save);
-        }
+        if (types != null && !types.isEmpty()) capture(userId, feature, () -> types);
     }
 
-    /** 두 루틴은 이 메서드 안에서 비교만 하고 넘기지 않는다. */
+    /** 동의한 회원의 두 루틴은 호출 스레드에서만 비교한다. 큐에는 유형과 동의 키만 보낸다. */
     public void recordRoutineCorrections(String userId, List<RoutineBlock> aiDraft, List<RoutineBlock> confirmed) {
-        if (skip(userId)) {
-            return;
-        }
+        capture(userId, AiFeature.ROUTINE, () -> RoutineCorrectionClassifier.classify(aiDraft, confirmed));
+    }
+
+    String currentSubject(String userId) {
+        return jdbc.queryForList("SELECT subject_key FROM trainer_privacy_consents WHERE user_id = ?"
+                + " AND purpose = 'QUALITY' AND granted = 1 AND notice_version = ? AND subject_key IS NOT NULL",
+            String.class, userId, ConsentPurpose.QUALITY.version()).stream().findFirst().orElse(null);
+    }
+
+    private void capture(String userId, AiFeature feature, Supplier<Set<CorrectionType>> classify) {
+        if (skip(userId) || feature == null) return;
         try {
-            recordCorrections(userId, AiFeature.ROUTINE, RoutineCorrectionClassifier.classify(aiDraft, confirmed));
+            Instant occurredAt = Instant.now();
+            String subject = currentSubject(userId);
+            if (subject == null) return;
+            Set<CorrectionType> types = Set.copyOf(classify.get());
+            if (types.isEmpty()) return;
+            Runnable save = () -> saveCorrections(userId, subject, feature, types, occurredAt);
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        submit(save);
+                    }
+                });
+            } else {
+                submit(save);
+            }
         } catch (RuntimeException e) {
             logFailure(e);
         }
@@ -132,7 +142,8 @@ public class AiQualityHook implements DisposableBean {
             day, feature.name(), outcome.name(), code.name(), latency.name());
     }
 
-    void saveCorrections(String userId, AiFeature feature, Set<CorrectionType> types, Instant occurredAt) {
+    void saveCorrections(String userId, String subject, AiFeature feature, Set<CorrectionType> types, Instant occurredAt) {
+        if (subject == null) return;
         transaction.executeWithoutResult(status -> {
             OptionalLong epoch = access.activeMemberEpoch(userId);
             if (epoch.isEmpty()) {
@@ -144,7 +155,8 @@ public class AiQualityHook implements DisposableBean {
                     + " AND notice_version = ? AND access_epoch = ? AND granted_at <= ? FOR UPDATE",
                 String.class, userId, ConsentPurpose.QUALITY.name(), ConsentPurpose.QUALITY.version(),
                 epoch.getAsLong(), LocalDateTime.ofInstant(occurredAt, ZoneOffset.UTC));
-            if (subjectKeys.isEmpty()) {
+            // 기기 시계 해상도 안에 철회·재동의가 끝나도 직전 동의로 보낸 기록은 폐기한다.
+            if (subjectKeys.isEmpty() || !subject.equals(subjectKeys.getFirst())) {
                 return;
             }
             LocalDate day = LocalDate.ofInstant(occurredAt, PrivacyPolicy.KST);

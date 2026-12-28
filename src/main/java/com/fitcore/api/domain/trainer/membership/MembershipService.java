@@ -18,6 +18,7 @@ import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.link.entity.TrainerLinkEntity;
 import com.fitcore.api.domain.trainer.link.repository.TrainerLinkRepository;
 import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
+import com.fitcore.api.domain.trainer.share.TrainerShareCleanup;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 import com.fitcore.api.global.error.ErrorCode;
@@ -41,6 +42,7 @@ public class MembershipService {
     private final TrainerAccess trainerAccess;
     private final TrainerMemberships memberships;
     private final TrainerConsent consent;
+    private final TrainerShareCleanup shareCleanup;
     private final MembershipRateLimiter rateLimiter;
     private final MembershipStore store;
     private final TrainerLinkRepository linkRepository;
@@ -196,6 +198,7 @@ public class MembershipService {
                 previous.revoke(now);
                 // Hibernate 는 INSERT 를 UPDATE 보다 먼저 보내므로 고유 키를 비우려면 먼저 반영해야 한다.
                 linkRepository.saveAndFlush(previous);
+                shareCleanup.endLink(previous.getId());
             });
         return linkRepository.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(application.trainerId())

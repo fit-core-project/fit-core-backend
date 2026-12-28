@@ -104,6 +104,10 @@ abstract class TrainerJourneySupport {
         var draft = body(author.call(post("/api/routines/drafts/manual").contentType(MediaType.APPLICATION_JSON)
             .content("{\"title\":\"Training A\"}")).andExpect(status().isOk()));
         String draftId = draft.required("routineDraftId").asText();
+        return finalizeRoutine(author, draftId);
+    }
+
+    String finalizeRoutine(Actor author, String draftId) throws Exception {
         var saved = body(author.call(post("/api/routines/drafts/{id}/finalize", draftId)
             .contentType(MediaType.APPLICATION_JSON).content("""
                 {"targetWorkoutDate":"%s","acceptedWithoutEdits":false,"userEditSummary":["%s"],

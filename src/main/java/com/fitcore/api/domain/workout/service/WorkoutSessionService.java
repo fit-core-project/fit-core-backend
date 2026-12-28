@@ -31,6 +31,8 @@ import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.domain.workout.entity.WorkoutSessionEntity;
 import com.fitcore.api.domain.workout.entity.WorkoutSetEntity;
 import com.fitcore.api.domain.workout.repository.WorkoutSessionRepository;
+import com.fitcore.api.domain.trainer.share.ShareItemType;
+import com.fitcore.api.domain.trainer.share.TrainerShareCleanup;
 import com.fitcore.api.domain.workout.repository.WorkoutSetRepository;
 import com.fitcore.api.domain.workout.request.WorkoutSessionRequest;
 import com.fitcore.api.domain.workout.response.AttendanceWeekResponse;
@@ -49,6 +51,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
 public class WorkoutSessionService {
     private final SecurityUtils securityUtils;
     private final WorkoutSessionRepository sessionRepository;
+    private final TrainerShareCleanup shareCleanup;
     private final WorkoutSetRepository workoutSetRepository;
     private final RoutineFinalRepository routineFinalRepository;
     private final UserComponent userComponent;
@@ -206,7 +209,9 @@ public class WorkoutSessionService {
 
     @Transactional
     public void deleteWorkoutSession(String sessionId) {
-        sessionRepository.delete(ownedSession(sessionId));
+        WorkoutSessionEntity session = ownedSession(sessionId);
+        shareCleanup.sourceChanged(session.getUserId(), ShareItemType.WORKOUT, sessionId);
+        sessionRepository.delete(session);
     }
 
     private WorkoutSessionEntity ownedSession(String sessionId) {

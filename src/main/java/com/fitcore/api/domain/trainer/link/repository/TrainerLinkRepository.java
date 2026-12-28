@@ -24,6 +24,11 @@ public interface TrainerLinkRepository extends JpaRepository<TrainerLinkEntity, 
         + " and l.revokedAt is null")
     Optional<String> findOpenId(@Param("trainerId") String trainerId, @Param("memberId") String memberId);
 
+    /** ID only and unlocked, for a lock that has to be taken before the link itself. Proves nothing about access. */
+    @Query("select l.memberId from TrainerLinkEntity l where l.id = :id"
+        + " and (l.trainerId = :party or l.memberId = :party)")
+    Optional<String> findMemberIdForParty(@Param("id") String id, @Param("party") String party);
+
     /** Links nobody has cut. The caller still has to check both accounts. */
     @Query("select l from TrainerLinkEntity l where l.revokedAt is null"
         + " and (l.trainerId = :userId or l.memberId = :userId) order by l.createdAt desc, l.id")

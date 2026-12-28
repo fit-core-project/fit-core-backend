@@ -69,6 +69,10 @@ public class PrivacyConsentService {
         return new ConsentOverview(consents, history);
     }
 
+    /** 최초 동의나 재동의 전에 남은 과거 승인을 닫는다. 실제 철회가 아니므로 철회 감사 이력은 만들지 않는다. */
+    public record ServiceConsentStarting(String userId) {
+    }
+
     /** version 은 회원이 화면에서 본 안내문의 버전이다. 그 사이 안내문이 바뀌었으면 409. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void grant(String userId, ConsentPurpose purpose, String version) {
@@ -106,7 +110,11 @@ public class PrivacyConsentService {
         if (purpose != ConsentPurpose.QUALITY) {
             withdrawLocked(userId, ConsentPurpose.SENSITIVE, "LAPSED");
             if (purpose == ConsentPurpose.SERVICE) {
-                withdrawLocked(userId, ConsentPurpose.SERVICE, "LAPSED");
+                if (service.granted()) {
+                    withdrawLocked(userId, ConsentPurpose.SERVICE, "LAPSED");
+                } else {
+                    events.publishEvent(new ServiceConsentStarting(userId));
+                }
             }
         }
         // 예전 안내문이나 예전 계정 상태에서 모은 기록은 새 동의로 넘기지 않는다.
@@ -135,6 +143,10 @@ public class PrivacyConsentService {
         }
     }
 
+    /** 회원용 동의가 없는 트레이너도 권한을 잃을 때 기존 연결을 끝내야 한다. */
+    public record AccountAccessEnded(String userId) {
+    }
+
     /** 탈퇴·정지 때 계정 모듈이 부른다. */
     @Transactional
     public void withdrawAll(String userId) {
@@ -142,6 +154,7 @@ public class PrivacyConsentService {
         for (ConsentPurpose purpose : ConsentPurpose.values()) {
             withdrawLocked(userId, purpose, "ACCOUNT");
         }
+        events.publishEvent(new AccountAccessEnded(userId));
     }
 
     private void withdrawLocked(String userId, ConsentPurpose purpose, String reason) {

@@ -281,14 +281,14 @@ class LinkAcceptedCopiesIntegrationTest {
         }
         if (change.name().endsWith("RESTORED")) {
             admin(account + "/restore", "{\"reasonCode\":\"OTHER\",\"restoreTrainer\":true}");
-            // 지금은 양쪽 역할이 모두 정상이다. 막는 것은 epoch 뿐이다.
+            // 양쪽 역할이 정상으로 돌아와도 이미 끝난 연결은 열리지 않는다.
             assertThat(access.activeTrainer(trainerA.userId())).isTrue();
             assertThat(access.activeMember(memberA.userId())).isTrue();
         }
 
-        // 자료가 없어서가 아니라 권한 때문에 닫힌다.
+        // 회원이 받은 루틴은 유지한다. 어느 한쪽이라도 권한을 잃으면 연결에 속한 일정은 지운다.
         assertThat(count("trainer_invites", "copied_final_id", own.copyId())).isEqualTo(1);
-        assertThat(count("trainer_coaching_schedules", "link_id", own.linkId())).isEqualTo(1);
+        assertThat(count("trainer_coaching_schedules", "link_id", own.linkId())).isZero();
         assertThat(links.active(own.linkId())).isFalse();
         assertThat(acceptedCopies.forLink(own.linkId())).isEmpty();
         for (Login party : List.of(trainerA, memberA)) {
