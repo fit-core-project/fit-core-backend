@@ -10,7 +10,7 @@ import java.util.stream.Stream;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -24,8 +24,10 @@ import com.fitcore.api.global.common.util.SecurityUtils;
 /**
  * PT 횟수 API 의 단일 권한 확인. 로그인한 사용자와 DB 만 보고, 결과를 저장하지 않으므로 정지·해제·철회가 다음 요청부터
  * 적용된다. 멱등 재요청의 결과도 이 확인을 통과한 뒤에만 읽는다.
+ *
+ * <p>JPA 로 잠그다 실패해도 JDBC 와 같은 Spring 예외가 나와 컨트롤러가 409 로 답하도록 Repository 로 둔다.
  */
-@Component
+@Repository
 @PtSessionsEnabled
 @RequiredArgsConstructor
 public class PtSessionGate {

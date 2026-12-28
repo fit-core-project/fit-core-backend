@@ -71,7 +71,7 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 /**
  * V24 예약, V25 횟수 원장, 도우미의 PT 질문이 대역 없이 이어지는지 공개 API 와 H2 로 확인한다. 모두 합성 자료다.
  *
- * <p>V24 는 실제 시계로 미래 일정만 받는다. 그래서 다음 주에 예약하고 V25 의 시계만 수업이 끝난 뒤로 옮긴다.
+ * <p>V24 는 미래 일정만 받는다. 그래서 먼저 예약하고 V24 와 V25 의 시계를 함께 수업이 끝난 뒤로 옮긴다.
  * <br>H2 는 InnoDB 의 공유 잠금, 인덱스 잠금, 교착을 재현하지 않는다. MariaDB 에서도 따로 돌려야 한다.
  */
 @SpringBootTest(properties = {
@@ -94,6 +94,8 @@ class PtBridgeTest {
     private UserRepository users;
     @Autowired
     private PrivacyConsentService privacy;
+    @Autowired
+    private PtAppointmentService calendar;
     @Autowired
     private PtSessionService sessions;
     @Autowired
@@ -190,10 +192,12 @@ class PtBridgeTest {
         JsonNode stale = confirmed(link, member, monday, "11:00", "12:00");
         JsonNode moved = ok(reschedule(stale, monday, "12:00", "13:00"));
         JsonNode foreign = confirmed(otherLink, otherMember, monday, "14:00", "15:00");
+        JsonNode before = confirmed(link, member, monday, "06:00", "07:00");
+        JsonNode current = ok(act(member, link, ok(reschedule(before, monday, "07:00", "08:00")), "accept"));
 
         at(monday, "16:00");
         for (String result : List.of("COMPLETED", "NO_SHOW")) {
-            for (JsonNode refused : List.of(pending, declined, cancelled, stale, moved)) {
+            for (JsonNode refused : List.of(pending, declined, cancelled, stale, moved, before)) {
                 assertThat(outcome(uuid(), 1, refused, result).getStatus()).as(refused.path("status").asText())
                     .isEqualTo(409);
             }
@@ -204,42 +208,87 @@ class PtBridgeTest {
         }
         assertThat(events(link)).isEqualTo(1);
 
-        JsonNode current = ok(act(member, link, moved, "accept"));
-        assertThat(outcome(uuid(), 1, stale, "COMPLETED").getStatus()).as("바뀌기 전의 예약 버전").isEqualTo(409);
+        assertThat(decided(act(member, link, moved, "accept"))).as("끝난 뒤의 수락").isEqualTo(409);
+        assertThat(outcome(uuid(), 1, before, "COMPLETED").getStatus()).as("바뀌기 전의 예약 버전").isEqualTo(409);
         assertThat(counts(ok(outcome(uuid(), 1, current, "COMPLETED")))).isEqualTo("10/1/1/9");
         assertThat(ok(call(otherMember, get(sessions(otherLink) + "/summary"))).path("unprocessed"))
             .containsExactly(foreign);
     }
 
     /**
-     * 끝난 예약의 취소·변경을 거절하는 것은 V24 담당의 후속 작업이라 지금은 200, 그 뒤에는 409 다. 어느 쪽이든 이미 차감한
-     * 수업이 되돌아오거나 두 번 처리되면 안 된다. 캘린더 조회 한도(42일)보다 오래된 수업도 처리할 수 있어야 한다.
+     * 끝난 확정 수업은 결과를 기록하기 전, 완료한 뒤, 정정한 뒤, 다시 완료한 뒤 어느 때도 양쪽 모두 취소하거나 옮길 수 없다.
+     * 거절된 시도는 버전도 남기지 않으므로 처음 본 버전으로 한 번만 완료되고 한 번만 차감된다.
      */
+    @ParameterizedTest
+    @ValueSource(strings = {"11:00", "23:59"})
+    void anEndedLessonCannotBeCancelledOrMovedToEscapeItsOutcome(String now) throws Exception {
+        ok(grant(0, 10));
+        JsonNode lesson = confirmed(link, member, monday, "10:00", "11:00");
+
+        at(monday, now);
+        assertFrozen(lesson);
+        assertUnprocessed(summary(member), lesson);
+
+        assertThat(counts(ok(outcome(uuid(), 1, lesson, "COMPLETED")))).isEqualTo("10/1/1/9");
+        assertFrozen(lesson);
+        assertRecordedOnce(2, lesson);
+
+        JsonNode corrected = ok(reverse(uuid(), 2, completedEvent(), "WRONG_OUTCOME"));
+        assertUnprocessed(corrected, lesson);
+        assertFrozen(lesson);
+        assertUnprocessed(summary(trainer), lesson);
+
+        assertThat(counts(ok(outcome(uuid(), 3, lesson, "COMPLETED")))).isEqualTo("10/1/1/9");
+        assertFrozen(lesson);
+        assertRecordedOnce(4, lesson);
+        assertThat(events(link)).isEqualTo(4);
+        // 도우미도 거절된 변경의 흔적 없이 같은 예약을 센다.
+        assertThat(helperCounts(link)).isEqualTo("1/0");
+    }
+
+    /** 확정되지 않은 채 끝난 제안은 취소·변경·수락할 수 없고 수업도 되지 않는다. 회원이 거절해 치우는 것만 된다. */
+    @Test
+    void aProposalStillPendingAtItsEndNeverBecomesALesson() throws Exception {
+        ok(grant(0, 10));
+        JsonNode pending = proposed(link, monday, "10:00", "11:00");
+
+        at(monday, "11:00");
+        assertThat(decided(act(member, link, pending, "accept"))).isEqualTo(409);
+        assertFrozen(pending);
+        assertThat(outcome(uuid(), 1, pending, "COMPLETED").getStatus()).isEqualTo(409);
+
+        JsonNode declined = ok(act(member, link, pending, "decline"));
+        assertFrozen(declined);
+        for (JsonNode seen : List.of(pending, declined)) {
+            for (String result : List.of("COMPLETED", "NO_SHOW")) {
+                assertThat(outcome(uuid(), 1, seen, result).getStatus()).isEqualTo(409);
+            }
+        }
+        JsonNode after = summary(member);
+        assertThat(counts(after)).isEqualTo("10/0/0/10");
+        assertThat(after.path("unprocessedCount").asInt(-1)).isZero();
+        assertThat(events(link)).isEqualTo(1);
+    }
+
+    /** 캘린더 조회 한도(42일)보다 오래된 수업도 처리할 수 있고, 차감한 뒤에는 되돌아오거나 두 번 처리되지 않는다. */
     @ParameterizedTest
     @ValueSource(strings = {"cancel", "reschedule"})
     void aChargedLessonStaysChargedWhateverHappensToItsAppointment(String change) throws Exception {
         LocalDate longAgo = today.minusDays(60);
         at(longAgo, "09:00");
         ok(grant(0, 10));
-        JsonNode booked = confirmed(link, member, monday, "10:00", "11:00");
-        jdbc.update("UPDATE trainer_pt_appointments SET appointment_date = ? WHERE appointment_id = ?", longAgo, id(booked));
-        JsonNode lesson = ((ObjectNode) booked.deepCopy()).put("date", longAgo.toString());
+        JsonNode lesson = confirmed(link, member, longAgo, "10:00", "11:00");
         at(today, "00:00");
         assertThat(summary(member).path("unprocessed")).containsExactly(lesson);
         assertThat(counts(ok(outcome(uuid(), 1, lesson, "COMPLETED")))).isEqualTo("10/1/1/9");
 
         MockHttpServletResponse changed = change.equals("cancel") ? act(trainer, link, lesson, "cancel")
             : reschedule(lesson, monday, "10:00", "11:00");
-        assertThat(changed.getStatus()).isIn(200, 409);
-        JsonNode current = changed.getStatus() == 200 ? ok(changed) : lesson;
-        if (current.path("status").asText().equals("PENDING")) {
-            current = ok(act(member, link, current, "accept"));
-        }
+        assertThat(decided(changed)).isEqualTo(409);
+        assertFrozen(lesson);
 
         at(monday, "11:00");
-        for (String result : List.of("COMPLETED", "NO_SHOW")) {
-            assertThat(outcome(uuid(), 2, current, result).getStatus()).isEqualTo(409);
-        }
+        assertRecordedOnce(2, lesson);
         JsonNode after = summary(member);
         assertThat(counts(after)).isEqualTo("10/1/1/9");
         assertThat(after.path("unprocessedCount").asInt(-1)).isZero();
@@ -277,23 +326,37 @@ class PtBridgeTest {
         assertThat(counts(summary(member))).isEqualTo("10/0/0/10");
     }
 
-    /** 캘린더와 원장이 같은 순서로 잠그면 어느 쪽도 교착이나 시간 초과(5xx)로 끝나지 않는다. */
+    /** 캘린더와 원장이 같은 순서로 잠그면 어느 쪽도 교착이나 시간 초과로 끝나지 않는다. 끝난 뒤에는 기록만 성공한다. */
     @RepeatedTest(5)
-    void calendarChangesAndRecordingTheSameLessonDoNotConflictOnLocks() throws Exception {
+    void afterTheEndOnlyRecordingWinsTheRaceForALesson() throws Exception {
+        assertThat(raceForOneLesson("11:00")).containsExactly(200, 409, 409, 201);
+        assertThat(counts(summary(trainer))).isEqualTo("10/1/1/9");
+    }
+
+    /** 끝나기 전에는 반대로 캘린더의 변경 하나만 성공하고, 그 예약은 끝난 뒤에도 미처리 수업으로 나타나지 않는다. */
+    @RepeatedTest(5)
+    void beforeTheEndOnlyOneCalendarChangeWinsTheRaceForALesson() throws Exception {
+        List<Integer> statuses = raceForOneLesson("10:59");
+        assertThat(statuses.get(0)).isEqualTo(409);
+        assertThat(statuses.subList(1, 3)).containsExactlyInAnyOrder(200, 409);
+        assertThat(statuses.get(3)).isEqualTo(201);
+
+        at(monday, "11:00");
+        JsonNode after = summary(trainer);
+        assertThat(counts(after)).isEqualTo("10/0/0/10");
+        assertThat(after.path("unprocessedCount").asInt(-1)).isZero();
+    }
+
+    /** 완료, 취소, 변경, 같은 트레이너의 다른 예약. */
+    private List<Integer> raceForOneLesson(String now) throws Exception {
         ok(grant(0, 10));
         JsonNode lesson = confirmed(link, member, monday, "10:00", "11:00");
-        at(monday, "11:00");
-
-        List<Integer> statuses = race(List.of(
+        at(monday, now);
+        return race(List.of(
             () -> outcome(uuid(), 1, lesson, "COMPLETED"),
             () -> act(member, link, lesson, "cancel"),
             () -> reschedule(lesson, monday, "15:00", "16:00"),
             () -> create(otherLink, monday, "12:00", "13:00")));
-
-        assertThat(statuses.get(0)).isIn(200, 409);
-        assertThat(statuses.subList(1, 3)).containsExactlyInAnyOrder(200, 409);
-        assertThat(statuses.get(3)).isEqualTo(201);
-        assertThat(counts(summary(trainer))).isEqualTo(statuses.get(0) == 200 ? "10/1/1/9" : "10/0/0/10");
     }
 
     // ------------------------------------------------------------ 철회
@@ -330,6 +393,36 @@ class PtBridgeTest {
         assertThat(schedule(fresh)).isEqualTo("future=0 week=0/0 unprocessed=0");
         assertThat(helperCounts(link)).isEqualTo("0/0");
         assertThat(outcome(uuid(), 0, lesson, "COMPLETED").getStatus()).as("예전 연결의 예약").isEqualTo(404);
+    }
+
+    /** 담당이 바뀌면 예전 수업은 새 트레이너에게도, 예전 연결을 아는 누구에게도 열리지 않는다. */
+    @Test
+    void aLessonDoesNotFollowTheMemberToANewTrainer() throws Exception {
+        ok(grant(0, 10));
+        JsonNode lesson = confirmed(link, member, monday, "10:00", "11:00");
+        at(monday, "11:00");
+        String formerTrainer = trainer;
+        String ended = link;
+        assertThat(call(member, delete("/api/trainer/links/" + ended)).getStatus()).isEqualTo(204);
+        trainer = user("TRAINER");
+        link = connect(trainer, member);
+
+        for (String result : List.of("COMPLETED", "NO_SHOW")) {
+            assertThat(outcome(uuid(), 0, lesson, result).getStatus()).isEqualTo(404);
+        }
+        assertThat(reschedule(lesson, monday.plusDays(2), "10:00", "11:00").getStatus()).isEqualTo(404);
+        for (String actor : List.of(trainer, member)) {
+            assertThat(act(actor, link, lesson, "cancel").getStatus()).isEqualTo(404);
+        }
+        for (String actor : List.of(formerTrainer, trainer, member)) {
+            assertThat(act(actor, ended, lesson, "cancel").getStatus()).isEqualTo(404);
+            assertThat(call(actor, get(sessions(ended) + "/summary")).getStatus()).isEqualTo(404);
+        }
+        assertThat(ask(formerTrainer, ended).getStatus()).isEqualTo(404);
+        JsonNode fresh = summary(member);
+        assertThat(counts(fresh)).isEqualTo("null/0/0/null");
+        assertThat(schedule(fresh)).isEqualTo("future=0 week=0/0 unprocessed=0");
+        assertThat(events(ended)).isEqualTo(1);
     }
 
     // ------------------------------------------------------------ 도우미의 다음 주 PT
@@ -416,7 +509,12 @@ class PtBridgeTest {
 
     private MockHttpServletResponse reschedule(JsonNode appointment, LocalDate date, String start, String end)
         throws Exception {
-        return call(trainer, post(calendar(link) + "/" + id(appointment) + "/reschedule").content(
+        return reschedule(trainer, appointment, date, start, end);
+    }
+
+    private MockHttpServletResponse reschedule(String actor, JsonNode appointment, LocalDate date, String start,
+                                               String end) throws Exception {
+        return call(actor, post(calendar(link) + "/" + id(appointment) + "/reschedule").content(
             "{\"version\":%s,\"date\":\"%s\",\"startTime\":\"%s\",\"endTime\":\"%s\"}"
                 .formatted(appointment.path("version"), date, start, end)));
     }
@@ -437,6 +535,13 @@ class PtBridgeTest {
         return call(trainer, post(sessions(link) + "/appointments/" + id(appointment) + "/outcome").content(
             "{\"version\":%d,\"requestId\":\"%s\",\"appointmentVersion\":%s,\"outcome\":\"%s\"}"
                 .formatted(version, requestId, appointment.path("version"), outcome)));
+    }
+
+    private MockHttpServletResponse reverse(String requestId, long version, String eventId, String reason)
+        throws Exception {
+        return call(trainer, post(sessions(link) + "/reversals").content(
+            "{\"version\":%d,\"requestId\":\"%s\",\"eventId\":\"%s\",\"reason\":\"%s\"}"
+                .formatted(version, requestId, eventId, reason)));
     }
 
     private JsonNode summary(String actor) throws Exception {
@@ -485,6 +590,48 @@ class PtBridgeTest {
 
     private static String id(JsonNode appointment) {
         return appointment.path("id").asText();
+    }
+
+    /** 잠금 실패도 409 라서, 시각이나 상태를 실제로 보고 내린 답인지 구분한다. */
+    private static int decided(MockHttpServletResponse response) {
+        assertThat(new String(response.getContentAsByteArray(), StandardCharsets.UTF_8))
+            .doesNotContain("TRAINER_PT_BUSY");
+        return response.getStatus();
+    }
+
+    /** 끝난 예약은 양쪽 모두 취소할 수 없고 빈 미래 시간으로도 옮길 수 없다. 저장된 값은 버전까지 본 그대로다. */
+    private void assertFrozen(JsonNode ended) throws Exception {
+        for (String actor : List.of(trainer, member)) {
+            assertThat(decided(act(actor, link, ended, "cancel"))).as("끝난 뒤의 취소").isEqualTo(409);
+        }
+        LocalDate free = monday.plusDays(2);
+        assertThat(decided(reschedule(ended, free, "10:00", "11:00"))).as("끝난 뒤의 변경").isEqualTo(409);
+        assertThat(decided(reschedule(member, ended, free, "10:00", "11:00"))).as("회원의 변경").isEqualTo(403);
+        String date = ended.path("date").asText();
+        assertThat(ok(call(member, get(calendar(link)).param("from", date).param("to", date)))).containsExactly(ended);
+    }
+
+    /** 아직 아무것도 차감하지 않았고 이 수업만 처리를 기다린다. */
+    private static void assertUnprocessed(JsonNode summary, JsonNode lesson) {
+        assertThat(counts(summary)).isEqualTo("10/0/0/10");
+        assertThat(summary.path("unprocessed")).containsExactly(lesson);
+        assertThat(summary.path("unprocessedCount").asInt(-1)).isEqualTo(1);
+    }
+
+    /** 새 요청으로는 어떤 결과도 더 기록되지 않고, 한 번 차감한 그대로다. */
+    private void assertRecordedOnce(long version, JsonNode lesson) throws Exception {
+        for (String result : List.of("COMPLETED", "NO_SHOW")) {
+            assertThat(outcome(uuid(), version, lesson, result).getStatus()).isEqualTo(409);
+        }
+        JsonNode after = summary(member);
+        assertThat(counts(after)).isEqualTo("10/1/1/9");
+        assertThat(after.path("unprocessedCount").asInt(-1)).isZero();
+    }
+
+    /** 이 연결에서 마지막으로 기록한 완료. */
+    private String completedEvent() {
+        return jdbc.queryForList("SELECT event_id FROM trainer_pt_session_events WHERE link_id = ?"
+            + " AND kind = 'COMPLETED' ORDER BY ledger_version", String.class, link).getLast();
     }
 
     /** 등록/완료/차감/잔여 */
@@ -546,7 +693,7 @@ class PtBridgeTest {
             }
             start.countDown();
             for (Future<MockHttpServletResponse> response : pending) {
-                statuses.add(response.get(20, TimeUnit.SECONDS).getStatus());
+                statuses.add(decided(response.get(20, TimeUnit.SECONDS)));
             }
         }
         return statuses;
@@ -569,9 +716,11 @@ class PtBridgeTest {
 
     // ------------------------------------------------------------ 준비
 
-    /** V25 의 시계만 옮긴다. */
+    /** 운영처럼 V24 와 V25 가 같은 시각을 본다. 한쪽만 옮기면 이미 끝난 수업이 캘린더에서는 미래라 취소된다. */
     private void at(LocalDate date, String time) {
-        ReflectionTestUtils.setField(sessions, "clock", fixed(date, time));
+        Clock now = fixed(date, time);
+        ReflectionTestUtils.setField(calendar, "clock", now);
+        ReflectionTestUtils.setField(sessions, "clock", now);
     }
 
     private void askedOn(LocalDate date) {
