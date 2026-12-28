@@ -54,8 +54,8 @@ abstract class TrainerApprovalSupport extends TrainerJourneySupport {
         applicant.call(get(INVITES)).andExpect(status().isForbidden());
         String approval = "/api/admin/trainer-applications/" + pending.required("applicationId").asText() + "/approve";
         var decision = json.createObjectNode().put("reasonCode", "OWNER_REQUEST");
-        applicant.call(submit(approval, decision)).andExpect(status().isForbidden());
-        owner.call(submit(approval, decision)).andExpect(status().isOk());
+        applicant.call(submit(approval, decision.deepCopy().put("maxMembers", 10))).andExpect(status().isForbidden());
+        owner.call(submit(approval, decision.put("maxMembers", 10))).andExpect(status().isOk());
     }
 
     @BeforeEach
@@ -78,4 +78,34 @@ abstract class TrainerApprovalSupport extends TrainerJourneySupport {
         return post(url).contentType(MediaType.APPLICATION_JSON).content(payload.toString());
     }
 
+    static final String MEMBERS = "/api/trainer/members";
+    static final String CAPACITY = "/api/admin/trainers/{id}/capacity";
+
+    String applyForMembership(Actor coach, Actor applicant) throws Exception {
+        applicant.call(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+            "/api/trainer/privacy/consents/SERVICE").contentType(MediaType.APPLICATION_JSON).content(
+            json.createObjectNode().put("version", com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE.version())
+                .put("confirmed", true).toString())).andExpect(status().isOk());
+        var issued = body(coach.call(post(MEMBERS + "/code")).andExpect(status().is2xxSuccessful()));
+        var pending = body(applicant.call(submit(MEMBERS + "/applications",
+            json.createObjectNode().set("code", issued.required("code")))).andExpect(status().is2xxSuccessful())
+            .andExpect(jsonPath("$.status").value("PENDING"))
+            .andExpect(jsonPath("$.linkId").doesNotExist()));
+        return pending.required("applicationId").asText();
+    }
+
+    ResultActions approve(Actor coach, String applicationId) throws Exception {
+        return coach.call(post(MEMBERS + "/{id}/approve", applicationId));
+    }
+
+    String approveLink(Actor coach, String applicationId) throws Exception {
+        var approved = body(approve(coach, applicationId).andExpect(status().is2xxSuccessful())
+            .andExpect(jsonPath("$.status").value("ACTIVE"))
+            .andExpect(jsonPath("$.linkId").isNotEmpty()));
+        return approved.required("linkId").asText();
+    }
+
+    String connect(Actor coach, Actor applicant) throws Exception {
+        return approveLink(coach, applyForMembership(coach, applicant));
+    }
 }

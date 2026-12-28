@@ -15,8 +15,14 @@ public interface TrainerLinkRepository extends JpaRepository<TrainerLinkEntity, 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TrainerLinkEntity> findForUpdateById(String id);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    Optional<TrainerLinkEntity> findForUpdateByTrainerIdAndMemberIdAndRevokedAtIsNull(String trainerId, String memberId);
+    /**
+     * For the membership module, which alone opens links. ID only and unlocked: follow with findForUpdateById.
+     * Locking by pair would take InnoDB's unique index before the row, the reverse of a disconnect, and deadlock
+     * with it.
+     */
+    @Query("select l.id from TrainerLinkEntity l where l.trainerId = :trainerId and l.memberId = :memberId"
+        + " and l.revokedAt is null")
+    Optional<String> findOpenId(@Param("trainerId") String trainerId, @Param("memberId") String memberId);
 
     /** Links nobody has cut. The caller still has to check both accounts. */
     @Query("select l from TrainerLinkEntity l where l.revokedAt is null"

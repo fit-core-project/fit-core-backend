@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -45,6 +46,7 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 
 /** 실제 보안 필터 체인과 H2 로 역할·정지·토큰 무효화를 확인한다. 모든 식별자는 합성 값이다. */
 @SpringBootTest(properties = {
+    "fit.trainer.enabled=true", // 승인할 때 실제 TrainerMemberships 로 정원을 저장한다.
     "app.trainer.master.enabled=true",
     "app.trainer.master.provider=google",
     "app.trainer.master.subject=" + TrainerAccountIntegrationTest.MASTER_SUBJECT,
@@ -55,6 +57,7 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 class TrainerAccountIntegrationTest {
     static final String MASTER_SUBJECT = "synthetic-master-account-test";
     private static final String REASON = "{\"reasonCode\":\"OTHER\"}";
+    private static final String APPROVAL = "{\"reasonCode\":\"OTHER\",\"maxMembers\":10}";
     private static final String APPLICATION =
         "{\"displayName\":\"합성 코치\",\"noticeVersion\":\"t1\",\"confirmed\":true}";
 
@@ -147,11 +150,11 @@ class TrainerAccountIntegrationTest {
 
         long epoch = trainerAccess.epoch(member.userId());
         String approve = "/api/admin/trainer-applications/" + applicationId(member) + "/approve";
-        write(approve, REASON, masterToken)
+        write(approve, APPROVAL, masterToken)
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.changed").value(true))
             .andExpect(jsonPath("$.trainerStatus").value("APPROVED"));
-        write(approve, REASON, masterToken).andExpect(jsonPath("$.changed").value(false));
+        write(approve, APPROVAL, masterToken).andExpect(jsonPath("$.changed").value(false));
 
         assertThat(trainerAccess.activeTrainer(member.userId())).isTrue();
         assertThat(trainerAccess.activeMember(member.userId())).isFalse();
@@ -172,6 +175,25 @@ class TrainerAccountIntegrationTest {
         read("/api/trainer/me", token(member))
             .andExpect(jsonPath("$.role").value("MEMBER"))
             .andExpect(jsonPath("$.applicationStatus").value("REVOKED"));
+    }
+
+    /** 목 없이 실제 TrainerMemberships 와 이어서 확인한다. 입력 검사와 되돌리기는 TrainerCapacityAdminTest 에 있다. */
+    @Test
+    void approvalStoresTheCapacityAndTheMasterCanChangeIt() throws Exception {
+        Login trainer = newTrainer();
+        String capacity = "/api/admin/trainers/" + trainer.userId() + "/capacity";
+
+        read(capacity, masterToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.maxMembers").value(10))
+            .andExpect(jsonPath("$.activeCount").value(0))
+            .andExpect(jsonPath("$.remaining").value(10));
+        mockMvc.perform(put(capacity).header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + masterToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"maxMembers\":3}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.maxMembers").value(3))
+            .andExpect(jsonPath("$.remaining").value(3));
+        read(capacity, masterToken).andExpect(jsonPath("$.maxMembers").value(3));
     }
 
     @Test
@@ -249,7 +271,7 @@ class TrainerAccountIntegrationTest {
         long rejected = applicationId(member);
         write("/api/admin/trainer-applications/" + rejected + "/reject", REASON, masterToken)
             .andExpect(jsonPath("$.changed").value(true));
-        write("/api/admin/trainer-applications/" + rejected + "/approve", REASON, masterToken)
+        write("/api/admin/trainer-applications/" + rejected + "/approve", APPROVAL, masterToken)
             .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE"));
         write("/api/trainer-applications", APPLICATION, token(member))
             .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("APPLICATION_COOLDOWN"));
@@ -322,7 +344,7 @@ class TrainerAccountIntegrationTest {
     private Login newTrainer() throws Exception {
         Login member = newMember();
         write("/api/trainer-applications", APPLICATION, token(member)).andExpect(status().isCreated());
-        write("/api/admin/trainer-applications/" + applicationId(member) + "/approve", REASON, masterToken)
+        write("/api/admin/trainer-applications/" + applicationId(member) + "/approve", APPROVAL, masterToken)
             .andExpect(status().isOk());
         return member;
     }

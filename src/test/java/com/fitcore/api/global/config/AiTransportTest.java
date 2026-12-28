@@ -12,25 +12,35 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
+import com.fitcore.api.domain.trainer.paid.PaidAiGate;
+import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.infrastructure.ai.client.AiClient;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 import com.fitcore.api.infrastructure.ai.fallback.AiFailureClassifier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class AiTransportTest {
     @Test
     void normalizedBaseUrlAndOptionalRirRoundTripViaRealSpringConverters() {
+        PaidAiGate gate = mock(PaidAiGate.class);
+        when(gate.reserveCall()).thenReturn("synthetic-token");
         new ApplicationContextRunner().withUserConfiguration(RestClientConfig.class)
+            .withBean(PaidAiInterceptor.class, () -> new PaidAiInterceptor(gate))
             .withPropertyValues("ai.server.url=http://ai.test/api/ai//api/ai")
             .run(ctx -> {
                 var builder = ctx.getBean(RestClient.class).mutate();
                 var server = MockRestServiceServer.bindTo(builder).build();
                 server.expect(requestTo("http://ai.test/api/ai/generate-routine"))
+                    .andExpect(header("X-Fitcore-Internal-Token", "synthetic-token"))
                     .andExpect(content().json("""
                         {"userId":"sample","timeAvailableMin":30,"equipment":["BARBELL"],
                          "painAreas":[],"domsData":{},"targetMuscles":["chest"]}
@@ -48,6 +58,7 @@ class AiTransportTest {
                 assertThat(result.getIsFallback()).isFalse();
                 assertThat(result.getRoutineBlocks().getFirst().getPrescription().getFirst().getTargetRir()).isEqualTo(2);
                 server.verify();
+                verify(gate).reserveCall();
             });
     }
 

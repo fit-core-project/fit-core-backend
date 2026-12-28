@@ -28,6 +28,7 @@ import org.springframework.web.multipart.MultipartFile;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fitcore.api.domain.routine.service.RoutineService;
+import com.fitcore.api.domain.trainer.paid.PaidAiException;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineResponse;
 
@@ -81,6 +82,8 @@ public class AiController {
         if (audioFile.getSize() > AudioUpload.MAX_BYTES) return clientError(413);
         try {
             return forwardMultipartToPythonServer("/stt", audioFile);
+        } catch (PaidAiException e) {
+            throw e;
         } catch (RestClientResponseException e) {
             return upstreamError(AiEndpoint.STT, e);
         } catch (Exception e) {
@@ -215,6 +218,8 @@ public class AiController {
             return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(responseBody);
+        } catch (PaidAiException e) {
+            throw e;
         } catch (RestClientResponseException e) {
             return upstreamError(endpoint, e);
         } catch (Exception e) {

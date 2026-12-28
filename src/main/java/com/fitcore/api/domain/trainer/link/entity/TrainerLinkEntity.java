@@ -15,7 +15,10 @@ import java.time.LocalDateTime;
 
 import org.hibernate.annotations.UuidGenerator;
 
-/** Trainer-member connection. An open row is not proof of access: use TrainerLinks, which also checks both accounts. */
+/**
+ * Trainer-member connection, opened only by an approved membership. An open row is not proof of access: use
+ * TrainerLinks, which also checks both accounts and the approval.
+ */
 @Entity
 @Table(name = "trainer_links")
 @Getter

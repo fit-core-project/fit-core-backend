@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -26,6 +27,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.link.entity.TrainerLinkEntity;
 import com.fitcore.api.domain.trainer.link.repository.TrainerLinkRepository;
+import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
@@ -48,8 +50,12 @@ class TrainerLinkGateTest {
     private TrainerLinkRepository linkRepository;
     @Autowired
     private TrainerLinks links;
+    @Autowired
+    private ObjectProvider<TrainerAccess> accessProvider;
     @MockitoBean
     private TrainerAccess access;
+    @MockitoBean
+    private TrainerMemberships memberships;
 
     @Test
     void endpointsDoNotExistByDefaultAndStillRequireLogin() throws Exception {
@@ -71,6 +77,7 @@ class TrainerLinkGateTest {
         when(access.activeTrainer(anyString())).thenReturn(true);
         when(access.activeMember(anyString())).thenReturn(true);
         when(access.epoch(anyString())).thenReturn(1L);
+        when(memberships.approved(anyString())).thenReturn(true);
         TrainerLinkEntity link = linkRepository.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(user().getUserId()).memberId(user().getUserId()).trainerEpoch(1).memberEpoch(1)
             .createdAt(LocalDateTime.of(2026, 12, 28, 0, 0)).build());
@@ -79,6 +86,19 @@ class TrainerLinkGateTest {
         assertThat(links.activeLinkIds(link.getMemberId())).isEmpty();
         assertThatThrownBy(() -> links.memberId(link.getId())).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> links.trainerId(link.getId())).isInstanceOf(BusinessException.class);
+
+        // Only "true" opens the API, so nothing else may open the links either.
+        for (String value : List.of("", "false", "1", "on", "yes")) {
+            assertThat(new TrainerLinks(linkRepository, accessProvider, memberships, value).active(link.getId()))
+                .as(value).isFalse();
+        }
+        TrainerLinks open = new TrainerLinks(linkRepository, accessProvider, memberships, "true");
+        assertThat(open.active(link.getId())).isTrue();
+
+        // The switch alone is not enough: without the trainer's approval an open row stays inactive.
+        when(memberships.approved(link.getId())).thenReturn(false);
+        assertThat(open.active(link.getId())).isFalse();
+        assertThat(open.activeLinkIds(link.getMemberId())).isEmpty();
     }
 
     private UserProfileEntity user() {

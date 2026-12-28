@@ -7,19 +7,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fitcore.api.domain.routine.service.RoutineService;
-import com.fitcore.api.domain.routine.response.RoutineDraftResponse;
-import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
-import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +24,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest
@@ -48,6 +44,8 @@ class SecurityConfigTest {
 
     @MockitoBean
     private RoutineService routineService;
+    @MockitoSpyBean
+    private PaidAiGate paidAiGate;
 
     @Test
     void demoCannotReadSharedWorkoutHistoryOrUseAccountLinking() throws Exception {
@@ -68,6 +66,7 @@ class SecurityConfigTest {
 
     @Test
     void paidEndpointsShareAnAuthenticatedQuotaWithoutBlockingOtherUsers() throws Exception {
+        org.mockito.Mockito.doNothing().when(paidAiGate).requireAccess();
         String payload = """
             {"timeAvailableMin":60,"targetMuscles":["chest"],"readinessLevel":"normal","goal":"strength"}
             """;
@@ -85,6 +84,7 @@ class SecurityConfigTest {
 
     @Test
     void overlyLargeAiPayloadRejectedBeforeBinding() throws Exception {
+        org.mockito.Mockito.doNothing().when(paidAiGate).requireAccess();
         mockMvc.perform(post("/api/routines/generate").with(user("large"))
                 .contentType(MediaType.APPLICATION_JSON).content(" ".repeat(131073)))
             .andExpect(status().is(413));
@@ -128,19 +128,7 @@ class SecurityConfigTest {
     }
 
     @Test
-    void demoBearerTokenCanReachRoutineGenerateInProductionLikeRequest() throws Exception {
-        when(routineService.generateRoutine(any())).thenReturn(RoutineDraftResponse.builder()
-            .routineDraftId("draft-demo")
-            .generationStatus(GenerationStatus.success)
-            .statusReasonCode(StatusReasonCode.none)
-            .isFallback(false)
-            .totalEstimatedTime(45)
-            .summaryTitle("Demo routine")
-            .rationaleSummary(List.of("demo"))
-            .warnings(List.of())
-            .routineBlocks(List.of())
-            .build());
-
+    void demoBearerTokenCannotReachPaidRoutineGeneration() throws Exception {
         mockMvc.perform(post("/api/routines/generate")
                 .header(HttpHeaders.ORIGIN, "https://fit-core-demo.trycloudflare.com")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken())
@@ -158,7 +146,8 @@ class SecurityConfigTest {
                       "userNote": "demo"
                     }
                     """.getBytes(StandardCharsets.UTF_8)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.routineDraftId").value("draft-demo"));
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("AI_APPROVAL_REQUIRED"));
+        org.mockito.Mockito.verifyNoInteractions(routineService);
     }
 }

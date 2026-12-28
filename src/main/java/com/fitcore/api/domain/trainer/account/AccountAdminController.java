@@ -18,6 +18,7 @@ import com.fitcore.api.domain.trainer.account.AccountViews.AdminAccountSearchReq
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminAccountSummary;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminActionResponse;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminApplicationResponse;
+import com.fitcore.api.domain.trainer.account.AccountViews.AdminApprovalRequest;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminAuditLogResponse;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminDecisionRequest;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminRestoreRequest;
@@ -67,8 +68,8 @@ public class AccountAdminController {
 
     @PostMapping("/trainer-applications/{applicationId}/approve")
     public ResponseEntity<AdminActionResponse> approve(
-        @PathVariable long applicationId, @Valid @RequestBody AdminDecisionRequest request) {
-        return ResponseEntity.ok(accountAdminService.approve(actor(), applicationId, request.reasonCode()));
+        @PathVariable long applicationId, @Valid @RequestBody AdminApprovalRequest request) {
+        return ResponseEntity.ok(accountAdminService.approve(actor(), applicationId, request));
     }
 
     @PostMapping("/trainer-applications/{applicationId}/reject")

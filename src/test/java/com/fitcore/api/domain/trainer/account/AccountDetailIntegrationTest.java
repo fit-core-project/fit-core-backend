@@ -23,9 +23,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -35,7 +32,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
-import com.fitcore.api.domain.trainer.privacy.PrivacyAccess;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
 import com.fitcore.api.domain.trainer.share.ShareContract.ConsentRequest;
 import com.fitcore.api.domain.trainer.share.ShareContract.CreateRequest;
@@ -48,36 +44,6 @@ import com.fitcore.api.global.auth.jwt.JwtFilter;
 @SpringBootTest(properties = {
     "fit.trainer.enabled=true", "fit.trainer.sharing-enabled=true", "fit.trainer.sharing-sweep-ms=86400000"})
 class AccountDetailIntegrationTest extends AccountDetailTestSupport {
-
-    /** 이 스냅샷에는 trainer-privacy-wiring.md 2-1 의 어댑터가 아직 없어 테스트에서만 같은 코드를 둔다. */
-    @TestConfiguration(proxyBeanMethods = false)
-    static class PrivacyAdapter {
-        @Bean
-        @Primary
-        PrivacyAccess testPrivacyAccess(TrainerAccess access) {
-            return new PrivacyAccess() {
-                @Override
-                public void requireMember(String userId) {
-                    access.requireMember(userId);
-                }
-
-                @Override
-                public void requireAdmin(String userId) {
-                    access.requireAdmin(userId);
-                }
-
-                @Override
-                public boolean activeMember(String userId) {
-                    return access.activeMember(userId);
-                }
-
-                @Override
-                public long epoch(String userId) {
-                    return access.epoch(userId);
-                }
-            };
-        }
-    }
 
     @Autowired
     private AccountDetailService accountDetailService;

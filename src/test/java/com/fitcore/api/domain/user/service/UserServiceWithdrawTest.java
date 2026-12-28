@@ -31,6 +31,8 @@ class UserServiceWithdrawTest {
     private UserRepository userRepository;
     @Mock
     private SocialAccountRepository socialAccountRepository;
+    @Mock
+    private com.fitcore.api.domain.trainer.privacy.PrivacyConsentService consents;
     @InjectMocks
     private UserService userService;
 
@@ -46,12 +48,13 @@ class UserServiceWithdrawTest {
             SocialAccountEntity.builder().user(user).provider("kakao").providerId("k-1").build());
 
         when(securityUtils.getCurrentUserId()).thenReturn("u-1");
-        when(userRepository.findById("u-1")).thenReturn(Optional.of(user));
+        when(userRepository.findForUpdateByUserId("u-1")).thenReturn(Optional.of(user));
         when(socialAccountRepository.findByUserUserId("u-1")).thenReturn(socials);
 
         userService.withdrawMe("10.0.0.1");
 
-        InOrder order = inOrder(socialAccountRepository, userRepository);
+        InOrder order = inOrder(consents, socialAccountRepository, userRepository);
+        order.verify(consents).withdrawAll("u-1");
         order.verify(socialAccountRepository).deleteAll(socials);
         order.verify(userRepository).saveAndFlush(user);
         order.verify(userRepository).delete(user);

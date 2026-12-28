@@ -39,6 +39,22 @@ class SharedRoutineTest {
         assertThat(copy.getPrescription().getFirst().getTargetReps()).isEqualTo(8);
         assertThat(copy.getPrescription().getFirst().getTargetRestSec()).isEqualTo(120);
         assertThat(copy).isNotSameAs(block);
+
+        block.setEquipmentType("Kim Minsu, knee surgery");
+        assertThat(SharedRoutine.from(source).orElseThrow().blocks().getFirst().getEquipmentType()).isNull();
+    }
+
+    @Test
+    void exerciseIdMustBeAnIdentifierNotASentence() {
+        FinalRoutinePayload source = playable();
+        for (String id : List.of("30", "ex_1", "barbell_bench_press")) {
+            source.getRoutineBlocks().getFirst().setExerciseId(id);
+            assertThat(SharedRoutine.from(source).orElseThrow().blocks().getFirst().getExerciseId()).isEqualTo(id);
+        }
+        for (String id : List.of("Kim Minsu 010-1234-5678", "김회원", "a\nb", "x".repeat(129))) {
+            source.getRoutineBlocks().getFirst().setExerciseId(id);
+            assertThat(SharedRoutine.from(source)).as(id).isEmpty();
+        }
     }
 
     @Test

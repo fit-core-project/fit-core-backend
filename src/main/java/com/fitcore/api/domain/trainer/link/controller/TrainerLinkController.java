@@ -68,13 +68,13 @@ public class TrainerLinkController {
     }
 
     @PostMapping("/invites/preview")
-    @Operation(summary = "초대 루틴 미리보기")
+    @Operation(summary = "초대 루틴 미리보기", description = "해당 트레이너가 승인한 회원만 볼 수 있습니다.")
     public ResponseEntity<InvitePreviewResponse> previewInvite(@RequestBody InvitePreviewRequest request) {
         return ResponseEntity.ok(trainerLinkService.previewInvite(request));
     }
 
     @PostMapping("/invites/accept")
-    @Operation(summary = "초대 수락", description = "트레이너와 연결하고 루틴을 내 독립 사본으로 저장합니다. 회원 기록은 공유되지 않습니다.")
+    @Operation(summary = "초대 수락", description = "이미 승인된 연결에서 루틴을 내 독립 사본으로 저장합니다. 새 연결은 만들지 않으며 회원 기록은 공유되지 않습니다.")
     public ResponseEntity<InviteAcceptResponse> acceptInvite(@RequestBody InviteAcceptRequest request) {
         return ResponseEntity.ok(trainerLinkService.acceptInvite(request));
     }

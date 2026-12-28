@@ -42,9 +42,9 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         assertThat(invite.required("code").asText().isBlank()).isFalse();
         assertThat(Instant.parse(invite.required("expiresAt").asText())).isAfter(Instant.now());
         var list = body(trainer.call(get(INVITES)).andExpect(status().isOk())
-            .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
-            .andExpect(jsonPath("$[0].inviteId").value(inviteId))
-            .andExpect(jsonPath("$[0].status").value("ACTIVE")));
+            .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store"))));
+        assertThat(list).anyMatch(row -> inviteId.equals(row.path("inviteId").asText())
+            && "ACTIVE".equals(row.path("status").asText()));
         assertThat(list.toString().contains(invite.required("code").asText())).isFalse();
         return invite;
     }
@@ -57,8 +57,8 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         assertThat(links.findValuesAsText("linkId")).containsExactlyInAnyOrder(expected);
     }
 
-    private void expectNoImport(Actor actor) throws Exception {
-        expectLinks(actor);
+    private void expectNoImport(Actor actor, String... links) throws Exception {
+        expectLinks(actor, links);
         actor.call(get("/api/routines/finals")).andExpect(status().isOk())
             .andExpect(jsonPath("$.content").isEmpty());
     }
@@ -69,6 +69,11 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         var draft = body(trainer.call(get(FINAL, original)).andExpect(status().isOk()))
             .required("routineDraftId").asText();
         var invite = issueOwnInvite(original);
+        String pending = applyForMembership(trainer, member);
+        member.call(preview(invite)).andExpect(status().isForbidden());
+        member.call(accept(invite, true)).andExpect(status().isForbidden());
+        expectNoImport(member);
+        String approvedLink = approveLink(trainer, pending);
         var preview = body(member.call(preview(invite)).andExpect(status().isOk())
             .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
             .andExpect(jsonPath("$.inviteId").value(invite.required("inviteId").asText()))
@@ -80,11 +85,11 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         assertThat(preview.toString().contains(invite.required("code").asText())).isFalse();
         assertThat(preview.toString()).doesNotContain(PRIVATE_NOTE, "Training A", original, draft, trainer.id, "@fitcore.test");
         member.call(accept(invite, false)).andExpect(status().isBadRequest());
-        expectNoImport(member);
+        expectNoImport(member, approvedLink);
 
         var accepted = body(member.call(accept(invite, true)).andExpect(status().is2xxSuccessful()));
         String linkId = accepted.required("linkId").asText();
-        assertThat(linkId).isNotBlank();
+        assertThat(linkId).isEqualTo(approvedLink);
         JsonNode copy = accepted.required("routine");
         String finalId = copy.required("routineFinalId").asText();
         assertThat(finalId).isNotBlank().isNotEqualTo(original);
@@ -100,7 +105,7 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         expectLinks(member, linkId);
         expectLinks(trainer, linkId);
         expectLinks(otherTrainer);
-        otherMember.call(accept(invite, true)).andExpect(status().isNotFound());
+        assertThat(otherMember.call(accept(invite, true)).andReturn().getResponse().getStatus()).isIn(403, 404);
         expectNoImport(otherMember);
         member.call(get(FINAL, original)).andExpect(status().isForbidden());
         String sessionId = finishWorkout(member, playerPayload(member, finalId));
@@ -109,13 +114,32 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
             outsider.call(get(WORKOUT, sessionId)).andExpect(status().isNotFound());
         }
 
+        var unused = issueOwnInvite(saveRoutine(trainer));
         member.call(delete(LINKS + "/{id}", linkId)).andExpect(status().isNoContent());
         expectLinks(member);
         expectLinks(trainer);
-        member.call(preview(invite)).andExpect(status().isNotFound());
+        member.call(preview(unused)).andExpect(status().isForbidden());
+        member.call(accept(unused, true)).andExpect(status().isForbidden());
+        assertThat(member.call(accept(invite, true)).andReturn().getResponse().getStatus()).isIn(403, 404);
+        expectLinks(member);
         trainer.call(get(WORKOUT, sessionId)).andExpect(status().isNotFound());
         member.call(get(WORKOUT, sessionId)).andExpect(status().isOk());
         playerPayload(member, finalId);
+    }
+
+    @Test
+    void multipleCopiesConsumeOnlyOneMemberSeat() throws Exception {
+        String link = connect(trainer, member);
+        for (int i = 0; i < 2; i++) {
+            var invite = issueOwnInvite(saveRoutine(trainer));
+            member.call(preview(invite)).andExpect(status().isOk());
+            member.call(accept(invite, true)).andExpect(status().is2xxSuccessful())
+                .andExpect(jsonPath("$.linkId").value(link));
+        }
+        member.call(get("/api/routines/finals")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.totalElements").value(2));
+        trainer.call(get(MEMBERS + "/capacity")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.activeCount").value(1));
     }
 
     @Test
@@ -125,15 +149,16 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
         int denied = otherTrainer.call(issue(original)).andReturn().getResponse().getStatus();
         assertThat(denied).isIn(403, 404);
         var invite = issueOwnInvite(original);
+        String link = connect(trainer, member);
         mvc.perform(preview(invite)).andExpect(status().isUnauthorized());
         member.call(preview(invite)).andExpect(status().isOk());
         trainer.call(delete(INVITES + "/{id}", invite.required("inviteId").asText()))
             .andExpect(status().isNoContent());
         member.call(accept(invite, true)).andExpect(status().isNotFound());
         otherMember.call(preview(invite)).andExpect(status().isNotFound());
-        expectNoImport(member);
+        expectNoImport(member, link);
         expectNoImport(otherMember);
-        expectLinks(trainer);
+        expectLinks(trainer, link);
     }
 
     private static final String SHARES = "/api/trainer/shares";
@@ -155,11 +180,7 @@ class TrainerInvitationAcceptance extends TrainerApprovalSupport {
 
     @Test
     void sensitiveReconsentWithoutAnInterveningReadMustNeverReopenAnOldSharedWorkout() throws Exception {
-        agree("SERVICE");
-        var invite = issueOwnInvite(saveRoutine(trainer));
-        member.call(preview(invite)).andExpect(status().isOk());
-        String link = body(member.call(accept(invite, true)).andExpect(status().is2xxSuccessful()))
-            .required("linkId").asText();
+        String link = connect(trainer, member);
         String workout = finishWorkout(member, playerPayload(member, saveRoutine(member)));
         String consentPath = SHARES + "/links/" + link + "/consent";
         var initial = body(member.call(get(consentPath)).andExpect(status().isOk())

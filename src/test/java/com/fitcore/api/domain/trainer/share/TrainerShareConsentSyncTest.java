@@ -367,6 +367,7 @@ class TrainerShareConsentSyncTest {
                 + " VALUES (?, ?, ?, ?, ?, ?)",
             id, trainerId, memberId, access.epoch(trainerId), access.epoch(memberId),
             LocalDateTime.now(ZoneOffset.UTC).withNano(0));
+        com.fitcore.api.domain.trainer.ApprovedLinkFixture.approve(jdbc, id);
         return id;
     }
 

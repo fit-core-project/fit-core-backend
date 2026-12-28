@@ -1,0 +1,37 @@
+package com.fitcore.api.domain.trainer.paid;
+
+import lombok.Getter;
+
+import org.springframework.http.HttpStatus;
+
+/** 유료 AI 호출 거부. AI 장애가 아니므로 기본 응답(fallback)으로 바꾸지 않고 그대로 전달한다. */
+@Getter
+public class PaidAiException extends RuntimeException {
+    private final HttpStatus status;
+    private final String code;
+    /** 0 이면 Retry-After 를 보내지 않는다. */
+    private final long retryAfterSeconds;
+
+    private PaidAiException(HttpStatus status, String code, String message, long retryAfterSeconds) {
+        super(message);
+        this.status = status;
+        this.code = code;
+        this.retryAfterSeconds = retryAfterSeconds;
+    }
+
+    static PaidAiException approvalRequired() {
+        return new PaidAiException(HttpStatus.FORBIDDEN, "AI_APPROVAL_REQUIRED",
+            "트레이너 승인을 받은 회원만 AI 기능을 쓸 수 있습니다. 직접 기록은 계속 이용할 수 있습니다.", 0);
+    }
+
+    /** 어느 한도(회원, 트레이너, 전체)에 걸렸는지는 알리지 않는다. */
+    static PaidAiException limitReached(long retryAfterSeconds) {
+        return new PaidAiException(HttpStatus.TOO_MANY_REQUESTS, "AI_RATE_LIMIT",
+            "오늘 AI 사용 한도에 도달했습니다. 직접 기록은 계속 이용할 수 있습니다.", retryAfterSeconds);
+    }
+
+    static PaidAiException unavailable() {
+        return new PaidAiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_PAID_UNAVAILABLE",
+            "지금은 AI 기능을 쓸 수 없습니다. 직접 기록은 계속 이용할 수 있습니다.", 0);
+    }
+}

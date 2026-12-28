@@ -41,6 +41,7 @@ import com.fitcore.api.domain.trainer.link.response.InviteCreatedResponse;
 import com.fitcore.api.domain.trainer.link.response.InvitePreviewResponse;
 import com.fitcore.api.domain.trainer.link.response.InviteResponse;
 import com.fitcore.api.domain.trainer.link.response.TrainerLinkResponse;
+import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
@@ -51,8 +52,9 @@ import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 
 /**
- * Trainer invitations and the links they create. Accepting shares the trainer's routine with the member and nothing
- * in the other direction.
+ * Trainer routine invitations and the member's links. Accepting shares the trainer's routine with the member and
+ * nothing in the other direction. A code never connects anyone: the trainer must have approved the membership first,
+ * and only that approval opens a link.
  *
  * <p>Writes use READ_COMMITTED: after waiting for a row lock they must see what the previous holder committed, which
  * MariaDB's default REPEATABLE READ snapshot would hide.
@@ -70,6 +72,7 @@ public class TrainerLinkService {
     private final SecurityUtils securityUtils;
     private final TrainerAccess trainerAccess;
     private final TrainerLinks trainerLinks;
+    private final TrainerMemberships memberships;
     private final InviteRateLimiter rateLimiter;
     private final TrainerInviteRepository inviteRepository;
     private final TrainerLinkRepository linkRepository;
@@ -135,14 +138,15 @@ public class TrainerLinkService {
         TrainerInviteEntity invite = inviteRepository.findByCodeHash(InviteCodes.hash(request.code()))
             .orElseThrow(TrainerLinkService::notFound);
         requireAcceptable(invite, memberId);
+        requireApproved(linkRepository.findById(approvedLinkId(invite, memberId)), invite, memberId);
         SharedRoutine routine = sharedRoutine(invite);
         return new InvitePreviewResponse(invite.getId(), alias(invite.getTrainerId(), "트레이너"),
             toInstant(invite.getExpiresAt()), routine.blocks(), routine.totalEstimatedTime());
     }
 
     /**
-     * Uses the invite once. A retry by the same member returns the copy made the first time while that connection
-     * lasts; a cut connection is never reopened by an old code.
+     * Uses the invite once, on the approved link that already exists. A retry by the same member returns the copy
+     * made the first time while that connection lasts; a cut connection is never reopened by any code.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public InviteAcceptResponse acceptInvite(InviteAcceptRequest request) {
@@ -163,22 +167,22 @@ public class TrainerLinkService {
             .filter(found -> found.getId().equals(request.inviteId()))
             .orElseThrow(TrainerLinkService::notFound);
         requireAcceptable(invite, memberId);
+        TrainerLinkEntity link = lockApprovedLink(invite, memberId);
 
         if (invite.getUsedAt() != null) {
+            // The code belongs to the connection it was used on, not to a later one with the same trainer.
+            if (!link.getId().equals(invite.getLinkId())) throw notFound();
             RoutineFinalEntity copy = routineFinalRepository.findById(invite.getCopiedFinalId())
                 .filter(routine -> routine.getUserId().equals(memberId))
                 .orElseThrow(TrainerLinkService::notFound);
             return new InviteAcceptResponse(invite.getLinkId(), RoutineFinalResponse.fromEntity(copy));
         }
 
-        SharedRoutine routine = sharedRoutine(invite);
-        LocalDateTime now = utcNow();
-        TrainerLinkEntity link = openLink(invite, memberId, now);
-        RoutineFinalEntity copy = saveCopy(routine, memberId);
+        RoutineFinalEntity copy = saveCopy(sharedRoutine(invite), memberId);
         // Read back the database timestamp at its stored precision, just like an idempotent retry.
         routineFinalRepository.flush();
         entityManager.refresh(copy);
-        invite.use(memberId, link.getId(), copy.getId(), now);
+        invite.use(memberId, link.getId(), copy.getId(), utcNow());
         return new InviteAcceptResponse(link.getId(), RoutineFinalResponse.fromEntity(copy));
     }
 
@@ -197,7 +201,7 @@ public class TrainerLinkService {
             .toList();
     }
 
-    /** Either side may always cut its own link, even after losing its role, so no role check here. */
+    /** Either side may always cut its own link, even after losing its role or approval, so neither is checked here. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void disconnect(String linkId) {
         String userId = currentUserId();
@@ -209,7 +213,7 @@ public class TrainerLinkService {
         }
     }
 
-    /** One 404 for every reason, so an answer never tells whether a code exists or who used it. */
+    /** One 404 for every dead code, so an answer never tells whether it once existed or who used it. */
     private void requireAcceptable(TrainerInviteEntity invite, String memberId) {
         boolean acceptable = invite.getUsedAt() != null
             ? memberId.equals(invite.getMemberId()) && invite.getCopiedFinalId() != null
@@ -221,23 +225,28 @@ public class TrainerLinkService {
         if (!acceptable) throw notFound();
     }
 
-    /** Reuses the pair's active link. One left over from an earlier epoch is closed and replaced, never revived. */
-    private TrainerLinkEntity openLink(TrainerInviteEntity invite, String memberId, LocalDateTime now) {
-        Optional<TrainerLinkEntity> existing = linkRepository
-            .findForUpdateByTrainerIdAndMemberIdAndRevokedAtIsNull(invite.getTrainerId(), memberId);
-        if (existing.isPresent()) {
-            if (trainerLinks.active(existing.get().getId())) return existing.get();
-            existing.get().revoke(now);
-            // Hibernate runs inserts before updates; the unique key needs the old row closed first.
-            linkRepository.saveAndFlush(existing.get());
-        }
-        return linkRepository.save(TrainerLinkEntity.builder()
-            .trainerId(invite.getTrainerId())
-            .memberId(memberId)
-            .trainerEpoch(invite.getTrainerEpoch())
-            .memberEpoch(trainerAccess.epoch(memberId))
-            .createdAt(now)
-            .build());
+    /** Holds the approved link until commit, so a disconnect happens either wholly before this accept or after it. */
+    private TrainerLinkEntity lockApprovedLink(TrainerInviteEntity invite, String memberId) {
+        Optional<TrainerLinkEntity> link = linkRepository.findForUpdateById(approvedLinkId(invite, memberId));
+        // An earlier check may have loaded this row, and Hibernate would keep that state although the other side cut
+        // the link while we waited for the lock.
+        link.ifPresent(locked -> entityManager.refresh(locked));
+        return requireApproved(link, invite, memberId);
+    }
+
+    private String approvedLinkId(TrainerInviteEntity invite, String memberId) {
+        String linkId = memberships.requireApprovedLink(invite.getTrainerId(), memberId);
+        if (linkId == null) throw accessDenied();
+        return linkId;
+    }
+
+    /** A 403, unlike a dead code: the code is fine but this trainer has not approved this member. */
+    private TrainerLinkEntity requireApproved(Optional<TrainerLinkEntity> link, TrainerInviteEntity invite,
+                                              String memberId) {
+        return link.filter(found -> found.getTrainerId().equals(invite.getTrainerId())
+                && found.getMemberId().equals(memberId)
+                && trainerLinks.active(found.getId()))
+            .orElseThrow(TrainerLinkService::accessDenied);
     }
 
     private RoutineFinalEntity saveCopy(SharedRoutine routine, String memberId) {
@@ -300,6 +309,10 @@ public class TrainerLinkService {
 
     private static BusinessException notFound() {
         return new BusinessException(ErrorCode.NOT_FOUND);
+    }
+
+    private static BusinessException accessDenied() {
+        return new BusinessException(ErrorCode.ACCESS_DENIED);
     }
 
     /** Whole seconds, because DATETIME columns keep no fraction. */

@@ -92,7 +92,7 @@ abstract class AccountDetailTestSupport {
             .andExpect(status().isCreated());
         Long applicationId = jdbc.queryForObject(
             "SELECT MAX(application_id) FROM trainer_applications WHERE user_id = ?", Long.class, applicant.userId());
-        write("/api/admin/trainer-applications/" + applicationId + "/approve", REASON, masterToken)
+        write("/api/admin/trainer-applications/" + applicationId + "/approve", "{\"reasonCode\":\"OTHER\",\"maxMembers\":10}", masterToken)
             .andExpect(status().isOk());
         assertThat(trainerAccess.activeTrainer(applicant.userId())).isTrue();
         return applicant;
@@ -100,13 +100,15 @@ abstract class AccountDetailTestSupport {
 
     /** 지금의 양쪽 epoch 로 연결한다. */
     String link(Login trainer, Login member) {
-        return linkRepository.saveAndFlush(TrainerLinkEntity.builder()
+        String id = linkRepository.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(trainer.userId())
             .memberId(member.userId())
             .trainerEpoch(trainerAccess.epoch(trainer.userId()))
             .memberEpoch(trainerAccess.epoch(member.userId()))
             .createdAt(LINKED_AT)
             .build()).getId();
+        com.fitcore.api.domain.trainer.ApprovedLinkFixture.approve(jdbc, id);
+        return id;
     }
 
     String attachIdentity(String userId, String provider, String subject) {

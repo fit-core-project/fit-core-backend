@@ -36,6 +36,7 @@ import com.fitcore.api.domain.routine.entity.RoutineDraftEntity;
 import com.fitcore.api.domain.routine.entity.RoutineFinalEntity;
 import com.fitcore.api.domain.routine.repository.RoutineDraftRepository;
 import com.fitcore.api.domain.routine.repository.RoutineFinalRepository;
+import com.fitcore.api.domain.trainer.paid.PaidAiException;
 import com.fitcore.api.domain.user.components.UserComponent;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
@@ -118,6 +119,8 @@ public class RoutineService {
         StatusReasonCode reason = StatusReasonCode.ai_schema_mismatch;
         try {
             result = aiClient.generateRoutine(aiRequest);
+        } catch (PaidAiException e) {
+            throw e; // 승인·한도 거부는 AI 장애가 아니므로 기본 루틴으로 바꾸지 않는다.
         } catch (RuntimeException e) {
             reason = AiFailureClassifier.classify(e);
         }

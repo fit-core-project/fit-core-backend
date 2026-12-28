@@ -28,7 +28,10 @@ record SharedRoutine(List<RoutineBlock> blocks, int totalEstimatedTime) {
     private static final int MAX_REST_SEC = 3600;
     private static final int MAX_RIR = 10;
     private static final int MAX_MINUTES = 600;
-    private static final Pattern VOCABULARY = Pattern.compile("[A-Za-z][A-Za-z_,/ -]{0,127}");
+    private static final Pattern EXERCISE_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
+    /** Terms separated by commas or slashes. A space inside a term would let sentences through. */
+    private static final Pattern VOCABULARY =
+        Pattern.compile("[A-Za-z][A-Za-z_-]{0,31}( ?[,/] ?[A-Za-z][A-Za-z_-]{0,31}){0,9}");
     private static final Pattern MUSCLE = Pattern.compile("[A-Za-z][A-Za-z_-]{0,63}");
     private static final Pattern SET_TYPE = Pattern.compile("[A-Za-z][A-Za-z_-]{0,15}");
 
@@ -88,9 +91,9 @@ record SharedRoutine(List<RoutineBlock> blocks, int totalEstimatedTime) {
             || !between(source.getDefaultRestSec(), 0, MAX_REST_SEC)) {
             return null;
         }
-        String exerciseId = cleanText(source.getExerciseId());
+        String exerciseId = matching(EXERCISE_ID, source.getExerciseId(), null);
         String exerciseName = cleanText(source.getExerciseName());
-        if (!between(exerciseId.length(), 1, MAX_TEXT) || !between(exerciseName.length(), 1, MAX_TEXT)) return null;
+        if (exerciseId == null || !between(exerciseName.length(), 1, MAX_TEXT)) return null;
 
         List<Prescription> sets = new ArrayList<>();
         for (Prescription original : source.getPrescription()) {

@@ -25,7 +25,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -91,7 +91,7 @@ abstract class TrainerJourneySupport {
             bearer = "Bearer " + tokens.createToken(login, null);
         }
 
-        ResultActions call(MockHttpServletRequestBuilder request) throws Exception {
+        ResultActions call(AbstractMockHttpServletRequestBuilder<?> request) throws Exception {
             return mvc.perform(request.header(HttpHeaders.AUTHORIZATION, bearer).accept(MediaType.APPLICATION_JSON));
         }
     }

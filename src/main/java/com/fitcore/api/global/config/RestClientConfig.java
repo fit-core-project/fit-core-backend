@@ -12,6 +12,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
+
 @Configuration
 public class RestClientConfig {
     @Bean
@@ -49,8 +51,10 @@ public class RestClientConfig {
 
     @Bean
     public RestClient aiRestClient(@Value("${ai.server.url}") String url,
-                                   HttpComponentsClientHttpRequestFactory aiRequestFactory) {
+                                   HttpComponentsClientHttpRequestFactory aiRequestFactory,
+                                   PaidAiInterceptor paidAiInterceptor) {
         String base = url.strip().replaceFirst("(?i)(?:/+api/ai)+/*$", "").replaceFirst("/+$", "");
-        return RestClient.builder().baseUrl(base + "/api/ai").requestFactory(aiRequestFactory).build();
+        return RestClient.builder().baseUrl(base + "/api/ai").requestFactory(aiRequestFactory)
+            .requestInterceptor(paidAiInterceptor).build();
     }
 }
