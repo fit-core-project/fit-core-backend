@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -80,6 +81,14 @@ final class CoachGuideSearch {
     private static final Pattern RECORD = Pattern.compile(
         "운동|식단|기록|루틴|일정|예약|스케줄|pt|횟수|수업|신청|알림|코멘트|댓글|피드백|별칭|통증|체성분|메모|날짜");
     private static final Pattern VIEWING = Pattern.compile("보(?:는|려|기|나|여)|봐|볼|확인|조회|어디에? ?있");
+    /** 방법이 아니라 되는지, 왜 안 되는지 묻는 말. "하지 않아요"라는 제한이 그대로 답이 된다. */
+    private static final Pattern WHETHER = Pattern.compile(
+        "^(?!.*(?:어떻게(?! ?(?:돼|되))|어디|방법|순서|절차|[는할] 법|려면))"
+            + ".*(?:(?:하|되)(?:나요|는지)|(?:합|됩)니까|돼|왜|이유|지 않)");
+    /** 제한 가운데 하지 않는 일을 적은 문장. */
+    private static final Pattern NOT_DONE = Pattern.compile("지 않아요");
+    /** 제한 가운데 "해제하면"처럼 그 일을 한 뒤의 결과를 적은 문장. 여기 나온 말은 할 수 있는 일이 아니다. */
+    private static final Pattern OUTCOME = Pattern.compile("^\\S+하면 ");
     /** 이보다 긴 낱말은 안내에 있는 말을 붙여 쓴 것으로 보지 않는다. */
     private static final int MAX_WORD = 30;
 
@@ -94,11 +103,10 @@ final class CoachGuideSearch {
         List<Set<String>> topics = words(text).map(CoachGuideSearch::forms)
             .filter(forms -> forms.stream().noneMatch(form -> FILLER.matcher(form).matches()))
             .toList();
-        boolean viewing = VIEWING.matcher(text).find();
         record Hit(CoachGuide guide, int score) {
         }
         return allowed.stream()
-            .map(guide -> new Hit(guide, score(topics, viewing, guide)))
+            .map(guide -> new Hit(guide, score(topics, text, guide)))
             .filter(hit -> hit.score() > 0)
             .sorted(Comparator.comparingInt(Hit::score).reversed())
             .limit(MAX_RESULTS)
@@ -114,25 +122,48 @@ final class CoachGuideSearch {
     }
 
     /** 근거가 부족하면 0. */
-    private static int score(List<Set<String>> topics, boolean viewing, CoachGuide guide) {
+    private static int score(List<Set<String>> topics, String text, CoachGuide guide) {
         Set<String> title = vocabulary(Stream.of(guide.title()));
-        Set<String> everything = vocabulary(Stream.concat(
-            Stream.of(guide.title(), guide.conditions(), guide.limitations()), guide.steps().stream()));
+        Set<String> evidence = evidence(topics, text, guide);
         Set<String> found = new LinkedHashSet<>();
         for (Set<String> forms : topics) {
-            List<String> pieces = forms.stream().map(form -> split(form, everything))
+            List<String> pieces = forms.stream().map(form -> split(form, evidence))
                 .filter(Objects::nonNull).findFirst().orElse(null);
             if (pieces == null) return 0;
             found.addAll(pieces);
         }
         boolean titled = found.stream().anyMatch(word -> title.contains(word) && !COMMON.contains(word));
         // 제목의 주제어가 없으면, 회원에 관한 말이 한 단계 안에 모두 있을 때만 근거로 본다.
+        // 흔한 말뿐이면 보는 방법을 물었고 안내도 보는 일을 다룰 때만이다. 회원 루틴 보기는 루틴 보내기가 아니다.
         boolean sameStep = found.contains(MEMBER) && found.size() > 1
-            && (viewing || !COMMON.containsAll(found))
+            && (!COMMON.containsAll(found)
+                || VIEWING.matcher(text).find() && VIEWING.matcher(guide.title()).find())
             && Stream.concat(Stream.of(guide.title()), guide.steps().stream())
                 .anyMatch(paragraph -> vocabulary(Stream.of(paragraph)).containsAll(found));
         return titled || sameStep
             ? found.stream().mapToInt(word -> title.contains(word) ? TITLE_SCORE : 1).sum() : 0;
+    }
+
+    /**
+     * 제목, 조건, 순서의 말에 질문과 이어지는 제한 문장의 말만 더한다. 제한에는 하지 않는 일과 부작용도 적혀 있어서,
+     * 그대로 다 쓰면 "알림 해제"에 알림까지 끝난다고 적힌 회원 연결 해제를 안내하게 된다.
+     */
+    private static Set<String> evidence(List<Set<String>> topics, String text, CoachGuide guide) {
+        Set<String> evidence = new HashSet<>(vocabulary(
+            Stream.concat(Stream.of(guide.title(), guide.conditions()), guide.steps().stream())));
+        Set<String> asked = evidence.stream().filter(word -> word.length() > 1 && !COMMON.contains(word))
+            .filter(word -> topics.stream().flatMap(Set::stream).anyMatch(form -> form.contains(word)))
+            .collect(Collectors.toSet());
+        boolean viewing = VIEWING.matcher(text).find();
+        boolean whether = WHETHER.matcher(text).find();
+        for (String sentence : guide.limitations().split("(?<=\\.) ")) {
+            if (OUTCOME.matcher(sentence).find()) continue;
+            Set<String> words = vocabulary(Stream.of(sentence));
+            // "앱 안에서 알려요"는 알림이 보이는 곳을 적은 문장이라 보는 방법의 근거가 된다.
+            boolean related = !Collections.disjoint(words, asked) || viewing && sentence.contains("앱 안에서");
+            if (NOT_DONE.matcher(sentence).find() ? whether : related) evidence.addAll(words);
+        }
+        return evidence;
     }
 
     /** 붙은 말을 모두 떼어 낸 형태만 모은다. 같은 뜻의 말이 정해져 있으면 그 말로 바꾼다. */
@@ -179,13 +210,17 @@ final class CoachGuideSearch {
         return Arrays.stream(text.split("[^\\p{L}\\p{N}]+")).filter(word -> !word.isEmpty());
     }
 
-    /** 띄어쓰기가 달라도 같은 말로 본다. "회원 수"는 회원에 대한 질문과 섞이지 않게 한 낱말로 붙인다. */
+    /**
+     * 띄어쓰기가 달라도 같은 말로 본다. "회원 수"는 회원에 대한 질문과 섞이지 않게 한 낱말로 붙인다.
+     * 예약은 PT 안내에만 있는 말이라, 루틴이라고 밝히지 않으면 PT 예약으로 본다. PT 가 꺼져 있으면 답이 없다.
+     */
     private static String normalize(String text) {
         return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
             .replaceAll("\\s+", " ").strip()
             .replaceAll("(보여|알려|가르쳐) (?=줘|주세요)", "$1")
             .replaceAll("(?<!\\p{L})안(?=돼|되)", "안 ")
             .replaceAll("(?<=[는할])법", " 법")
-            .replaceAll("회원 수(?=[는를가도]|보다|[^\\p{L}]|$)", "회원수");
+            .replaceAll("회원 수(?=[는를가도]|보다|[^\\p{L}]|$)", "회원수")
+            .replaceFirst("^(?!.*(?:루틴|pt))(.*?)예약", "$1pt 예약");
     }
 }
