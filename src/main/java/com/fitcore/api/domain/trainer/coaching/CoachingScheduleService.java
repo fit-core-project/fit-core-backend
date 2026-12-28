@@ -73,7 +73,7 @@ public class CoachingScheduleService {
     // READ_COMMITTED: 동시 중복 요청에서 진 쪽이 먼저 커밋된 제안과 날짜를 읽을 수 있어야 한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ScheduleView propose(String linkId, ScheduleRequest request) {
-        Party party = gate.requireRole(linkId, Role.TRAINER);
+        Party party = gate.lockRole(linkId, Role.TRAINER);
         String copyId = requireCopy(party, request.copyId().toLowerCase(Locale.ROOT));
         List<LocalDate> dates = request.plannedDates().stream().distinct().sorted().toList();
         LocalDateTime now = CoachingTime.nowUtc();
@@ -123,7 +123,7 @@ public class CoachingScheduleService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ScheduleView decide(String linkId, String scheduleId, DecisionRequest request) {
         ScheduleAction action = request.action();
-        Party party = gate.requireRole(linkId, action.role);
+        Party party = gate.lockRole(linkId, action.role);
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("linkId", linkId)
             .addValue("scheduleId", scheduleId)

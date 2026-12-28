@@ -212,10 +212,13 @@ public class MembershipService {
             .orElseThrow(MembershipService::notFound);
     }
 
-    /** 상대에게 보이는 프로필 정보는 앱 별칭뿐이다. */
+    /**
+     * 상대에게 보이는 프로필 정보는 앱 별칭뿐이다. 별칭은 저장해 둔 값이 아니라 지금 프로필의 값이므로, 거절·취소·해제·
+     * 철회로 끝난 신청에서는 트레이너에게 회원의 별칭을 주지 않는다.
+     */
     private static Membership view(MembershipStore.Row row, String viewerId) {
         boolean trainerView = row.trainerId().equals(viewerId);
-        String nickname = trainerView ? row.memberNickname() : row.trainerNickname();
+        String nickname = !trainerView ? row.trainerNickname() : row.status().open() ? row.memberNickname() : null;
         // 제어 문자, 방향 전환 문자, 보이지 않는 문자로 이름을 속이지 못하게 한 줄로 정리한다.
         String alias = nickname == null ? "" : nickname.replaceAll("[\\p{C}\\s]+", " ").strip();
         return new Membership(row.applicationId(), row.status(),

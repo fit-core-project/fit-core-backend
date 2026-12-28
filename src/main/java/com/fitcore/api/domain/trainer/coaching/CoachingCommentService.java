@@ -64,7 +64,7 @@ public class CoachingCommentService {
     // READ_COMMITTED: 동시 중복 요청에서 진 쪽이 먼저 커밋된 행을 읽을 수 있어야 같은 결과를 돌려준다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public CommentView add(String linkId, String shareId, CommentRequest request) {
-        Party party = gate.requireShare(linkId, shareId);
+        Party party = gate.lockShare(linkId, shareId);
         String body = request.body() == null ? "" : request.body().strip();
         if (body.isEmpty() || body.length() > MAX_BODY) {
             throw CoachingGate.error(HttpStatus.BAD_REQUEST);
@@ -110,10 +110,13 @@ public class CoachingCommentService {
         return new Stored(commentId, parentId, party.role().name(), body, now, false).view(party);
     }
 
-    /** 본인 코멘트만. 본문은 바로 지우고 답글이 끊기지 않게 자리만 남긴다. */
-    @Transactional
+    /**
+     * 본인 코멘트만. 본문은 바로 지우고 답글이 끊기지 않게 자리만 남긴다.
+     * 공유나 연결이 끝난 뒤에는 작성자에게도 404 이고 아무것도 바꾸지 않는다. 그때의 삭제는 COACH.md 에 따로 적었다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(String linkId, String shareId, String commentId) {
-        Party party = gate.requireShare(linkId, shareId);
+        Party party = gate.lockShare(linkId, shareId);
         MapSqlParameterSource params = params(party, shareId)
             .addValue("commentId", commentId)
             .addValue("now", CoachingTime.nowUtc());

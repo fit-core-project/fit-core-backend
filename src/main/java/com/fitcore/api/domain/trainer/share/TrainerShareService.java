@@ -80,9 +80,11 @@ public class TrainerShareService {
         return view(parties, current);
     }
 
-    /** 연결이 이미 끝났어도 본인 동의는 철회할 수 있다. */
+    /**
+     * 연결이 이미 끝났어도 본인 동의는 철회할 수 있다. 멈추는 일은 기능 스위치를 보지 않는다. 꺼 둔 동안 멈추지 못하면
+     * 다시 켰을 때 공유가 되살아난다. 본인 것인지는 SQL 이 확인하고, 아니면 없는 것과 똑같이 404 다.
+     */
     public void withdraw(String userId, String linkId) {
-        requireReady();
         if (!store.withdraw(userId, linkId, now())) throw ShareException.notFound();
     }
 
@@ -131,8 +133,8 @@ public class TrainerShareService {
         return openShares(memberLink(userId, linkId), now()).stream().map(TrainerShareService::memberView).toList();
     }
 
+    /** withdraw 처럼 기능이 꺼져 있어도 본인 공유는 멈출 수 있다. */
     public void revoke(String userId, String shareId) {
-        requireReady();
         if (!store.revoke(userId, shareId, now())) throw ShareException.notFound();
     }
 
@@ -184,6 +186,13 @@ public class TrainerShareService {
         store.withdrawUpTo(memberId, maxSensitiveEpoch, now());
     }
 
+    /** 부르는 쪽의 트랜잭션에 참여한다. 기능이 꺼져 있으면 recheck 도 이 동의를 끝내지 않으므로 스위치를 보지 않는다. */
+    public void endLink(String linkId) {
+        LocalDateTime now = now();
+        store.activeConsent(linkId, true)
+            .ifPresent(consent -> store.endConsent(consent.consentId(), EndReason.ACCESS_ENDED, now));
+    }
+
     /**
      * 기능이 꺼져 있어도 돈다. 만료, 탈퇴, 보관 기한은 외부 컴포넌트 없이 판단할 수 있다.
      * 철회와 교착하지 않게 잠금 순서를 맞춘다. 공유 동의가 먼저, 공유가 나중이다.
@@ -208,10 +217,6 @@ public class TrainerShareService {
     }
 
     // ---- 확인 ----
-
-    private void requireReady() {
-        if (!gate.ready()) throw ShareException.notFound();
-    }
 
     private Parties memberLink(String userId, String linkId) {
         gate.requireMember(userId);

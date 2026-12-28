@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.OptionalLong;
@@ -30,7 +31,7 @@ import com.fitcore.api.domain.trainer.share.ShareContract.PreviewRequest;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 
-/** 스위치 둘과 외부 컴포넌트 셋이 모두 있어야 열린다. DB 없이 확인하므로 저장소에 닿으면 NPE 로 실패한다. */
+/** 읽기와 등록은 두 스위치와 세 컴포넌트가 모두 필요하다. 본인의 철회만 소유권 검사를 허용한다. */
 class TrainerShareDisabledTest {
     private final String linkId = UUID.randomUUID().toString();
     private final String id = UUID.randomUUID().toString();
@@ -74,7 +75,8 @@ class TrainerShareDisabledTest {
     }
 
     private void assertClosed(ShareGate gate) {
-        TrainerShareService service = new TrainerShareService(gate, null, null);
+        ShareStore store = mock(ShareStore.class);
+        TrainerShareService service = new TrainerShareService(gate, store, null);
         Stream.<ThrowingCallable>of(
             () -> service.consent("m", linkId),
             () -> service.grant("m", linkId, new ConsentRequest(ShareNotice.VERSION, true)),
@@ -93,6 +95,10 @@ class TrainerShareDisabledTest {
         assertThat(gate.sensitiveAllowed("m", 1L)).isFalse();
         assertThat(new TrainerShares(service).active(linkId, id)).isFalse();
         service.recheck(id);
+        // Unknown or non-owner ids still get 404 above. No data read or other write is permitted.
+        verify(store).withdraw(eq("m"), eq(linkId), any());
+        verify(store).revoke(eq("m"), eq(id), any());
+        verifyNoMoreInteractions(store);
     }
 
     private ShareGate gate(boolean trainer, boolean sharing, boolean withAccess, boolean withLinks, boolean withConsent) {
