@@ -82,7 +82,7 @@ class BudgetBoundaryAcceptanceTest extends TrainerApprovalSupport {
                 return false;
             }
         });
-        ledger.settle(id, "SETTLED", 501, 1);
+        // An early-return receipt cannot release a hold once the AI worker has claimed it.
         ledger.settle(id, "UNUSED", null, null);
         assertThat(jdbc.queryForObject("SELECT status FROM ai_budget_reservations WHERE reservation_id = ?",
             String.class, id)).isEqualTo("UNKNOWN");

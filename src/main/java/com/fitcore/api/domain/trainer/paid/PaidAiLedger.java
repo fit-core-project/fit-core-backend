@@ -7,13 +7,19 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -39,7 +45,11 @@ class PaidAiLedger {
     private record Bucket(String key, String userId, int cap) {
     }
 
-    /** 한도의 기본값은 0(닫힘)이다. 셋 다 양수로 설정해야 열린다. */
+    /** sharedLimitReached 는 전체, 회원, 관련 트레이너 중 하나라도 한도에 닿아 어떤 기능도 쓸 수 없다는 뜻이다. */
+    record Usage(LocalDate day, Map<PaidAiFeature, Integer> used, boolean sharedLimitReached) {
+    }
+
+    /** 한도의 기본값은 0(닫힘)이다. 셋 다 양수로 설정해야 열린다. 기능별 한도는 PaidAiFeature 에 고정돼 있다. */
     @Autowired
     PaidAiLedger(JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
                  @Value("${ai.paid.account-per-day:0}") int accountPerDay,
@@ -65,17 +75,19 @@ class PaidAiLedger {
     }
 
     /**
-     * 전체, 회원, 관련 트레이너 모두에서 한 건씩 예약한다. 하나라도 한도에 닿았으면 아무것도 차감하지 않고 false.
-     * 트레이너가 여럿이면 모두에게서 차감하므로 소속이 늘어도 예산은 늘지 않는다.
+     * 전체, 회원, 관련 트레이너, 회원의 기능별 한도 모두에서 한 건씩 예약한다. 하나라도 한도에 닿았으면 아무것도
+     * 차감하지 않고 false. 트레이너가 여럿이면 모두에게서 차감하므로 소속이 늘어도 예산은 늘지 않는다.
+     * 기능이 여럿인 복합 요청도 전체와 회원 한도에서는 한 건이다.
      */
-    boolean reserve(String memberId, Collection<String> trainerIds) {
+    boolean reserve(String memberId, Collection<String> trainerIds, Set<PaidAiFeature> features) {
+        if (features.isEmpty()) {
+            throw new IllegalArgumentException("features");
+        }
         LocalDate day = LocalDate.now(clock);
         // 모든 요청이 같은 순서로 행을 잠가야 교착이 생기지 않는다.
-        List<Bucket> buckets = new ArrayList<>();
-        buckets.add(new Bucket("GLOBAL", null, globalPerDay));
-        buckets.add(new Bucket("ACCOUNT:" + memberId, memberId, accountPerDay));
-        for (String trainerId : new TreeSet<>(trainerIds)) {
-            buckets.add(new Bucket("TRAINER:" + trainerId, trainerId, trainerPerDay));
+        List<Bucket> buckets = sharedBuckets(memberId, trainerIds);
+        for (PaidAiFeature feature : new TreeSet<>(features)) {
+            buckets.add(new Bucket(featureKey(memberId, feature), memberId, feature.perDay()));
         }
         buckets.forEach(bucket -> open(bucket, day));
 
@@ -91,6 +103,45 @@ class PaidAiLedger {
             }
             return true;
         }));
+    }
+
+    /** 오늘 사용량을 읽기만 한다. 읽은 뒤 다른 요청이 한도를 채울 수 있으므로 허가 판단에 쓰지 않는다. */
+    Usage usage(String memberId, Collection<String> trainerIds) {
+        LocalDate day = LocalDate.now(clock);
+        List<Bucket> shared = sharedBuckets(memberId, trainerIds);
+        List<Object> args = new ArrayList<>();
+        args.add(day);
+        shared.forEach(bucket -> args.add(bucket.key()));
+        for (PaidAiFeature feature : PaidAiFeature.values()) {
+            args.add(featureKey(memberId, feature));
+        }
+        String keys = String.join(", ", Collections.nCopies(args.size() - 1, "?"));
+        Map<String, Integer> counts = new HashMap<>();
+        RowCallbackHandler collect = row -> counts.put(row.getString("bucket_key"), row.getInt("reserved_calls"));
+        jdbc.query("SELECT bucket_key, reserved_calls FROM ai_request_limits"
+            + " WHERE usage_date = ? AND bucket_key IN (" + keys + ")", collect, args.toArray());
+
+        Map<PaidAiFeature, Integer> used = new EnumMap<>(PaidAiFeature.class);
+        for (PaidAiFeature feature : PaidAiFeature.values()) {
+            used.put(feature, counts.getOrDefault(featureKey(memberId, feature), 0));
+        }
+        boolean sharedLimitReached = shared.stream()
+            .anyMatch(bucket -> counts.getOrDefault(bucket.key(), 0) >= bucket.cap());
+        return new Usage(day, used, sharedLimitReached);
+    }
+
+    private List<Bucket> sharedBuckets(String memberId, Collection<String> trainerIds) {
+        List<Bucket> buckets = new ArrayList<>();
+        buckets.add(new Bucket("GLOBAL", null, globalPerDay));
+        buckets.add(new Bucket("ACCOUNT:" + memberId, memberId, accountPerDay));
+        for (String trainerId : new TreeSet<>(trainerIds)) {
+            buckets.add(new Bucket("TRAINER:" + trainerId, trainerId, trainerPerDay));
+        }
+        return buckets;
+    }
+
+    private static String featureKey(String memberId, PaidAiFeature feature) {
+        return "FEATURE:" + feature.name() + ":" + memberId;
     }
 
     long secondsUntilReset() {

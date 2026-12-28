@@ -2,7 +2,14 @@ package com.fitcore.api.domain.trainer.paid;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -15,10 +22,14 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -32,6 +43,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,6 +69,8 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.cost.BudgetHold;
 import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
@@ -68,18 +82,20 @@ import com.fitcore.api.infrastructure.ai.client.AiClient;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 
 /**
- * 실제 보안 필터, 컨트롤러, aiRestClient 빈, H2 를 쓰고 네트워크 전송만 가짜로 바꾼다.
+ * 실제 보안 필터, 컨트롤러, aiRestClient 빈, H2 를 쓰고 네트워크 전송과 V22 금액 원장만 가짜로 바꾼다.
  * 여러 연결에서 커밋해야 하므로 테스트 트랜잭션을 쓰지 않고 직접 정리한다.
  */
 @SpringBootTest(properties = {
-    "FITCORE_AI_INTERNAL_TOKEN=" + PaidAiIntegrationTest.TOKEN,
-    "ai.paid.account-per-day=3", "ai.paid.trainer-per-day=4", "ai.paid.global-per-day=1000"
+    "FITCORE_AI_INTERNAL_TOKEN=" + PaidAiIntegrationTest.TOKEN, "fit.trainer.cost.enabled=true",
+    "ai.paid.account-per-day=3", "ai.paid.trainer-per-day=4", "ai.paid.global-per-day=1000",
+    "ai.limits.global-per-minute=1000" // 이 클래스의 정상 요청이 1분에 몰려도 메모리 전역 한도에 걸리지 않게 한다.
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @ExtendWith(OutputCaptureExtension.class)
 class PaidAiIntegrationTest {
     static final String TOKEN = "synthetic-internal-token-0123456789";
+    private static final String RESERVATION = "11111111-2222-4333-8444-555555555555";
 
     private static final byte[] WEBM = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, (byte) 0x87, 0x42, (byte) 0x82,
         (byte) 0x84, 'w', 'e', 'b', 'm'};
@@ -92,26 +108,33 @@ class PaidAiIntegrationTest {
          "setType":"working","targetReps":10,"targetWeightKg":null,"targetRir":2,"targetRestSec":90}]}]}
         """;
 
-    /** 백엔드에서 AI 서버를 부르는 모든 공개 경로. */
+    /** 백엔드에서 AI 서버를 부르는 모든 공개 경로. costFeature 가 null 이면 금액을 예약하지 않는다. */
     private enum Route {
-        SUPPLEMENT("/api/ai/supplement-chat", "/supplement-chat", "{\"question\":\"magnesium\"}"),
-        EXERCISE_LOG("/api/ai/parse-log", "/parse-log", "{\"text\":\"bench 3x10\"}"),
-        DIET("/api/ai/parse-diet", "/parse-diet", "{\"text\":\"rice\"}"),
-        STT("/api/ai/stt", "/stt", null),
+        SUPPLEMENT("/api/ai/supplement-chat", "/supplement-chat", "{\"question\":\"magnesium\"}",
+            "SUPPLEMENT", PaidAiFeature.SUPPLEMENT),
+        EXERCISE_LOG("/api/ai/parse-log", "/parse-log", "{\"text\":\"bench 3x10\"}",
+            "WORKOUT", PaidAiFeature.WORKOUT, PaidAiFeature.DIET),
+        DIET("/api/ai/parse-diet", "/parse-diet", "{\"text\":\"rice\"}", "DIET", PaidAiFeature.DIET),
+        STT("/api/ai/stt", "/stt", null, null, PaidAiFeature.WORKOUT),
         LEGACY_GENERATE("/api/ai/generate-routine", "/generate-routine",
-            "{\"timeAvailableMin\":45,\"targetMuscles\":[\"chest\"],\"equipment\":[],\"painAreas\":[],\"domsData\":{}}"),
+            "{\"timeAvailableMin\":45,\"targetMuscles\":[\"chest\"],\"equipment\":[],\"painAreas\":[],\"domsData\":{}}",
+            "ROUTINE", PaidAiFeature.ROUTINE),
         GENERATE("/api/routines/generate", "/generate-routine",
             "{\"targetSplitLabel\":\"push\",\"targetMuscles\":[\"chest\"],\"readinessLevel\":\"normal\","
-                + "\"timeAvailableMin\":60,\"goal\":\"hypertrophy\"}");
+                + "\"timeAvailableMin\":60,\"goal\":\"hypertrophy\"}", "ROUTINE", PaidAiFeature.ROUTINE);
 
         private final String path;
         private final String upstream;
         private final String body;
+        private final String costFeature;
+        private final Set<PaidAiFeature> features;
 
-        Route(String path, String upstream, String body) {
+        Route(String path, String upstream, String body, String costFeature, PaidAiFeature... features) {
             this.path = path;
             this.upstream = upstream;
             this.body = body;
+            this.costFeature = costFeature;
+            this.features = Set.of(features);
         }
     }
 
@@ -134,10 +157,13 @@ class PaidAiIntegrationTest {
     private TrainerMemberships memberships;
     @MockitoBean
     private HttpComponentsClientHttpRequestFactory aiRequestFactory;
+    @MockitoBean
+    private AiBudgetService budget;
 
     private final List<MockClientHttpRequest> sent = Collections.synchronizedList(new ArrayList<>());
     private final List<String> createdUsers = new ArrayList<>();
     private HttpStatus upstreamStatus = HttpStatus.OK;
+    private Map<String, String> receipt = Map.of();
 
     private UserProfileEntity member;
     private String trainer;
@@ -151,11 +177,14 @@ class PaidAiIntegrationTest {
             var response = new MockClientHttpResponse(
                 upstreamBody(uri.getPath()).getBytes(StandardCharsets.UTF_8), upstreamStatus);
             response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            receipt.forEach(response.getHeaders()::set);
             var request = new MockClientHttpRequest(method, uri);
             request.setResponse(response);
             sent.add(request);
             return request;
         });
+        when(budget.reserve(anyString(), anyString(), anyString()))
+            .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 32768, 1536));
         member = user("MEMBER");
         trainer = user("TRAINER").getUserId();
     }
@@ -181,11 +210,16 @@ class PaidAiIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(Route.class)
-    void approvedMemberSendsOneCountedRequestWithTheInternalHeader(Route route, CapturedOutput output)
+    void approvedMemberSendsOneCountedAndReservedRequestWithTheInternalHeaders(Route route, CapturedOutput output)
         throws Exception {
         approve(member, trainer);
+        receipt = Map.of("X-Fitcore-Reservation-Id", RESERVATION, "X-Fitcore-Usage", "SETTLED",
+            "X-Fitcore-Input-Tokens", "900", "X-Fitcore-Output-Tokens", "80");
 
-        call(route, member).andExpect(status().isOk());
+        // 정산용 헤더는 회원에게 전달하지 않는다.
+        call(route, member).andExpect(status().isOk())
+            .andExpect(header().doesNotExist("X-Fitcore-Reservation-Id"))
+            .andExpect(header().doesNotExist("X-Fitcore-Usage"));
 
         assertThat(sent).hasSize(1);
         MockClientHttpRequest request = sent.getFirst();
@@ -196,7 +230,152 @@ class PaidAiIntegrationTest {
         assertThat(reserved("GLOBAL")).isEqualTo(1);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(1);
         assertThat(reserved("TRAINER:" + trainer)).isEqualTo(1);
-        assertThat(output.getAll()).doesNotContain(TOKEN);
+        for (PaidAiFeature feature : PaidAiFeature.values()) {
+            assertThat(reservedFeature(feature)).as(feature.name()).isEqualTo(route.features.contains(feature) ? 1 : 0);
+        }
+        assertThat(output.getAll()).doesNotContain(TOKEN, RESERVATION);
+
+        if (route.costFeature == null) {
+            assertThat(request.getHeaders().get("X-Fitcore-Reservation-Id")).isNull();
+            assertThat(request.getHeaders().get("X-Fitcore-Model")).isNull();
+            verifyNoInteractions(budget);
+            return;
+        }
+        assertThat(request.getHeaders().get("X-Fitcore-Reservation-Id")).containsExactly(RESERVATION);
+        assertThat(request.getHeaders().get("X-Fitcore-Model")).containsExactly("synthetic-model");
+        assertThat(request.getHeaders().get("X-Fitcore-Max-Input")).containsExactly("32768");
+        assertThat(request.getHeaders().get("X-Fitcore-Max-Output")).containsExactly("1536");
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq(route.costFeature));
+        verify(budget).settle(RESERVATION, "SETTLED", 900, 80);
+        verifyNoMoreInteractions(budget);
+    }
+
+    @Test
+    void answerWithoutAReceiptIsDeliveredButTheHoldStays() throws Exception {
+        approve(member, trainer);
+
+        call(Route.SUPPLEMENT, member).andExpect(status().isOk()).andExpect(jsonPath("$.answer").value("ok"));
+
+        verify(budget).settle(RESERVATION, "UNKNOWN", null, null);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Route.class, names = "STT", mode = EnumSource.Mode.EXCLUDE)
+    void refusedBudgetIsReportedAndNothingIsSent(Route route) throws Exception {
+        approve(member, trainer);
+        when(budget.reserve(any(), any(), any())).thenThrow(new IllegalStateException("limit"));
+
+        call(route, member).andExpect(status().isServiceUnavailable())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.code").value("AI_PAID_UNAVAILABLE"));
+
+        assertThat(sent).isEmpty();
+        // 횟수는 금액보다 먼저 예약하고 되돌리지 않는다.
+        assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(1);
+    }
+
+    @Test
+    void combinedLogIsRefusedWholeWhenOnlyItsDietShareIsUsedUp() throws Exception {
+        approve(member, trainer);
+        jdbc.update("INSERT INTO ai_request_limits (bucket_key, usage_date, user_id, reserved_calls)"
+            + " VALUES (?, ?, ?, 10)", "FEATURE:DIET:" + member.getUserId(), today(), member.getUserId());
+
+        call(Route.EXERCISE_LOG, member).andExpect(status().isTooManyRequests())
+            .andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
+
+        assertThat(sent).isEmpty();
+        verifyNoInteractions(budget);
+        assertThat(reservedFeature(PaidAiFeature.WORKOUT)).isZero();
+        assertThat(reservedFeature(PaidAiFeature.DIET)).isEqualTo(10);
+        assertThat(reserved("ACCOUNT:" + member.getUserId())).isZero();
+        assertThat(reserved("GLOBAL")).isZero();
+
+        // 다른 기능의 한도는 그대로 남아 있다.
+        call(Route.SUPPLEMENT, member).andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ROUTINE, 5", "DIET, 10", "WORKOUT, 15", "SUPPLEMENT, 10", "IMAGE, 3"})
+    void everyFeatureHasItsOwnDailyCapThatOtherSettingsCannotRaise(PaidAiFeature feature, int cap) {
+        PaidAiLedger roomy = new PaidAiLedger(jdbc, transactionManager, 1000, 1000, 1000, Clock.systemUTC());
+        for (int i = 0; i < cap; i++) {
+            assertThat(roomy.reserve(member.getUserId(), List.of(trainer), Set.of(feature))).isTrue();
+        }
+
+        assertThat(roomy.reserve(member.getUserId(), List.of(trainer), Set.of(feature))).isFalse();
+        assertThat(reservedFeature(feature)).isEqualTo(cap);
+        assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(cap);
+
+        PaidAiFeature other = feature == PaidAiFeature.DIET ? PaidAiFeature.ROUTINE : PaidAiFeature.DIET;
+        assertThat(roomy.reserve(member.getUserId(), List.of(trainer), Set.of(other))).isTrue();
+        assertThat(roomy.reserve(user("MEMBER").getUserId(), List.of(trainer), Set.of(feature))).isTrue();
+    }
+
+    @Test
+    void parallelRequestsCannotPassAFeatureCap() throws Exception {
+        PaidAiLedger roomy = new PaidAiLedger(jdbc, transactionManager, 1000, 1000, 1000, Clock.systemUTC());
+        List<Callable<Boolean>> attempts = Collections.nCopies(12,
+            () -> roomy.reserve(member.getUserId(), List.of(trainer), Set.of(PaidAiFeature.ROUTINE)));
+
+        assertThat(countAccepted(attempts)).isEqualTo(5);
+        assertThat(reservedFeature(PaidAiFeature.ROUTINE)).isEqualTo(5);
+        assertThat(reserved("GLOBAL")).isEqualTo(5);
+    }
+
+    @Test
+    void aReservationWithoutAFeatureIsAProgrammingError() {
+        assertThatThrownBy(() -> ledger.reserve(member.getUserId(), List.of(trainer), Set.of()))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertNothingSentOrCounted();
+    }
+
+    @Test
+    void memberSeesOnlyTheirOwnUsageForToday() throws Exception {
+        approve(member, trainer);
+        UserProfileEntity other = user("MEMBER");
+        assertThat(ledger.reserve(other.getUserId(), List.of(trainer), Set.of(PaidAiFeature.ROUTINE))).isTrue();
+        call(Route.EXERCISE_LOG, member).andExpect(status().isOk());
+
+        myUsage(member).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.approved").value(true))
+            .andExpect(jsonPath("$.enabled").value(true))
+            .andExpect(jsonPath("$.dayKst").value(today().toString()))
+            .andExpect(jsonPath("$.blockReason").value(nullValue()))
+            .andExpect(jsonPath("$.limits.length()").value(5))
+            .andExpect(jsonPath("$.limits[*].feature")
+                .value(contains("ROUTINE", "DIET", "WORKOUT", "SUPPLEMENT", "IMAGE")))
+            .andExpect(jsonPath("$.limits[*].limit").value(contains(5, 10, 15, 10, 3)))
+            .andExpect(jsonPath("$.limits[*].used").value(contains(0, 1, 1, 0, 0)))
+            .andExpect(jsonPath("$.limits[*].remaining").value(contains(5, 9, 14, 10, 3)));
+    }
+
+    @Test
+    void usageExplainsWhyEverythingIsBlocked() throws Exception {
+        myUsage(member).andExpect(status().isOk())
+            .andExpect(jsonPath("$.approved").value(false))
+            .andExpect(jsonPath("$.blockReason").value("AI_APPROVAL_REQUIRED"));
+
+        approve(member, trainer);
+        for (int i = 0; i < 3; i++) {
+            assertThat(reserve(member.getUserId(), trainer)).isTrue();
+        }
+        // 회원 전체 한도 3 이 찼다. 기능별로는 남아 있어도 더 쓸 수 없다.
+        myUsage(member).andExpect(status().isOk())
+            .andExpect(jsonPath("$.limits[3].remaining").value(7))
+            .andExpect(jsonPath("$.blockReason").value("AI_RATE_LIMIT"));
+        assertThat(sent).isEmpty();
+    }
+
+    @Test
+    void usageIsClosedToEveryoneButMembers() throws Exception {
+        mockMvc.perform(get("/api/trainer/ai-budget/me")).andExpect(status().isUnauthorized());
+        for (String role : List.of("TRAINER", "ADMIN")) {
+            UserProfileEntity other = user(role);
+            approve(other, trainer);
+            myUsage(other).andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        }
     }
 
     @ParameterizedTest
@@ -204,7 +383,7 @@ class PaidAiIntegrationTest {
     void exhaustedLimitIsReportedAndNeverDisguisedAsAFallback(Route route) throws Exception {
         approve(member, trainer);
         for (int i = 0; i < 3; i++) {
-            assertThat(ledger.reserve(member.getUserId(), List.of(trainer))).isTrue();
+            assertThat(reserve(member.getUserId(), trainer)).isTrue();
         }
 
         call(route, member).andExpect(status().isTooManyRequests())
@@ -212,6 +391,7 @@ class PaidAiIntegrationTest {
             .andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
 
         assertThat(sent).isEmpty();
+        verifyNoInteractions(budget);
         assertThat(reserved("GLOBAL")).isEqualTo(3);
     }
 
@@ -304,6 +484,9 @@ class PaidAiIntegrationTest {
 
         assertThat(sent).hasSize(1);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(1);
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq("DIET"));
+        verify(budget).settle(RESERVATION, "UNKNOWN", null, null);
+        verifyNoMoreInteractions(budget);
     }
 
     @Test
@@ -312,11 +495,12 @@ class PaidAiIntegrationTest {
         String busyMember = user("MEMBER").getUserId();
         String otherMember = user("MEMBER").getUserId();
         for (String someone : List.of(busyMember, busyMember, busyMember, otherMember)) {
-            assertThat(ledger.reserve(someone, List.of(second))).isTrue();
+            assertThat(reserve(someone, second)).isTrue();
         }
 
         // second 의 하루 한도 4 가 찼으므로 trainer 에 여유가 있어도 거부한다.
-        assertThat(ledger.reserve(member.getUserId(), List.of(trainer, second))).isFalse();
+        assertThat(ledger.reserve(member.getUserId(), List.of(trainer, second), Set.of(PaidAiFeature.SUPPLEMENT)))
+            .isFalse();
 
         assertThat(reserved("GLOBAL")).isEqualTo(4);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isZero();
@@ -326,8 +510,7 @@ class PaidAiIntegrationTest {
 
     @Test
     void parallelRequestsFromOneMemberCannotPassTheAccountCap() throws Exception {
-        List<Callable<Boolean>> attempts = Collections.nCopies(12,
-            () -> ledger.reserve(member.getUserId(), List.of(trainer)));
+        List<Callable<Boolean>> attempts = Collections.nCopies(12, () -> reserve(member.getUserId(), trainer));
 
         assertThat(countAccepted(attempts)).isEqualTo(3);
         assertThat(reserved("GLOBAL")).isEqualTo(3);
@@ -342,7 +525,7 @@ class PaidAiIntegrationTest {
         for (int i = 0; i < 8; i++) {
             String someone = user("MEMBER").getUserId();
             String theirTrainer = user("TRAINER").getUserId();
-            attempts.add(() -> limited.reserve(someone, List.of(theirTrainer)));
+            attempts.add(() -> limited.reserve(someone, List.of(theirTrainer), Set.of(PaidAiFeature.SUPPLEMENT)));
         }
 
         assertThat(countAccepted(attempts)).isEqualTo(2);
@@ -354,7 +537,7 @@ class PaidAiIntegrationTest {
     @Test
     void callerRollbackDoesNotGiveTheReservationBack() {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            assertThat(ledger.reserve(member.getUserId(), List.of(trainer))).isTrue();
+            assertThat(reserve(member.getUserId(), trainer)).isTrue();
             status.setRollbackOnly();
         });
 
@@ -366,19 +549,46 @@ class PaidAiIntegrationTest {
         jdbc.update("INSERT INTO ai_request_limits (bucket_key, usage_date, reserved_calls)"
             + " VALUES ('GLOBAL', '2026-11-01', 9)");
         PaidAiLedger lastMinute = ledgerAt("2026-12-28T14:59:00Z");
-        assertThat(lastMinute.reserve(member.getUserId(), List.of(trainer))).isTrue();
-        assertThat(lastMinute.reserve(member.getUserId(), List.of(trainer))).isFalse();
+        Set<PaidAiFeature> routine = Set.of(PaidAiFeature.ROUTINE);
+        for (int i = 0; i < 5; i++) {
+            assertThat(lastMinute.reserve(member.getUserId(), List.of(trainer), routine)).isTrue();
+        }
+        assertThat(lastMinute.reserve(member.getUserId(), List.of(trainer), routine)).isFalse();
         assertThat(lastMinute.secondsUntilReset()).isEqualTo(60);
+        PaidAiLedger.Usage before = lastMinute.usage(member.getUserId(), List.of(trainer));
+        assertThat(before.day()).isEqualTo(LocalDate.of(2026, 12, 28));
+        assertThat(before.used()).containsEntry(PaidAiFeature.ROUTINE, 5).containsEntry(PaidAiFeature.DIET, 0);
 
-        assertThat(ledgerAt("2026-12-28T15:00:00Z").reserve(member.getUserId(), List.of(trainer))).isTrue();
+        PaidAiLedger midnight = ledgerAt("2026-12-28T15:00:00Z");
+        PaidAiLedger.Usage after = midnight.usage(member.getUserId(), List.of(trainer));
+        assertThat(after.day()).isEqualTo(LocalDate.of(2026, 12, 29));
+        assertThat(after.used()).containsEntry(PaidAiFeature.ROUTINE, 0);
+        assertThat(midnight.reserve(member.getUserId(), List.of(trainer), routine)).isTrue();
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_request_limits WHERE usage_date = '2026-11-01'",
             Integer.class)).isZero();
     }
 
     private PaidAiLedger ledgerAt(String instant) {
-        return new PaidAiLedger(jdbc, transactionManager, 1, 10, 10,
+        return new PaidAiLedger(jdbc, transactionManager, 10, 10, 10,
             Clock.fixed(Instant.parse(instant), ZoneOffset.UTC));
+    }
+
+    /** 공용 한도만 볼 때 쓴다. 영양제 하루 한도 10 은 이 클래스의 회원·트레이너 한도보다 크다. */
+    private boolean reserve(String memberId, String trainerId) {
+        return ledger.reserve(memberId, List.of(trainerId), Set.of(PaidAiFeature.SUPPLEMENT));
+    }
+
+    private int reservedFeature(PaidAiFeature feature) {
+        return reserved("FEATURE:" + feature + ":" + member.getUserId());
+    }
+
+    private static LocalDate today() {
+        return LocalDate.now(ZoneId.of("Asia/Seoul"));
+    }
+
+    private ResultActions myUsage(UserProfileEntity user) throws Exception {
+        return mockMvc.perform(get("/api/trainer/ai-budget/me").header(JwtFilter.AUTHORIZATION_HEADER, bearer(user)));
     }
 
     private static String upstreamBody(String path) {

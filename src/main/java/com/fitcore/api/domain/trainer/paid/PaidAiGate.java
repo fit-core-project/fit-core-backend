@@ -1,5 +1,6 @@
 package com.fitcore.api.domain.trainer.paid;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -28,17 +29,21 @@ public class PaidAiGate {
     private final TrainerMemberships memberships;
     private final PaidAiLedger ledger;
     private final String internalToken;
+    private final boolean costEnabled;
 
     private record Caller(String memberId, List<String> trainerIds) {
     }
 
+    /** costEnabled 는 V22 와 같은 설정이다. 꺼져 있으면 횟수를 쓰기 전에 거부하려고 여기서도 읽는다. */
     PaidAiGate(SecurityUtils securityUtils, TrainerAccess access, TrainerMemberships memberships, PaidAiLedger ledger,
-               @Value("${FITCORE_AI_INTERNAL_TOKEN:}") String internalToken) {
+               @Value("${FITCORE_AI_INTERNAL_TOKEN:}") String internalToken,
+               @Value("${fit.trainer.cost.enabled:false}") boolean costEnabled) {
         this.securityUtils = securityUtils;
         this.access = access;
         this.memberships = memberships;
         this.ledger = ledger;
         this.internalToken = internalToken;
+        this.costEnabled = costEnabled;
     }
 
     /** 자격과 설정만 확인한다. 횟수는 차감하지 않는다. */
@@ -47,35 +52,77 @@ public class PaidAiGate {
     }
 
     /**
-     * 외부 요청 직전에 부른다. 부를 때마다 다시 확인하고 한 건을 예약하므로 재시도도 한도를 쓴다.
+     * 외부 요청 직전에 부른다. 부를 때마다 다시 확인하고 이 경로가 쓰는 기능마다 한 건을 예약한다.
+     * 금액은 확인하지 않는다. 외부 모델을 쓰는 경로는 이어서 V22 예약까지 성공해야 보낼 수 있다.
      *
      * @return AI 서버로만 보내는 내부 토큰. 로그에 남기지 않는다.
      */
-    public String reserveCall() {
+    public String reserveCall(PaidAiRoute route) {
         return failClosed(() -> {
             Caller caller = check();
-            if (!ledger.reserve(caller.memberId(), caller.trainerIds())) {
+            if (route.external() && !costEnabled) {
+                throw PaidAiException.unavailable();
+            }
+            if (!ledger.reserve(caller.memberId(), caller.trainerIds(), route.features())) {
                 throw PaidAiException.limitReached(ledger.secondsUntilReset());
             }
             return internalToken;
         });
     }
 
+    /** 로그인한 회원 본인의 오늘 사용량. 승인 전이어도 볼 수 있지만 회원이 아니면 거부한다. */
+    public PaidAiUsage usage() {
+        return failClosed(() -> {
+            String memberId = requireMember();
+            List<String> trainerIds = approvedTrainerIds(memberId);
+            PaidAiLedger.Usage usage = ledger.usage(memberId, trainerIds);
+            boolean approved = !trainerIds.isEmpty();
+            boolean enabled = costEnabled && configured();
+
+            String blockReason = null;
+            if (!approved) {
+                blockReason = PaidAiException.APPROVAL_REQUIRED;
+            } else if (!enabled) {
+                blockReason = PaidAiException.UNAVAILABLE;
+            } else if (usage.sharedLimitReached()) {
+                blockReason = PaidAiException.RATE_LIMIT;
+            }
+            List<PaidAiUsage.Limit> limits = Arrays.stream(PaidAiFeature.values()).map(feature -> {
+                int used = usage.used().getOrDefault(feature, 0);
+                return new PaidAiUsage.Limit(feature, feature.perDay(), used, Math.max(0, feature.perDay() - used));
+            }).toList();
+            return new PaidAiUsage(approved, enabled, usage.day().toString(), limits, blockReason);
+        });
+    }
+
     private Caller check() {
+        String memberId = requireMember();
+        List<String> trainerIds = approvedTrainerIds(memberId);
+        if (trainerIds.isEmpty()) {
+            throw PaidAiException.approvalRequired();
+        }
+        if (!configured()) {
+            throw PaidAiException.unavailable();
+        }
+        return new Caller(memberId, trainerIds);
+    }
+
+    private String requireMember() {
         String userId = currentUserId();
         if (userId == null || JwtFilter.DEMO_USER_ID.equals(userId) || !access.activeMember(userId)) {
             throw PaidAiException.approvalRequired();
         }
-        List<String> trainerIds = memberships.approvedTrainerIds(userId).stream()
+        return userId;
+    }
+
+    private List<String> approvedTrainerIds(String memberId) {
+        return memberships.approvedTrainerIds(memberId).stream()
             .filter(access::activeTrainer)
             .toList();
-        if (trainerIds.isEmpty()) {
-            throw PaidAiException.approvalRequired();
-        }
-        if (!ledger.configured() || !USABLE_TOKEN.matcher(internalToken).matches()) {
-            throw PaidAiException.unavailable();
-        }
-        return new Caller(userId, trainerIds);
+    }
+
+    private boolean configured() {
+        return ledger.configured() && USABLE_TOKEN.matcher(internalToken).matches();
     }
 
     private String currentUserId() {

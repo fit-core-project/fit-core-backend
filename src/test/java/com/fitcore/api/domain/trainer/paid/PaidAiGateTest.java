@@ -10,13 +10,20 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 
@@ -41,18 +48,99 @@ class PaidAiGateTest {
         when(access.activeTrainer("trainer")).thenReturn(true);
         when(memberships.approvedTrainerIds("member")).thenReturn(List.of("trainer"));
         when(ledger.configured()).thenReturn(true);
-        when(ledger.reserve("member", List.of("trainer"))).thenReturn(true);
+        when(ledger.reserve(any(), any(), any())).thenReturn(true);
+        when(ledger.usage(any(), any())).thenReturn(usage(Map.of(), false));
     }
 
-    @Test
-    void approvedMemberReservesOnlyWhenACallIsMade() {
+    @ParameterizedTest
+    @CsvSource({
+        "GENERATE_ROUTINE, ROUTINE, ROUTINE", "PARSE_LOG, DIET;WORKOUT, WORKOUT", "PARSE_DIET, DIET, DIET",
+        "SUPPLEMENT_CHAT, SUPPLEMENT, SUPPLEMENT", "STT, WORKOUT, "
+    })
+    void approvedMemberReservesEveryFeatureOfTheRouteOnlyWhenACallIsMade(PaidAiRoute route, String features,
+                                                                         PaidAiFeature costFeature) {
         PaidAiGate gate = gate(TOKEN);
 
         gate.requireAccess();
-        verify(ledger, never()).reserve(any(), any());
+        verify(ledger, never()).reserve(any(), any(), any());
 
-        assertThat(gate.reserveCall()).isEqualTo(TOKEN);
-        verify(ledger).reserve("member", List.of("trainer"));
+        assertThat(gate.reserveCall(route)).isEqualTo(TOKEN);
+        Set<PaidAiFeature> expected = Arrays.stream(features.split(";")).map(PaidAiFeature::valueOf)
+            .collect(Collectors.toSet());
+        verify(ledger).reserve("member", List.of("trainer"), expected);
+        assertThat(route.costFeature()).isEqualTo(costFeature);
+    }
+
+    @Test
+    void externalRoutesStayClosedWithoutSpendingACountWhileCostProtectionIsOff() {
+        PaidAiGate gate = new PaidAiGate(securityUtils, access, memberships, ledger, TOKEN, false);
+
+        for (PaidAiRoute route : PaidAiRoute.values()) {
+            if (route.external()) {
+                assertThatThrownBy(() -> gate.reserveCall(route)).isInstanceOfSatisfying(PaidAiException.class,
+                    e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+            }
+        }
+        verify(ledger, never()).reserve(any(), any(), any());
+
+        // 외부 모델을 쓰지 않는 음성 인식은 승인과 횟수만 확인한다.
+        assertThat(gate.reserveCall(PaidAiRoute.STT)).isEqualTo(TOKEN);
+    }
+
+    @Test
+    void costProtectionIsOffUntilConfigured() {
+        var runner = new ApplicationContextRunner().withUserConfiguration(PaidAiGate.class)
+            .withBean(SecurityUtils.class, () -> securityUtils)
+            .withBean(TrainerAccess.class, () -> access)
+            .withBean(TrainerMemberships.class, () -> memberships)
+            .withBean(PaidAiLedger.class, () -> ledger)
+            .withPropertyValues("FITCORE_AI_INTERNAL_TOKEN=" + TOKEN);
+
+        runner.run(context -> assertThat(context.getBean(PaidAiGate.class).usage().enabled()).isFalse());
+        runner.withPropertyValues("fit.trainer.cost.enabled=true")
+            .run(context -> assertThat(context.getBean(PaidAiGate.class).usage().enabled()).isTrue());
+    }
+
+    @Test
+    void usageShowsEveryFixedLimitAndNeverANegativeRemainder() {
+        when(ledger.usage("member", List.of("trainer")))
+            .thenReturn(usage(Map.of(PaidAiFeature.DIET, 4, PaidAiFeature.SUPPLEMENT, 12), false));
+
+        PaidAiUsage usage = gate(TOKEN).usage();
+
+        assertThat(usage).isEqualTo(new PaidAiUsage(true, true, "2026-12-28", List.of(
+            new PaidAiUsage.Limit(PaidAiFeature.ROUTINE, 5, 0, 5),
+            new PaidAiUsage.Limit(PaidAiFeature.DIET, 10, 4, 6),
+            new PaidAiUsage.Limit(PaidAiFeature.WORKOUT, 15, 0, 15),
+            new PaidAiUsage.Limit(PaidAiFeature.SUPPLEMENT, 10, 12, 0),
+            new PaidAiUsage.Limit(PaidAiFeature.IMAGE, 3, 0, 3)), null));
+        verify(ledger, never()).reserve(any(), any(), any());
+    }
+
+    @Test
+    void usageNamesTheFirstReasonThatBlocksEverything() {
+        when(ledger.usage(any(), any())).thenReturn(usage(Map.of(), true));
+        assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_RATE_LIMIT");
+
+        PaidAiUsage noToken = gate("").usage();
+        assertThat(noToken.enabled()).isFalse();
+        assertThat(noToken.blockReason()).isEqualTo("AI_PAID_UNAVAILABLE");
+
+        when(memberships.approvedTrainerIds("member")).thenReturn(List.of());
+        PaidAiUsage unapproved = gate(TOKEN).usage();
+        assertThat(unapproved.approved()).isFalse();
+        assertThat(unapproved.blockReason()).isEqualTo("AI_APPROVAL_REQUIRED");
+    }
+
+    @Test
+    void usageIsForActiveMembersOnlyAndAFailedLookupIsNotShownAsZero() {
+        when(ledger.usage(any(), any())).thenThrow(new DataAccessResourceFailureException("db"));
+        assertThatThrownBy(gate(TOKEN)::usage).isInstanceOfSatisfying(PaidAiException.class,
+            e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+
+        when(access.activeMember("member")).thenReturn(false);
+        assertThatThrownBy(gate(TOKEN)::usage).isInstanceOfSatisfying(PaidAiException.class,
+            e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
     }
 
     @Test
@@ -117,33 +205,40 @@ class PaidAiGateTest {
 
     @Test
     void reservationFailureClosesTheGate() {
-        when(ledger.reserve(any(), any())).thenThrow(new DataAccessResourceFailureException("db"));
-        assertThatThrownBy(gate(TOKEN)::reserveCall).isInstanceOfSatisfying(PaidAiException.class,
-            e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        when(ledger.reserve(any(), any(), any())).thenThrow(new DataAccessResourceFailureException("db"));
+        assertThatThrownBy(() -> gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET))
+            .isInstanceOfSatisfying(PaidAiException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
     }
 
     @Test
     void exhaustedLimitTellsWhenToRetry() {
-        when(ledger.reserve(any(), any())).thenReturn(false);
+        when(ledger.reserve(any(), any(), any())).thenReturn(false);
         when(ledger.secondsUntilReset()).thenReturn(90L);
         PaidAiGate gate = gate(TOKEN);
 
         assertThatCode(gate::requireAccess).doesNotThrowAnyException();
-        assertThatThrownBy(gate::reserveCall).isInstanceOfSatisfying(PaidAiException.class, e -> {
-            assertThat(e.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-            assertThat(e.getRetryAfterSeconds()).isEqualTo(90);
-        });
+        assertThatThrownBy(() -> gate.reserveCall(PaidAiRoute.PARSE_DIET))
+            .isInstanceOfSatisfying(PaidAiException.class, e -> {
+                assertThat(e.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+                assertThat(e.getRetryAfterSeconds()).isEqualTo(90);
+            });
     }
 
     private PaidAiGate gate(String token) {
-        return new PaidAiGate(securityUtils, access, memberships, ledger, token);
+        return new PaidAiGate(securityUtils, access, memberships, ledger, token, true);
+    }
+
+    private static PaidAiLedger.Usage usage(Map<PaidAiFeature, Integer> used, boolean sharedLimitReached) {
+        return new PaidAiLedger.Usage(LocalDate.of(2026, 12, 28), used, sharedLimitReached);
     }
 
     private void assertRefused(PaidAiGate gate, HttpStatus status) {
-        for (ThrowingCallable attempt : List.<ThrowingCallable>of(gate::requireAccess, gate::reserveCall)) {
+        for (ThrowingCallable attempt : List.<ThrowingCallable>of(gate::requireAccess,
+            () -> gate.reserveCall(PaidAiRoute.PARSE_DIET), () -> gate.reserveCall(PaidAiRoute.STT))) {
             assertThatThrownBy(attempt).isInstanceOfSatisfying(PaidAiException.class,
                 e -> assertThat(e.getStatus()).isEqualTo(status));
         }
-        verify(ledger, never()).reserve(any(), any());
+        verify(ledger, never()).reserve(any(), any(), any());
     }
 }

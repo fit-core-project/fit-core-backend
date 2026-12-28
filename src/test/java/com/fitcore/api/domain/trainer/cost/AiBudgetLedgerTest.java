@@ -46,7 +46,8 @@ class AiBudgetLedgerTest {
         dataSource = new DriverManagerDataSource(
             "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=20000");
         ResourceDatabasePopulator schema =
-            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V22__ai_budget.sql"));
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V22__ai_budget.sql"),
+                new ClassPathResource("db/migration/V23__ai_dispatch_claims.sql"));
         schema.setSqlScriptEncoding("UTF-8");
         // H2 2.4 retains the session that compiled the IN checks. Keep only this DDL session
         // alive while the actual reservation transactions use their own independent connections.

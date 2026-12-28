@@ -86,9 +86,14 @@ class AiBudgetStore {
             plan.maxInput(), plan.maxOutput(), plan.inputPrice(), plan.outputPrice(), plan.maxCost(), utc(now));
     }
 
+    boolean dispatched(String reservationId) {
+        return !jdbc.queryForList("SELECT reservation_id FROM ai_dispatch_claims WHERE reservation_id = ? FOR UPDATE",
+            String.class, reservationId).isEmpty();
+    }
+
     Optional<BudgetReservation> reservation(String reservationId) {
         return jdbc.query("SELECT max_input, max_output, input_price_micro, output_price_micro, status, charged_micro,"
-                + " input_tokens, output_tokens FROM ai_budget_reservations WHERE reservation_id = ?",
+                + " input_tokens, output_tokens FROM ai_budget_reservations WHERE reservation_id = ? FOR UPDATE",
             (rs, row) -> new BudgetReservation(
                 rs.getInt("max_input"),
                 rs.getInt("max_output"),

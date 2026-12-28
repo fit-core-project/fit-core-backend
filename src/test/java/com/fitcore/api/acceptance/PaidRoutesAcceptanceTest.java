@@ -1,6 +1,9 @@
 package com.fitcore.api.acceptance;
 
+import java.io.IOException;
 import java.net.URI;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -8,7 +11,12 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -30,6 +38,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Keep Spring's request mappings, filters and real RestClient. Replace only the final HTTP transport. */
 @TestPropertySource(properties = {"app.auth.demo-token-enabled=true", "ai.server.url=http://offline.invalid",
+    "spring.datasource.url=jdbc:h2:mem:costWire;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
+    "fit.trainer.cost.enabled=true", "fit.trainer.cost.evidence.cycle=true",
+    "fit.trainer.cost.evidence.usage=true", "fit.trainer.cost.evidence.prices=true",
+    "fit.trainer.cost.evidence.paid-disabled=true", "fit.trainer.cost.cycle.id=offline-transport",
+    "fit.trainer.cost.cycle.grant-usd=53", "fit.trainer.cost.cycle.external-usd=0",
+    "fit.trainer.cost.cycle.qa-held-usd=15", "fit.trainer.cost.cycle.reserve-usd=5.30",
+    "fit.trainer.cost.cycle.member-limit-usd=28.02", "fit.trainer.cost.cycle.trainer-limit-usd=4.67",
     "ai.paid.account-per-day=100", "ai.paid.trainer-per-day=1000", "ai.paid.global-per-day=10000",
     "FITCORE_AI_INTERNAL_TOKEN=synthetic-test-only-transport-value-000000"})
 class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
@@ -40,15 +55,54 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
     private static final List<String> ROUTES = List.of("/api/ai/generate-routine", "/api/routines/generate",
         "/api/ai/parse-diet", "/api/ai/parse-log", "/api/ai/supplement-chat", "/api/ai/stt");
 
+    @Autowired JdbcTemplate jdbc;
     @MockitoBean HttpComponentsClientHttpRequestFactory aiRequestFactory;
+
+    @DynamicPropertySource
+    static void verifiedTestCycle(DynamicPropertyRegistry properties) {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        properties.add("fit.trainer.cost.cycle.starts-at", () -> now.minusSeconds(3600).toString());
+        properties.add("fit.trainer.cost.cycle.expires-at", () -> now.plusSeconds(3600).toString());
+        for (String feature : List.of("diet", "workout", "supplement", "routine")) {
+            String prefix = "fit.trainer.cost.features." + feature + ".";
+            properties.add(prefix + "model", () -> "synthetic");
+            properties.add(prefix + "input-usd-per-million", () -> "1");
+            properties.add(prefix + "output-usd-per-million", () -> "2");
+        }
+    }
+
     private final List<String> sent = new ArrayList<>();
 
     @BeforeEach
     void noNetwork() throws Exception {
         when(aiRequestFactory.createRequest(any(URI.class), any(HttpMethod.class))).thenAnswer(invocation -> {
             URI uri = invocation.getArgument(0);
-            sent.add(uri.getPath());
-            var request = new MockClientHttpRequest(invocation.getArgument(1, HttpMethod.class), uri);
+            var request = new MockClientHttpRequest(invocation.getArgument(1, HttpMethod.class), uri) {
+                @Override
+                protected ClientHttpResponse executeInternal() throws IOException {
+                    sent.add(uri.getPath());
+                    var response = super.executeInternal();
+                    String id = getHeaders().getFirst("X-Fitcore-Reservation-Id");
+                    if (uri.getPath().endsWith("/stt")) {
+                        assertThat(id).isNull();
+                        return response;
+                    }
+                    assertThat(id).isNotBlank();
+                    assertThat(jdbc.update("""
+                        INSERT INTO ai_dispatch_claims (reservation_id)
+                        SELECT reservation_id FROM ai_budget_reservations
+                        WHERE reservation_id = ? AND status = 'HELD' AND pool = 'MEMBER'
+                          AND model = ? AND max_input = ? AND max_output = ? AND reserved_micro > 0
+                        """, id, getHeaders().getFirst("X-Fitcore-Model"),
+                        getHeaders().getFirst("X-Fitcore-Max-Input"), getHeaders().getFirst("X-Fitcore-Max-Output")))
+                        .isOne();
+                    response.getHeaders().set("X-Fitcore-Reservation-Id", id);
+                    response.getHeaders().set("X-Fitcore-Usage", "SETTLED");
+                    response.getHeaders().set("X-Fitcore-Input-Tokens", "7");
+                    response.getHeaders().set("X-Fitcore-Output-Tokens", "4");
+                    return response;
+                }
+            };
             String body = switch (uri.getPath()) {
                 case "/api/ai/parse-diet" -> "{\"items\":[]}";
                 case "/api/ai/parse-log" -> "{\"diet_logs\":[],\"overall_summary\":\"ok\"}";
@@ -103,6 +157,19 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
         }
         assertThat(sent).containsExactly("/api/ai/generate-routine", "/api/ai/generate-routine",
             "/api/ai/parse-diet", "/api/ai/parse-log", "/api/ai/supplement-chat", "/api/ai/stt");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_budget_reservations"
+            + " WHERE status = 'SETTLED' AND charged_micro = 15", Integer.class)).isEqualTo(5);
+        var usage = body(member.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk()));
+        assertThat(usage.required("approved").asBoolean()).isTrue();
+        for (var limit : usage.required("limits")) {
+            int expected = switch (limit.required("feature").asText()) {
+                case "ROUTINE", "DIET", "WORKOUT" -> 2;
+                case "SUPPLEMENT" -> 1;
+                case "IMAGE" -> 0;
+                default -> throw new AssertionError("Unexpected feature");
+            };
+            assertThat(limit.required("used").asInt()).isEqualTo(expected);
+        }
         trainer.call(delete(LINKS + "/{id}", link)).andExpect(status().isNoContent());
         expectDenied(member);
         assertThat(connect(trainer, member)).isNotEqualTo(link);

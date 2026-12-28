@@ -147,6 +147,10 @@ public class AiBudgetService {
         }
         Outcome before = found.get().outcome();
         Outcome receipt = found.get().read(usage, inputTokens, outputTokens);
+        // A duplicate request can return before calling the model even if the first request reached it.
+        if (receipt.status() == Status.UNUSED && store.dispatched(reservationId)) {
+            receipt = Outcome.UNKNOWN;
+        }
         if (before.status() == Status.HELD) {
             if (receipt.status() == Status.UNKNOWN) {
                 log.warn("event=ai_budget_receipt_unknown");
