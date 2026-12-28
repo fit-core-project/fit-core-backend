@@ -30,6 +30,11 @@ class AiBudgetStore {
         jdbc.queryForObject("SELECT lock_id FROM ai_budget_lock WHERE lock_id = 1 FOR UPDATE", Integer.class);
     }
 
+    /** 잠그지 않고 잠금 행이 있는지만 본다. 없으면 모든 예약이 막힌 상태다. */
+    boolean lockable() {
+        return !jdbc.queryForList("SELECT lock_id FROM ai_budget_lock WHERE lock_id = 1", Integer.class).isEmpty();
+    }
+
     List<BudgetCycle> cycles() {
         return jdbc.query("SELECT cycle_id, starts_at, expires_at, grant_micro, external_micro, qa_held_micro,"
                 + " reserve_micro, member_limit_micro, trainer_limit_micro FROM ai_budget_cycles",

@@ -6,7 +6,7 @@ package com.fitcore.api.domain.trainer.cost;
  */
 enum BudgetFeature {
     ROUTINE(98_304, 4_096, true),
-    DIET(49_152, 2_048, false),
+    DIET(49_152, 2_048, true),
     WORKOUT(32_768, 1_536, false),
     SUPPLEMENT(98_304, 1_536, true);
 

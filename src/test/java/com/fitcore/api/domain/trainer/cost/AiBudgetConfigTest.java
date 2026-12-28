@@ -2,6 +2,8 @@ package com.fitcore.api.domain.trainer.cost;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Map;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -72,11 +74,33 @@ class AiBudgetConfigTest {
         assertThat(currentGrant("cycle.reserve-usd", "5.29").problem()).isEqualTo(BudgetBlock.CONFIG_INVALID);
     }
 
+    /** Environment 는 채워지지 않은 ${변수} 를 만나면 예외를 던진다. 기동을 막지 않고 닫혀야 한다. */
+    @ParameterizedTest
+    @CsvSource({"enabled, DISABLED", "evidence.cycle, UNVERIFIED", "cycle.expires-at, CONFIG_INVALID",
+        "features.diet.model, CONFIG_INVALID"})
+    void unresolvedPlaceholdersCloseTheBudgetInsteadOfFailingStartup(String key, BudgetBlock expected) {
+        Map<String, String> values = BudgetFixture.settings();
+        AiBudgetConfig config = AiBudgetConfig.read(name -> {
+            if (name.equals(AiBudgetConfig.PREFIX + key)) {
+                throw new IllegalArgumentException("Could not resolve placeholder");
+            }
+            return values.get(name.substring(AiBudgetConfig.PREFIX.length()));
+        });
+
+        assertThat(config.problem()).isEqualTo(expected);
+    }
+
     @Test
     void unpricedFeaturesStayClosedAndOmittedCapsUseTheContract() {
+        // 토큰 상한만 남은 기능은 단가를 빠뜨린 것으로 본다.
+        assertThat(BudgetFixture.config(
+            "features.routine.model", "", "features.routine.input-usd-per-million", "",
+            "features.routine.output-usd-per-million", "").problem()).isEqualTo(BudgetBlock.CONFIG_INVALID);
+
         AiBudgetConfig config = BudgetFixture.config(
             "features.routine.model", "", "features.routine.input-usd-per-million", "",
             "features.routine.output-usd-per-million", "",
+            "features.routine.max-input", "", "features.routine.max-output", "",
             "features.diet.max-input", "", "features.diet.max-output", "",
             "features.image.model", "synthetic-model");
 

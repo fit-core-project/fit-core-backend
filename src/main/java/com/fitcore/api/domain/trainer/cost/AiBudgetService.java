@@ -104,6 +104,7 @@ public class AiBudgetService {
         try {
             List<BudgetCycle> stored = store.cycles();
             Optional<BudgetBlock> closed = Optional.ofNullable(config.problem())
+                .or(() -> store.lockable() ? Optional.empty() : Optional.of(BudgetBlock.LEDGER_UNAVAILABLE))
                 .or(() -> cycleProblem(stored, clock.instant()));
             return AdminAiBudget.of(config,
                 new BudgetPosition(currentCycle(stored), store.uses(configured.id())), closed);

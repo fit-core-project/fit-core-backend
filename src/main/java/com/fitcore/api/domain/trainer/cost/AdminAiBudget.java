@@ -10,7 +10,7 @@ import com.fitcore.api.domain.trainer.cost.BudgetPosition.PoolUse;
 import com.fitcore.api.domain.trainer.cost.BudgetPosition.State;
 
 /**
- * GET /api/admin/ai-budget 응답. remainingUsd 는 95% 차단선까지 실제로 더 예약할 수 있는 금액이고 막혀 있으면 0 이다.
+ * GET /api/admin/ai-budget 응답. remainingUsd 는 95% 차단선과 풀 상한 안에서 더 예약할 수 있는 금액이고 막혀 있으면 0 이다.
  * 공급자 계정의 잔액이나 확정 청구액이 아니다.
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -46,10 +46,10 @@ public record AdminAiBudget(boolean enabled, String cycleId, String expiresAt, S
     }
 
     private static BudgetBlock limitReason(AiBudgetConfig config, BudgetPosition position, State state) {
-        if (state == State.STOP) {
+        if (position.totalExhausted(config.plans())) {
             return BudgetBlock.CYCLE_STOP;
         }
-        if (position.poolExhausted(config.plans())) {
+        if (state == State.STOP || position.poolExhausted(config.plans())) {
             return BudgetBlock.POOL_LIMIT;
         }
         return state == State.LIMIT ? BudgetBlock.HIGH_COST_LIMIT : null;

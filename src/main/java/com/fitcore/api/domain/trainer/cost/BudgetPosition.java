@@ -59,25 +59,32 @@ record BudgetPosition(BudgetCycle cycle, Map<BudgetPool, PoolUse> uses) {
     }
 
     long available() {
-        return roomBelow(STOP_PERCENT);
+        return Math.min(roomBelow(STOP_PERCENT), pools().mapToLong(this::poolRoom).sum());
     }
 
     /** 비율만이 아니라 실제로 예약이 되는지까지 본다. 95% 에 닿기 전에 막으므로 비율만 보면 STOP 이 나오지 않는다. */
     State state(List<FeaturePlan> plans) {
-        long blocked = plans.stream().filter(plan -> checkTotal(plan).isPresent()).count();
-        if (blocked == plans.size()) {
+        if (pools().noneMatch(pool -> plans.stream().anyMatch(plan -> check(pool, plan).isEmpty()))) {
             return State.STOP;
         }
-        if (blocked > 0 || reached(LIMIT_PERCENT)) {
+        if (reached(LIMIT_PERCENT) || plans.stream().anyMatch(plan -> checkTotal(plan).isPresent())) {
             return State.LIMIT;
         }
         return reached(WARN_PERCENT) ? State.WARN : State.OK;
     }
 
+    /** 풀에 여유가 있어도 합계 때문에 모든 기능이 막혔는지. */
+    boolean totalExhausted(List<FeaturePlan> plans) {
+        return plans.stream().allMatch(plan -> checkTotal(plan).isPresent());
+    }
+
     /** 어느 한 풀이라도 가장 싼 기능조차 예약하지 못하는지. */
     boolean poolExhausted(List<FeaturePlan> plans) {
-        return Stream.of(BudgetPool.values())
-            .anyMatch(pool -> plans.stream().allMatch(plan -> plan.maxCost() > poolRoom(pool)));
+        return pools().anyMatch(pool -> plans.stream().allMatch(plan -> plan.maxCost() > poolRoom(pool)));
+    }
+
+    private static Stream<BudgetPool> pools() {
+        return Stream.of(BudgetPool.values());
     }
 
     private Optional<BudgetBlock> checkTotal(FeaturePlan plan) {

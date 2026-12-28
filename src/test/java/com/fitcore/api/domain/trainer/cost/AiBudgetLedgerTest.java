@@ -58,8 +58,8 @@ class AiBudgetLedgerTest {
 
     @AfterEach
     void dropLedger() throws java.sql.SQLException {
-        try (var connection = schemaConnection) {
-            jdbc.execute("SHUTDOWN");
+        try (var connection = schemaConnection; var statement = connection.createStatement()) {
+            statement.execute("SHUTDOWN");
         }
     }
 
@@ -138,7 +138,12 @@ class AiBudgetLedgerTest {
 
         assertBlocked(BudgetBlock.LEDGER_UNAVAILABLE, () -> reserve(service, "MEMBER", "DIET"));
         assertBlocked(BudgetBlock.LEDGER_UNAVAILABLE, () -> service.settle(hold.reservationId(), "UNUSED", null, null));
-        assertThat(service.adminView().heldUsd()).isEqualTo("1.00");
+
+        AdminAiBudget view = service.adminView();
+        assertThat(view.heldUsd()).isEqualTo("1.00");
+        assertThat(view.remainingUsd()).isEqualTo("0.00");
+        assertThat(view.state()).isEqualTo(State.OFF);
+        assertThat(view.blockReason()).isEqualTo(BudgetBlock.LEDGER_UNAVAILABLE);
     }
 
     // ---------------------------------------------------------------- 예약과 정산
@@ -244,16 +249,14 @@ class AiBudgetLedgerTest {
         "63.99, LIMIT, HIGH_COST_LIMIT, NULL", "64.00, STOP, CYCLE_STOP, CYCLE_STOP", "99.00, STOP, CYCLE_STOP, CYCLE_STOP"
     }, nullValues = "NULL")
     void thresholdsIncludeTheReservationBeingMade(
-        String external, State state, BudgetBlock routine, BudgetBlock diet) {
+        String external, State state, BudgetBlock highCost, BudgetBlock workout) {
         AiBudgetService service = service("cycle.external-usd", external);
 
         assertThat(service.adminView().state()).isEqualTo(state);
-        for (String feature : List.of("ROUTINE", "SUPPLEMENT")) {
-            releaseAfterChecking(service, feature, routine);
+        for (String feature : List.of("ROUTINE", "DIET", "SUPPLEMENT")) {
+            releaseAfterChecking(service, feature, highCost);
         }
-        for (String feature : List.of("DIET", "WORKOUT")) {
-            releaseAfterChecking(service, feature, diet);
-        }
+        releaseAfterChecking(service, "WORKOUT", workout);
     }
 
     @Test
@@ -275,18 +278,32 @@ class AiBudgetLedgerTest {
         assertBlocked(BudgetBlock.CYCLE_STOP, () -> reserve(stopped, "MEMBER", "DIET"));
     }
 
+    @Test
+    void fullPoolsLeaveNothingAvailableEvenWhenTheTotalIsLow() {
+        AiBudgetService service = service("cycle.member-limit-usd", "1", "cycle.trainer-limit-usd", "1");
+        assertThat(service.adminView().remainingUsd()).isEqualTo("2.00");
+        reserve(service, "MEMBER", "DIET");
+        reserve(service, "TRAINER", "DIET");
+
+        AdminAiBudget view = service.adminView();
+        assertThat(view.usedPercent()).isEqualByComparingTo("32");
+        assertThat(view.remainingUsd()).isEqualTo("0.00");
+        assertThat(view.state()).isEqualTo(State.STOP);
+        assertThat(view.blockReason()).isEqualTo(BudgetBlock.POOL_LIMIT);
+    }
+
     /** 회원 60, 트레이너 10 을 다 채우기 전에 합계 95% 가 먼저 막고, 개발·평가 20 과 예비 10 은 손대지 못한다. */
     @Test
     void qaAndReserveMoneyIsNeverLentToThePools() {
         AiBudgetService service = service();
         for (int i = 0; i < 60; i++) {
-            reserve(service, "MEMBER", i < 50 ? "ROUTINE" : "DIET");
+            reserve(service, "MEMBER", i < 50 ? "ROUTINE" : "WORKOUT");
         }
-        assertBlocked(BudgetBlock.POOL_LIMIT, () -> reserve(service, "MEMBER", "DIET"));
+        assertBlocked(BudgetBlock.POOL_LIMIT, () -> reserve(service, "MEMBER", "WORKOUT"));
         for (int i = 0; i < 4; i++) {
-            reserve(service, "TRAINER", "DIET");
+            reserve(service, "TRAINER", "WORKOUT");
         }
-        assertBlocked(BudgetBlock.CYCLE_STOP, () -> reserve(service, "TRAINER", "DIET"));
+        assertBlocked(BudgetBlock.CYCLE_STOP, () -> reserve(service, "TRAINER", "WORKOUT"));
 
         AdminAiBudget view = service.adminView();
         assertThat(view.heldUsd()).isEqualTo("64.00");
@@ -362,17 +379,19 @@ class AiBudgetLedgerTest {
         assertThat(rows("ai_budget_cycles")).isEqualTo(1);
     }
 
-    @Test
-    void concurrentRequestsFromBothPoolsNeverReachTheStopLine() throws Exception {
-        String[] nearStop = {"cycle.external-usd", "59"};
+    @ParameterizedTest
+    @CsvSource({"DIET,49,HIGH_COST_LIMIT,84", "WORKOUT,59,CYCLE_STOP,94"})
+    void concurrentRequestsFromBothPoolsNeverReachTheStopLine(
+        String feature, String external, BudgetBlock reason, String percent) throws Exception {
+        String[] nearStop = {"cycle.external-usd", external};
         List<AiBudgetService> servers = List.of(service(nearStop), service(nearStop));
 
         List<Object> results = race(16, i -> () ->
-            attempt(servers.get(i % 2), UUID.randomUUID().toString(), i % 4 < 2 ? "MEMBER" : "TRAINER"));
+            attempt(servers.get(i % 2), UUID.randomUUID().toString(), i % 4 < 2 ? "MEMBER" : "TRAINER", feature));
 
         assertThat(results).filteredOn(BudgetHold.class::isInstance).hasSize(5);
-        assertThat(results).filteredOn(BudgetBlock.CYCLE_STOP::equals).hasSize(11);
-        assertThat(service(nearStop).adminView().usedPercent()).isEqualByComparingTo("94");
+        assertThat(results).filteredOn(reason::equals).hasSize(11);
+        assertThat(service(nearStop).adminView().usedPercent()).isEqualByComparingTo(percent);
     }
 
     @Test
@@ -447,8 +466,12 @@ class AiBudgetLedgerTest {
 
     /** 성공하면 BudgetHold, 막히면 BudgetBlock. */
     private static Object attempt(AiBudgetService service, String requestId, String pool) {
+        return attempt(service, requestId, pool, "DIET");
+    }
+
+    private static Object attempt(AiBudgetService service, String requestId, String pool, String feature) {
         try {
-            return service.reserve(requestId, pool, "DIET");
+            return service.reserve(requestId, pool, feature);
         } catch (AiBudgetException e) {
             return e.getReason();
         }

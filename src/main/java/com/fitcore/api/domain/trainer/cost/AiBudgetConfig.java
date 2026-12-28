@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 /**
  * 외부에서 확인해 넣는 지급 주기와 단가. 하나라도 빠지거나 잘못되면 기동은 되고 예약만 모두 막힌다.
@@ -28,8 +29,13 @@ record AiBudgetConfig(boolean enabled, BudgetBlock problem, BudgetCycle cycle, L
 
     static AiBudgetConfig read(UnaryOperator<String> properties) {
         UnaryOperator<String> values = key -> {
-            String value = properties.apply(PREFIX + key);
-            return value == null ? "" : value;
+            try {
+                String value = properties.apply(PREFIX + key);
+                return value == null ? "" : value;
+            } catch (IllegalArgumentException e) {
+                // 채워지지 않은 ${변수}. 예산 설정 때문에 로그인과 기록까지 멈추지 않도록 빈 값으로 본다.
+                return "";
+            }
         };
         boolean enabled = "true".equals(values.apply("enabled"));
         if (!EVIDENCE.stream().allMatch(key -> "true".equals(values.apply(key)))) {
@@ -91,13 +97,14 @@ record AiBudgetConfig(boolean enabled, BudgetBlock problem, BudgetCycle cycle, L
             String model = values.apply(prefix + "model");
             String inputPrice = values.apply(prefix + "input-usd-per-million");
             String outputPrice = values.apply(prefix + "output-usd-per-million");
-            if (model.isEmpty() && inputPrice.isEmpty() && outputPrice.isEmpty()) {
+            String maxInput = values.apply(prefix + "max-input");
+            String maxOutput = values.apply(prefix + "max-output");
+            if (Stream.of(model, inputPrice, outputPrice, maxInput, maxOutput).allMatch(String::isEmpty)) {
                 continue;
             }
             require(model.matches(MODEL));
             plans.add(new FeaturePlan(feature, model,
-                tokens(values.apply(prefix + "max-input"), feature.inputCap()),
-                tokens(values.apply(prefix + "max-output"), feature.outputCap()),
+                tokens(maxInput, feature.inputCap()), tokens(maxOutput, feature.outputCap()),
                 BudgetMoney.price(inputPrice), BudgetMoney.price(outputPrice)));
         }
         require(!plans.isEmpty());
