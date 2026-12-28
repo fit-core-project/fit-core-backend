@@ -55,6 +55,8 @@ public class AiQualityHook implements DisposableBean {
 
     /** 오늘 기능·오류 코드별 이용자. 기준 인원까지만 담고 날짜가 바뀌면 비운다. */
     private final Map<String, Set<String>> seenToday = new HashMap<>();
+    /** seenToday 의 인원 중 DB 에 저장한 값. */
+    private final Map<String, Integer> savedToday = new HashMap<>();
     private LocalDate seenDay;
 
     AiQualityHook(JdbcTemplate jdbc, PlatformTransactionManager transactionManager, PrivacyAccessGate access,
@@ -137,10 +139,8 @@ public class AiQualityHook implements DisposableBean {
             "INSERT INTO trainer_privacy_ai_daily"
                 + " (metric_date, feature, outcome, reason_code, latency_bucket, call_count) VALUES (?, ?, ?, ?, ?, 1)",
             day, feature.name(), outcome.name(), code.name(), latency.name());
-        countPerson(userId, feature, ALL_CODES, day);
-        if (outcome != GenerationStatus.success) {
-            countPerson(userId, feature, code.name(), day);
-        }
+        countPerson(userId, feature,
+            outcome == GenerationStatus.success ? List.of(ALL_CODES) : List.of(ALL_CODES, code.name()), day);
     }
 
     void saveCorrections(String userId, String subject, AiFeature feature, Set<CorrectionType> types, Instant occurredAt) {
@@ -174,25 +174,35 @@ public class AiQualityHook implements DisposableBean {
     }
 
     /**
-     * 처음 본 이용자면 인원을 하나 늘린다. 저장한 뒤에만 센 것으로 치므로, 저장에 실패하면 다음 호출에서 다시 센다.
+     * 호출이 저장된 이용자를 센다. 인원 저장에 실패하면 같은 항목의 다음 호출이 누구 것이든 그때 다시 저장한다.
      * 재시작하면 다시 세므로 실제보다 적을 수는 있어도 많지 않다.
      */
-    private synchronized void countPerson(String userId, AiFeature feature, String code, LocalDate day) {
+    private synchronized void countPerson(String userId, AiFeature feature, List<String> codes, LocalDate day) {
         if (!day.equals(seenDay)) {
             seenToday.clear();
+            savedToday.clear();
             seenDay = day;
         }
-        Set<String> users = seenToday.computeIfAbsent(feature.name() + ":" + code, key -> new HashSet<>());
-        if (users.size() >= PrivacyPolicy.MIN_COHORT || users.contains(userId)) {
-            return;
+        // 앞 항목의 저장이 실패해도 뒤 항목에서 빠지지 않도록 먼저 모두 넣는다.
+        for (String code : codes) {
+            Set<String> users = seenToday.computeIfAbsent(feature.name() + ":" + code, key -> new HashSet<>());
+            if (users.size() < PrivacyPolicy.MIN_COHORT) {
+                users.add(userId);
+            }
         }
-        updateOrInsert(
-            "UPDATE trainer_privacy_ai_contributors SET contributors = GREATEST(contributors, ?)"
-                + " WHERE metric_date = ? AND feature = ? AND reason_code = ?",
-            "INSERT INTO trainer_privacy_ai_contributors (contributors, metric_date, feature, reason_code)"
-                + " VALUES (?, ?, ?, ?)",
-            users.size() + 1, day, feature.name(), code);
-        users.add(userId);
+        for (String code : codes) {
+            String group = feature.name() + ":" + code;
+            int people = seenToday.get(group).size();
+            if (people > savedToday.getOrDefault(group, 0)) {
+                updateOrInsert(
+                    "UPDATE trainer_privacy_ai_contributors SET contributors = GREATEST(contributors, ?)"
+                        + " WHERE metric_date = ? AND feature = ? AND reason_code = ?",
+                    "INSERT INTO trainer_privacy_ai_contributors (contributors, metric_date, feature, reason_code)"
+                        + " VALUES (?, ?, ?, ?)",
+                    people, day, feature.name(), code);
+                savedToday.put(group, people);
+            }
+        }
     }
 
     /** 두 SQL 의 파라미터 순서가 같아야 한다. */

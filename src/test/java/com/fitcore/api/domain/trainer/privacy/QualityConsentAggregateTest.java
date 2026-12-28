@@ -18,6 +18,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -99,7 +101,7 @@ class QualityConsentAggregateTest {
         assertThat(report.corrections()).isEmpty();
         assertThat(report.testSuggestions()).isEmpty();
 
-        // 지워진 사람이 새 계정으로 돌아와도 한 명으로만 센다. 10명이 되면 정확히 10으로 보인다.
+        // 새 회원이 들어와 10명이 되면 지워진 기록 없이 정확히 10으로 보인다.
         consentingMembersWithCorrection(1);
         assertThat(recreateReport().corrections()).containsExactly(members(PrivacyPolicy.MIN_COHORT));
     }
@@ -114,6 +116,8 @@ class QualityConsentAggregateTest {
         grant(user);
         hook.saveCorrections(user, withdrawnKey, AiFeature.ROUTINE, Set.of(CorrectionType.SET_COUNT_CHANGED),
             afterGrant()); // 철회 전에 보낸 기록이 재동의 뒤에 도착
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_privacy_corrections WHERE subject_key IN (?, ?)",
+            Integer.class, withdrawnKey, hook.currentSubject(user))).isZero();
         assertThat(createReport().corrections()).isEmpty();
 
         correct(user); // 새 동의로 고친 것만 센다.
@@ -129,7 +133,7 @@ class QualityConsentAggregateTest {
         // 다시 집계해 앞 보고서와 비교하면 늘어난 한 명이 드러난다.
         consentingMembersWithCorrection(1);
         assertThat(reportService.createReport(WEDNESDAY)).isFalse();
-        assertThat(reportService.createReport(TUESDAY)).isFalse();
+        assertThat(reportService.createReport(TUESDAY)).isFalse(); // 이미 집계한 구간. 요일을 막는 것은 아니다.
         assertThat(payload()).isEqualTo(first);
     }
 
@@ -173,7 +177,7 @@ class QualityConsentAggregateTest {
     }
 
     @Test
-    void aFailedHeadcountIsRetriedInsteadOfHidingTheWholeDay() {
+    void aPersonWhoseHeadcountFailedIsCountedOnTheirNextCall() {
         FailingJdbc database = new FailingJdbc(dataSource);
         AiQualityHook flakyHook = hookOn(database);
         List<String> users = newIds(PrivacyPolicy.MIN_COHORT);
@@ -187,6 +191,31 @@ class QualityConsentAggregateTest {
 
         timeout(flakyHook, last);
         QualityReport.FeatureQuality routine = recreateReport().features().getFirst();
+        assertThat(routine.suppressed()).isFalse();
+        assertThat(routine.errorCodes()).extracting(QualityReport.CodeCount::code)
+            .containsExactly(StatusReasonCode.ai_timeout);
+    }
+
+    /** 중간 순서와 마지막 순서의 저장 실패. 실패한 사람은 그날 다시 부르지 않는다. */
+    @ParameterizedTest
+    @ValueSource(ints = {4, 9})
+    void aFailedHeadcountIsRepairedByAnyoneElsesNextCall(int failing) {
+        FailingJdbc database = new FailingJdbc(dataSource);
+        AiQualityHook flakyHook = hookOn(database);
+        List<String> users = newIds(PrivacyPolicy.MIN_COHORT);
+        for (String user : users) {
+            if (user.equals(users.get(failing))) {
+                database.failingTable = "trainer_privacy_ai_contributors";
+                assertThatThrownBy(() -> timeout(flakyHook, user)).isInstanceOf(DataAccessException.class);
+                database.failingTable = null;
+            } else {
+                timeout(flakyHook, user);
+            }
+        }
+
+        timeout(flakyHook, users.getFirst()); // 이미 센 사람의 호출
+
+        QualityReport.FeatureQuality routine = createReport().features().getFirst();
         assertThat(routine.suppressed()).isFalse();
         assertThat(routine.errorCodes()).extracting(QualityReport.CodeCount::code)
             .containsExactly(StatusReasonCode.ai_timeout);
