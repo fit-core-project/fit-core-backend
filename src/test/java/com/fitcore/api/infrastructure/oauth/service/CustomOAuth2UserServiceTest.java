@@ -2,6 +2,8 @@ package com.fitcore.api.infrastructure.oauth.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import java.time.Instant;
 import java.util.List;
@@ -12,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
@@ -25,14 +29,18 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.user.DefaultOAuth2User;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.trainer.account.MasterBootstrapService;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.repository.SocialAccountRepository;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.TokenProvider;
 import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
 
@@ -42,10 +50,13 @@ import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
     "app.trainer.master.provider=google",
     "app.trainer.master.subject=" + CustomOAuth2UserServiceTest.MASTER_SUBJECT
 })
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 class CustomOAuth2UserServiceTest {
     static final String MASTER_SUBJECT = "Synthetic-Master-OAuth-Test";
 
+    @Autowired
+    private MockMvc mockMvc;
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
@@ -79,6 +90,51 @@ class CustomOAuth2UserServiceTest {
         PrincipalDetails second = login("google", MASTER_SUBJECT, email, new MockHttpSession());
         assertThat(second.getUser().getUserId()).isEqualTo(userId);
         assertThat(trainerAccess.epoch(userId)).isEqualTo(epoch);
+    }
+
+    /** V14 이전부터 있던 소유자는 DB 수정 없이 설정과 재로그인만으로 관리자 API 를 되찾는다. */
+    @Test
+    void existingLegacyAdminReachesOwnerApisOnlyAfterTheMasterLogin() throws Exception {
+        String owner = newExistingUser("ROLE_ADMIN");
+        String identity = attachIdentity(owner, "google", MASTER_SUBJECT);
+        String tokenBeforeLogin = tokenFor(
+            new PrincipalDetails(userRepository.findById(owner).orElseThrow(), Map.of(), identity));
+        assertOwnerApis(tokenBeforeLogin, 403);
+
+        PrincipalDetails restored = login("google", MASTER_SUBJECT, newEmail(), new MockHttpSession());
+
+        assertThat(restored.getUser().getUserId()).isEqualTo(owner);
+        assertThat(roleOf(owner)).isEqualTo("ADMIN");
+        assertOwnerApis(tokenFor(restored), 200);
+        assertThat(statusOf(get("/api/admin/exercises"), tokenFor(restored))).isEqualTo(200);
+        // 승격 전에 발급된 토큰은 관리자 토큰이 되지 않고 끝난다.
+        assertOwnerApis(tokenBeforeLogin, 401);
+    }
+
+    @Test
+    void legacyAdminRoleWithoutTheMasterIdentityIsNeverPromotedByLogin() throws Exception {
+        String legacyAdmin = newExistingUser("ROLE_ADMIN");
+        String subject = newSubject();
+        attachIdentity(legacyAdmin, "google", subject);
+
+        PrincipalDetails principal = login("google", subject, newEmail(), new MockHttpSession());
+
+        assertThat(principal.getUser().getUserId()).isEqualTo(legacyAdmin);
+        assertThat(roleOf(legacyAdmin)).isEqualTo("MEMBER");
+        assertThat(trainerAccess.epoch(legacyAdmin)).isZero();
+        assertOwnerApis(tokenFor(principal), 403);
+    }
+
+    /** 두 역할은 서로 변환하지 않는다. 기존 role 로 보호되는 API 는 소유자 로그인만으로 열리지 않는다. */
+    @Test
+    void masterLoginDoesNotGrantTheLegacyAdminRole() throws Exception {
+        String owner = newExistingUser("ROLE_USER");
+        attachIdentity(owner, "google", MASTER_SUBJECT);
+
+        String token = tokenFor(login("google", MASTER_SUBJECT, newEmail(), new MockHttpSession()));
+
+        assertOwnerApis(token, 200);
+        assertThat(statusOf(get("/api/admin/exercises"), token)).isEqualTo(403);
     }
 
     @Test
@@ -158,6 +214,34 @@ class CustomOAuth2UserServiceTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /** V14 직후의 기존 계정: 기존 role 만 있고 account_role 은 기본값 MEMBER 다. */
+    private String newExistingUser(String legacyRole) {
+        String userId = userRepository.saveAndFlush(
+            UserProfileEntity.builder().email(newEmail()).name("synthetic").build()).getUserId();
+        jdbc.update("UPDATE user_profiles SET role = ? WHERE user_id = ?", legacyRole, userId);
+        assertThat(roleOf(userId)).isEqualTo("MEMBER");
+        return userId;
+    }
+
+    private String attachIdentity(String userId, String provider, String subject) {
+        String id = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, ?, ?)",
+            id, userId, provider, subject);
+        return id;
+    }
+
+    private void assertOwnerApis(String token, int expected) throws Exception {
+        assertThat(statusOf(get("/api/admin/audit-logs"), token)).isEqualTo(expected);
+        assertThat(statusOf(get("/api/admin/trainer-applications"), token)).isEqualTo(expected);
+        assertThat(statusOf(post("/api/admin/accounts/search").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"queryType\":\"NICKNAME_PREFIX\",\"query\":\"synthetic\"}"), token)).isEqualTo(expected);
+    }
+
+    private int statusOf(MockHttpServletRequestBuilder request, String token) throws Exception {
+        return mockMvc.perform(request.header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + token))
+            .andReturn().getResponse().getStatus();
+    }
 
     private PrincipalDetails login(String provider, String subject, String email, MockHttpSession session) {
         MockHttpServletRequest request = new MockHttpServletRequest();
