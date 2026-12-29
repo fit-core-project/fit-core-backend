@@ -363,8 +363,8 @@ class WeightRecommendationServiceTest {
         ArgumentCaptor<Map<String, Object>> stored = ArgumentCaptor.forClass(Map.class);
         verify(feedback).record(stored.capture());
         assertThat(stored.getValue()).containsOnlyKeys("recommendationId", "exerciseId", "weightKg", "confidence",
-            "reasons", "exploration", "recent", "version", "blocked", "equipmentId", "setIndex", "minReps", "maxReps");
-        assertThat(stored.getValue()).containsEntry("weightKg", 62.5).containsEntry("setIndex", 2)
+            "reasons", "exploration", "recent", "version", "blocked", "equipmentId", "setIndex", "minReps", "maxReps", "sleepHours", "readiness");
+        assertThat(stored.getValue()).containsEntry("sleepHours", null).containsEntry("readiness", "NORMAL").containsEntry("weightKg", 62.5).containsEntry("setIndex", 2)
             .containsEntry("minReps", 7).containsEntry("maxReps", 12)
             .containsEntry("reasons", List.of()).containsEntry("recent", List.of());
     }

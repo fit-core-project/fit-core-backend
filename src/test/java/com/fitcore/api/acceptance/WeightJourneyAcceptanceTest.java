@@ -350,6 +350,10 @@ class WeightJourneyAcceptanceTest extends TrainerApprovalSupport {
         otherTrainer.call(jsonBody(put(memberPath + "/prescriptions/" + BENCH), "{\"maxWeightKg\":400}"))
             .andExpect(status().isNotFound());
 
+        member.call(jsonBody(put(WEIGHT + "/sharing"), "{\"enabled\":false}")).andExpect(status().isOk());
+        assertKg(sets(generate(member), BENCH).get(1).required("targetWeightKg"), EARNED);
+        member.call(jsonBody(put(WEIGHT + "/sharing"), "{\"enabled\":true}")).andExpect(status().isOk());
+        trainer.call(jsonBody(put(memberPath + "/prescriptions/" + BENCH), cap)).andExpect(status().isOk());
         JsonNode limited = generate(member);
         assertThat(limited.toString()).doesNotContain(UNSAFE, FORGED);
         for (JsonNode set : sets(limited, BENCH).subList(1, 4)) {
@@ -378,7 +382,10 @@ class WeightJourneyAcceptanceTest extends TrainerApprovalSupport {
         for (String records : List.of("/feedback", "/prescriptions")) {
             trainer.call(get(memberPath + records)).andExpect(status().isNotFound());
         }
-        assertKg(sets(generate(member), BENCH).get(1).required("targetWeightKg"), EARNED);
+        // Removing the coach does not remove the member's pain report.
+        JsonNode stopped = sets(generate(member), BENCH).get(1);
+        assertThat(stopped.required("targetWeightKg").isNull()).isTrue();
+        assertThat(stopped.required("weightRecommendation").required("blocked").asBoolean()).isTrue();
     }
 
     // ---------------------------------------------------------------- pain and demo
