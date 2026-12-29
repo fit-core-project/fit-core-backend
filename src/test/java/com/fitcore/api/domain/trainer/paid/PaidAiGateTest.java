@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -16,9 +17,12 @@ import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -53,9 +57,13 @@ class PaidAiGateTest {
     private final PaidAiLedger ledger = mock(PaidAiLedger.class);
     /** 기본은 선불이 아닌 서버라 준비 확인에 관여하지 않는다. */
     private final PaidAiReadiness readiness = mock(PaidAiReadiness.class);
+    /** 기본은 자기 크레딧이 넉넉한 트레이너 */
+    private final PaidAiCredits credits = mock(PaidAiCredits.class);
 
     @BeforeEach
     void setUp() {
+        when(credits.trainerFor("user")).thenReturn(Optional.of("user"));
+        when(credits.covers(any(), any())).thenReturn(true);
         when(securityUtils.getCurrentUserId()).thenReturn("user");
         when(access.epoch("user")).thenReturn(7L);
         when(access.sameEpoch("user", 7L)).thenReturn(true);
@@ -85,7 +93,7 @@ class PaidAiGateTest {
     }
 
     @Test
-    void theRoleIsNeverConsultedSoNoRoleCanBeAPrerequisiteOrABypass() {
+    void theRoleIsNeverConsultedForTheDailyLimitsSoNoRoleCanSkipThem() {
         gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET);
         gate(TOKEN).usage();
 
@@ -96,11 +104,13 @@ class PaidAiGateTest {
 
     @Test
     void externalRoutesStayClosedWithoutSpendingACountWhileCostProtectionIsOff() {
-        PaidAiGate gate = new PaidAiGate(securityUtils, access, ledger, readiness, TOKEN, false);
+        PaidAiGate gate = new PaidAiGate(securityUtils, access, ledger, readiness, credits, TOKEN, false);
 
         for (PaidAiRoute route : PaidAiRoute.values()) {
             if (route.external()) {
                 assertThatThrownBy(() -> gate.reserveCall(route)).isInstanceOfSatisfying(PaidAiException.class,
+                    e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+                assertThatThrownBy(() -> gate.admit(route, false)).isInstanceOfSatisfying(PaidAiException.class,
                     e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
             }
         }
@@ -117,6 +127,7 @@ class PaidAiGateTest {
             .withBean(TrainerAccess.class, () -> access)
             .withBean(PaidAiLedger.class, () -> ledger)
             .withBean(PaidAiReadiness.class, () -> readiness)
+            .withBean(PaidAiCredits.class, () -> credits)
             .withPropertyValues("FITCORE_AI_INTERNAL_TOKEN=" + TOKEN);
 
         runner.run(context -> assertThat(context.getBean(PaidAiGate.class).usage().enabled()).isFalse());
@@ -243,6 +254,154 @@ class PaidAiGateTest {
         assertRefused(gate("x".repeat(257)), HttpStatus.SERVICE_UNAVAILABLE);
     }
 
+    // ---------------------------------------------------------------- 크레딧
+
+    @Test
+    void anOrdinaryCallNeedsATrainerWithEnoughCreditsAndUsesNoCountToFindOut() {
+        when(credits.trainerFor("user")).thenReturn(Optional.of("coach"));
+        PaidAiAdmission admission = gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false);
+        assertThat(admission.exempt()).isFalse();
+        assertThat(admission.trainerId()).isEqualTo("coach");
+
+        when(credits.covers("coach", PaidAiRoute.PARSE_DIET)).thenReturn(false);
+        assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.TOO_MANY_REQUESTS,
+            "AI_CREDIT_EXHAUSTED");
+        // 더 싼 기능은 아직 쓸 수 있다.
+        assertThat(gate(TOKEN).admit(PaidAiRoute.PARSE_LOG, false).trainerId()).isEqualTo("coach");
+
+        when(credits.trainerFor("user")).thenReturn(Optional.empty());
+        assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_LOG, false), HttpStatus.FORBIDDEN,
+            "AI_TRAINER_REQUIRED");
+        when(credits.trainerFor("user")).thenThrow(new DataAccessResourceFailureException("db"));
+        assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_LOG, false), HttpStatus.SERVICE_UNAVAILABLE,
+            "AI_PAID_UNAVAILABLE");
+        verify(ledger, never()).reserve(any(), any());
+    }
+
+    @Test
+    void onlyTheOwnerAndTheirOwnPersonasAreFreeOfCredits() {
+        when(credits.trainerFor(any())).thenReturn(Optional.empty());
+        when(access.activeOwner(any())).thenReturn(true, false);
+        assertThat(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).exempt()).isTrue();
+        // 바로 다음 호출에서 소유자가 아니면 보통 계정이다.
+        assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.FORBIDDEN,
+            "AI_TRAINER_REQUIRED");
+
+        actAsPersona();
+        try {
+            // 소유자 권한을 잃은 요청은 합성 계정이라도 무료가 아니다. 코치의 도구 선택도 마찬가지다.
+            for (PaidAiRoute route : List.of(PaidAiRoute.PARSE_DIET, PaidAiRoute.COACH_PLAN)) {
+                assertDenied(() -> gate(TOKEN).admit(route, false), HttpStatus.FORBIDDEN, "AI_APPROVAL_REQUIRED");
+            }
+            // 처리하는 사이 초기화된 요청은 보낸 사람이 아직 소유자일 때만 끝낼 수 있다.
+            when(access.activeSandboxOwner()).thenReturn(true);
+            assertThat(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).exempt()).isTrue();
+            when(access.ownSandboxMember("user")).thenReturn(true);
+            assertThat(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).exempt()).isTrue();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        verify(credits, never()).covers(any(), any());
+    }
+
+    @Test
+    void theSameKeyFromTheSamePersonForTheSameFeatureIsOneRequest() {
+        try {
+            incomingWithKeys("synthetic-key-0001");
+            String id = gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).requestId();
+            assertThat(id).matches("[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
+            incomingWithKeys("synthetic-key-0001");
+            assertThat(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).requestId()).isEqualTo(id);
+
+            Set<String> others = new HashSet<>(Set.of(id));
+            assertThat(others.add(gate(TOKEN).admit(PaidAiRoute.PARSE_LOG, false).requestId())).isTrue();
+            assertThat(others.add(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, true).requestId())).isTrue();
+            incomingWithKeys("synthetic-key-0002");
+            assertThat(others.add(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).requestId())).isTrue();
+            incomingWithKeys("synthetic-key-0001");
+            when(securityUtils.getCurrentUserId()).thenReturn("someone-else");
+            when(access.sameEpoch(eq("someone-else"), anyLong())).thenReturn(true);
+            when(credits.trainerFor("someone-else")).thenReturn(Optional.of("user"));
+            assertThat(others.add(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).requestId())).isTrue();
+
+            when(securityUtils.getCurrentUserId()).thenReturn("user");
+            when(credits.requestUsed(id)).thenReturn(true);
+            assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.CONFLICT,
+                "AI_DUPLICATE_REQUEST");
+            // 확인하지 못하면 보내지 않는다.
+            when(credits.requestUsed(id)).thenThrow(new DataAccessResourceFailureException("db"));
+            assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.SERVICE_UNAVAILABLE,
+                "AI_PAID_UNAVAILABLE");
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    @Test
+    void withoutAKeyEveryCallIsANewRandomRequest() {
+        try {
+            incomingWithKeys();
+            Set<String> ids = new HashSet<>();
+            for (int i = 0; i < 3; i++) {
+                String id = gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).requestId();
+                assertThat(UUID.fromString(id).version()).isEqualTo(4);
+                assertThat(ids.add(id)).isTrue();
+            }
+            RequestContextHolder.resetRequestAttributes();
+            assertThat(ids.add(gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false).requestId())).isTrue();
+            verify(credits, never()).requestUsed(any());
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "too-short-key-1", "spaces are not allowed here", "synthetic|key|000001",
+        "한글로만든키는받지않습니다요요요", "synthetic-key-0001,synthetic-key-0002"})
+    void aMalformedKeyIsRefusedInsteadOfBeingIgnored(String key) {
+        try {
+            incomingWithKeys(key);
+            assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.BAD_REQUEST,
+                "AI_IDEMPOTENCY_KEY_INVALID");
+            incomingWithKeys("k".repeat(65));
+            assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.BAD_REQUEST,
+                "AI_IDEMPOTENCY_KEY_INVALID");
+            incomingWithKeys("synthetic-key-0001", "synthetic-key-0001");
+            assertDenied(() -> gate(TOKEN).admit(PaidAiRoute.PARSE_DIET, false), HttpStatus.BAD_REQUEST,
+                "AI_IDEMPOTENCY_KEY_INVALID");
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    @Test
+    void someoneSpendingATrainersCreditsSeesTheReasonButNoNumbers() {
+        when(ledger.usage("user")).thenReturn(usage(Map.of(PaidAiFeature.DIET, 4), false));
+        when(credits.trainerFor("user")).thenReturn(Optional.of("coach"));
+        PaidAiUsage member = gate(TOKEN).usage();
+        assertThat(member).isEqualTo(
+            new PaidAiUsage(true, true, "2026-12-28", List.of(), null, false, QuotaScope.ACCOUNT));
+
+        when(credits.exhausted("coach")).thenReturn(true);
+        assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_CREDIT_EXHAUSTED");
+        when(ledger.usage("user")).thenReturn(usage(Map.of(), true));
+        assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_RATE_LIMIT");
+
+        when(credits.trainerFor("user")).thenReturn(Optional.empty());
+        PaidAiUsage alone = gate(TOKEN).usage();
+        assertThat(alone.approved()).isFalse();
+        assertThat(alone.limits()).isEmpty();
+        assertThat(alone.blockReason()).isEqualTo("AI_TRAINER_REQUIRED");
+    }
+
+    private static void incomingWithKeys(String... keys) {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        for (String key : keys) {
+            request.addHeader("Idempotency-Key", key);
+        }
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+    }
+
     // ---------------------------------------------------------------- 소유자와 샌드박스
 
     @Test
@@ -263,7 +422,7 @@ class PaidAiGateTest {
     void theOwnerStillNeedsAnActiveAccountSettingsCostProtectionReadinessAndTheGlobalCap() {
         when(access.activeOwner(any())).thenReturn(true);
         assertRefused(gate("too-short"), HttpStatus.SERVICE_UNAVAILABLE);
-        assertThatThrownBy(() -> new PaidAiGate(securityUtils, access, ledger, readiness, TOKEN, false)
+        assertThatThrownBy(() -> new PaidAiGate(securityUtils, access, ledger, readiness, credits, TOKEN, false)
             .reserveCall(PaidAiRoute.PARSE_DIET)).isInstanceOfSatisfying(PaidAiException.class,
                 e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
 
@@ -330,7 +489,7 @@ class PaidAiGateTest {
                 .isInstanceOfSatisfying(PaidAiException.class,
                     e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
             verify(ledger, times(2)).reserveUnlimited(any(), any());
-            assertThatThrownBy(() -> new PaidAiGate(securityUtils, access, ledger, readiness, TOKEN, false)
+            assertThatThrownBy(() -> new PaidAiGate(securityUtils, access, ledger, readiness, credits, TOKEN, false)
                 .reserveCall(PaidAiRoute.PARSE_DIET)).isInstanceOfSatisfying(PaidAiException.class,
                     e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
             when(readiness.appliesTo(PaidAiRoute.PARSE_DIET)).thenReturn(true);
@@ -480,7 +639,15 @@ class PaidAiGateTest {
     }
 
     private PaidAiGate gate(String token) {
-        return new PaidAiGate(securityUtils, access, ledger, readiness, token, true);
+        return new PaidAiGate(securityUtils, access, ledger, readiness, credits, token, true);
+    }
+
+    private static void assertDenied(ThrowingCallable attempt, HttpStatus status, String code) {
+        assertThatThrownBy(attempt).isInstanceOfSatisfying(PaidAiException.class, e -> {
+            assertThat(e.getStatus()).isEqualTo(status);
+            assertThat(e.getCode()).isEqualTo(code);
+            assertThat(e.getRetryAfterSeconds()).isZero();
+        });
     }
 
     private static PaidAiLedger.Usage usage(Map<PaidAiFeature, Integer> used, boolean accountLimitReached) {

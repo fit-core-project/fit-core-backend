@@ -20,10 +20,10 @@ import com.fitcore.api.global.common.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 유료 AI 호출의 유일한 허가 지점. 로그인한 본인의 계정이 활성이면 MEMBER, TRAINER, ADMIN 모두 같은 한도로 통과한다.
- * 트레이너 코드, 연결, 승인은 필요 없고 보지도 않는다. 한도를 건너뛰는 역할은 없다. 지금 확인된 소유자의 로그인과 그
- * 소유자가 고른 합성 계정만 본인의 하루 총량과 기능별 한도를 적용받지 않으며, 전체 한도와 금액은 똑같이 적용받는다.
- * 데모와 없거나 탈퇴·정지·휴면인 계정은 거부하고, 설정이 빠졌거나 확인하지 못하면 닫힌다.
+ * 유료 AI 호출의 유일한 허가 지점. 로그인한 본인의 계정이 활성이고, 외부 모델을 부르는 경로라면 크레딧(V50)을 낼 트레이너가
+ * 있어야 한다. 트레이너는 자기 크레딧을, 회원은 지금 연결된 트레이너의 크레딧을 쓴다. 하루 한도는 역할과 상관없이 같다.
+ * 지금 확인된 소유자의 로그인과 그 소유자가 고른 합성 계정만 본인의 하루 총량, 기능별 한도, 크레딧을 적용받지 않으며, 전체
+ * 한도와 금액은 똑같이 적용받는다. 데모와 없거나 탈퇴·정지·휴면인 계정은 거부하고, 설정이 빠졌거나 확인하지 못하면 닫힌다.
  */
 @Slf4j
 @Component
@@ -35,17 +35,20 @@ public class PaidAiGate {
     private final TrainerAccess access;
     private final PaidAiLedger ledger;
     private final PaidAiReadiness readiness;
+    private final PaidAiCredits credits;
     private final String internalToken;
     private final boolean costEnabled;
 
     /** costEnabled 는 V22 와 같은 설정이다. 꺼져 있으면 횟수를 쓰기 전에 거부하려고 여기서도 읽는다. */
     PaidAiGate(SecurityUtils securityUtils, TrainerAccess access, PaidAiLedger ledger, PaidAiReadiness readiness,
+               PaidAiCredits credits,
                @Value("${FITCORE_AI_INTERNAL_TOKEN:}") String internalToken,
                @Value("${fit.trainer.cost.enabled:false}") boolean costEnabled) {
         this.securityUtils = securityUtils;
         this.access = access;
         this.ledger = ledger;
         this.readiness = readiness;
+        this.credits = credits;
         this.internalToken = internalToken;
         this.costEnabled = costEnabled;
     }
@@ -72,8 +75,38 @@ public class PaidAiGate {
     }
 
     /**
+     * 외부 모델을 부르는 경로만 해당한다. 누가 크레딧을 낼지 정하고, 낼 사람이 없거나 잔액이 모자라거나 이미 처리한 요청이면
+     * 횟수를 쓰기 전에 거부한다. 아무것도 차감하지 않으며, 잔액과 중복은 V22 예약이 잠근 채로 다시 확인한다.
+     *
+     * @param secondStage 코치 둘째 단계인지
+     */
+    public PaidAiAdmission admit(PaidAiRoute route, boolean secondStage) {
+        return failClosed(() -> {
+            String userId = check();
+            if (!costEnabled) {
+                throw PaidAiException.unavailable();
+            }
+            PaidAiRequestKey key = PaidAiRequestKey.of(userId, route, secondStage);
+            if (key.keyed() && credits.requestUsed(key.requestId())) {
+                throw PaidAiException.duplicateRequest();
+            }
+            QuotaScope scope = quotaScope(userId);
+            // 크레딧 없이 부르게 하는 근거이므로 코치의 도구 선택도 여기서는 다시 확인한다.
+            refuseFormerOwner(scope);
+            if (scope != QuotaScope.ACCOUNT) {
+                return PaidAiAdmission.creditFree(key.requestId());
+            }
+            String trainerId = credits.trainerFor(userId).orElseThrow(PaidAiException::trainerRequired);
+            if (!credits.covers(trainerId, route)) {
+                throw PaidAiException.creditExhausted();
+            }
+            return new PaidAiAdmission(key.requestId(), false, trainerId);
+        });
+    }
+
+    /**
      * 외부 요청 직전에 부른다. 부를 때마다 다시 확인하고 이 경로가 쓰는 기능마다 한 건을 예약한다.
-     * 금액은 확인하지 않는다. 외부 모델을 쓰는 경로는 이어서 V22 예약까지 성공해야 보낼 수 있다.
+     * 크레딧과 금액은 확인하지 않는다. 외부 모델을 쓰는 경로는 admit 과 V22 예약까지 성공해야 보낼 수 있다.
      *
      * @return AI 서버로만 보내는 내부 토큰. 로그에 남기지 않는다.
      */
@@ -99,7 +132,10 @@ public class PaidAiGate {
         });
     }
 
-    /** 로그인한 본인의 오늘 사용량. AI 를 쓸 수 없는 계정이면 거부한다. */
+    /**
+     * 로그인한 본인의 오늘 사용량. AI 를 쓸 수 없는 계정이면 거부한다. 자기 크레딧을 쓰는 트레이너가 아닌 보통 계정에는 횟수를
+     * 보여 주지 않고 막힌 이유만 알린다.
+     */
     public PaidAiUsage usage() {
         return failClosed(() -> {
             String userId = requireActiveAccount();
@@ -108,20 +144,32 @@ public class PaidAiGate {
             refuseFormerOwner(scope);
             boolean unlimited = scope.unlimited();
             boolean enabled = costEnabled && configured();
+            boolean creditFree = scope != QuotaScope.ACCOUNT;
+            String trainerId = creditFree ? null : credits.trainerFor(userId).orElse(null);
+            boolean approved = creditFree || trainerId != null;
 
             String blockReason = null;
             if (!enabled) {
                 blockReason = PaidAiException.UNAVAILABLE;
+            } else if (!approved) {
+                blockReason = PaidAiException.TRAINER_REQUIRED;
             } else if (usage.globalLimitReached() || !unlimited && usage.accountLimitReached()) {
                 blockReason = PaidAiException.RATE_LIMIT;
+            } else if (!creditFree && credits.exhausted(trainerId)) {
+                blockReason = PaidAiException.CREDIT_EXHAUSTED;
             }
-            List<PaidAiUsage.Limit> limits = Arrays.stream(PaidAiFeature.values()).map(feature -> {
-                int used = usage.used().getOrDefault(feature, 0);
-                int remaining = unlimited ? feature.perDay() : Math.max(0, feature.perDay() - used);
-                return new PaidAiUsage.Limit(feature, feature.perDay(), used, remaining);
-            }).toList();
-            return new PaidAiUsage(true, enabled, usage.day().toString(), limits, blockReason, unlimited, scope);
+            List<PaidAiUsage.Limit> limits = creditFree || userId.equals(trainerId) ? limits(usage, unlimited)
+                : List.of();
+            return new PaidAiUsage(approved, enabled, usage.day().toString(), limits, blockReason, unlimited, scope);
         });
+    }
+
+    private static List<PaidAiUsage.Limit> limits(PaidAiLedger.Usage usage, boolean unlimited) {
+        return Arrays.stream(PaidAiFeature.values()).map(feature -> {
+            int used = usage.used().getOrDefault(feature, 0);
+            int remaining = unlimited ? feature.perDay() : Math.max(0, feature.perDay() - used);
+            return new PaidAiUsage.Limit(feature, feature.perDay(), used, remaining);
+        }).toList();
     }
 
     private String check() {

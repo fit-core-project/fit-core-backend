@@ -2,6 +2,7 @@ package com.fitcore.api.acceptance;
 
 import java.util.List;
 
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,7 @@ class OwnerQuotaTest extends SandboxPaidSupport {
         expectUsage(owner, "MASTER", "ROUTINE", 5, 6, 5);
     }
 
+    /** Without the exemption there is no trainer to pay for the same person either, so nothing is called or counted. */
     @ParameterizedTest
     @ValueSource(strings = {"TOKEN", "ROLE", "IDENTITY"})
     void theSamePersonIsOrdinaryUnlessThisLoginIsTheVerifiedOwner(String missing) throws Exception {
@@ -69,13 +71,30 @@ class OwnerQuotaTest extends SandboxPaidSupport {
             }
         };
 
-        expectOrdinaryAndUsedUp(downgraded, 11);
+        expectNobodyPays(downgraded);
+        assertThat(counted(downgraded, "FEATURE:DIET")).isEqualTo(11);
+    }
+
+    /** A former owner who is now somebody's member is that trainer's ordinary member. The earlier calls still count. */
+    @Test
+    void aFormerOwnerWithATrainerGetsTheOrdinaryLimits() throws Exception {
+        useEverything(owner);
+        giveCredits(trainer, 100);
+        jdbc.update("UPDATE user_profiles SET account_role = 'MEMBER' WHERE user_id = ?", owner.id);
+        connect(trainer, owner);
+
+        expectNoNumbers(owner, "AI_RATE_LIMIT");
+        askAi(owner).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
+        assertThat(sent).isEmpty();
+        assertThat(counted(owner, "FEATURE:DIET")).isEqualTo(10);
+        assertThat(CreditFixture.balance(jdbc, trainer.id)).isEqualTo(CreditFixture.Balance.of(100));
     }
 
     @Test
-    void aDowngradedLoginAndRealAccountsAlsoGetTheOrdinaryPerMinuteLimit() throws Exception {
-        Actor unnamedOwnerLogin = new Actor(users.findById(owner.id).orElseThrow(), null);
-        for (Actor ordinary : List.of(unnamedOwnerLogin, trainer, member)) {
+    void realAccountsAlsoGetTheOrdinaryPerMinuteLimit() throws Exception {
+        connect(trainer, member);
+        giveCredits(trainer, 100);
+        for (Actor ordinary : List.of(trainer, member)) {
             askAi(ordinary).andExpect(status().isOk());
             askAi(ordinary).andExpect(status().isOk());
             askAi(ordinary).andExpect(status().isTooManyRequests());
@@ -85,16 +104,16 @@ class OwnerQuotaTest extends SandboxPaidSupport {
         askAi(second).andExpect(status().isOk());
     }
 
+    /** A delegated admin is neither the owner nor anybody's trainer or member. */
     @Test
-    void aDelegatedAdminIsOrdinary() throws Exception {
+    void aDelegatedAdminHasNoExemptionAndNobodyToPay() throws Exception {
         owner.call(submit("/api/admin/accounts/" + otherMember.id + "/role",
             json.createObjectNode().put("role", "ADMIN"))).andExpect(status().isNoContent());
         var login = socialAccounts.findByUserUserId(otherMember.id).getFirst();
         Actor delegate = new Actor(users.findById(otherMember.id).orElseThrow(), login.getId());
         delegate.call(get("/api/admin/audit-logs")).andExpect(status().isOk());
 
-        useEverything(delegate);
-        expectOrdinaryAndUsedUp(delegate, 10);
+        expectNobodyPays(delegate);
         withHeader(delegate, SandboxPersona.MEMBER_1.name(), get(USAGE)).andExpect(status().isForbidden())
             .andExpect(jsonPath("$.code").value("SANDBOX_OWNER_ONLY"));
     }
@@ -115,15 +134,6 @@ class OwnerQuotaTest extends SandboxPaidSupport {
         } finally {
             jdbc.update(global, before, today());
         }
-    }
-
-    private void expectOrdinaryAndUsedUp(Actor actor, int used) throws Exception {
-        int before = sent.size();
-        expectUsage(actor, "ACCOUNT", "DIET", 10, used, 0);
-        actor.call(get(USAGE)).andExpect(jsonPath("$.blockReason").value("AI_RATE_LIMIT"));
-        askAi(actor).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
-        assertThat(sent).hasSize(before);
-        assertThat(counted(actor, "FEATURE:DIET")).isEqualTo(used);
     }
 
     private void useEverything(Actor actor) {

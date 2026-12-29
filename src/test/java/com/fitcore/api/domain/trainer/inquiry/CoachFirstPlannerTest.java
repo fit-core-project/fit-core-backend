@@ -58,6 +58,7 @@ import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Day;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Period;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Topic;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntentPlanner.Tool;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.domain.trainer.paid.PaidAiRoute;
@@ -91,6 +92,7 @@ class CoachFirstPlannerTest {
         when(access.epoch(TRAINER)).thenReturn(3L);
         when(access.sameEpoch(TRAINER, 3L)).thenReturn(true);
         when(gate.reserveCall(PaidAiRoute.COACH_PLAN)).thenReturn(TOKEN);
+        AdmissionFixture.admitWithoutCredits(gate);
         when(budget.reserve(anyString(), eq("MEMBER"), eq("WORKOUT")))
             .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 32_768, 1_536));
     }

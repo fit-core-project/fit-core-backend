@@ -12,6 +12,7 @@ import com.fitcore.api.domain.routine.dto.RoutineBlock;
 import com.fitcore.api.domain.routine.entity.RoutineDraftEntity;
 import com.fitcore.api.domain.routine.repository.RoutineDraftRepository;
 import com.fitcore.api.domain.routine.request.RoutineGenerateRequest;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineResponse;
 import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
@@ -35,6 +36,7 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
 
     @Test
     void everyPersonaHasItsOwnCountsAndNeitherSwitchingNorAResetReturnsAny() throws Exception {
+        payForTheRealMember(25);
         for (int call = 0; call <= DIET_PER_DAY; call++) {
             askAi(first).andExpect(status().isOk());
         }
@@ -64,8 +66,16 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
         expectUsage(second, "SANDBOX_MEMBER", "DIET", 10, 2, 10);
         expectUsage(coach, "SANDBOX_TRAINER", "DIET", 10, 1, 10);
         expectUsage(owner, "MASTER", "DIET", 10, 1, 10);
-        expectUsage(member, "ACCOUNT", "DIET", 10, 1, 9);
+        expectNoNumbers(member, null);
+        assertThat(counted(member, "FEATURE:DIET")).isOne();
+        assertThat(CreditFixture.balance(jdbc, trainer.id)).as("Only the real member's call was paid with credits")
+            .isEqualTo(new CreditFixture.Balance(5, 0, 20));
         assertThat(sent).hasSize(DIET_PER_DAY + 6);
+    }
+
+    private void payForTheRealMember(int credits) throws Exception {
+        connect(trainer, member);
+        giveCredits(trainer, credits);
     }
 
     /** Neither a used-up daily total nor a used-up feature stops a persona, and leaving its trainer resets no count. */
@@ -87,6 +97,7 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
     /** The real member keeps the limit that simultaneous calls must not break. */
     @Test
     void simultaneousCallsAreCountedForTheirOwnPersonaAndNeverTakeARealMemberPastTheLimit() throws Exception {
+        payForTheRealMember(1000);
         List<Actor> everyone = List.of(owner, coach, first, second, member);
         int each = DIET_PER_DAY + 4;
         List<Callable<Integer>> calls = IntStream.range(0, each * everyone.size()).<Callable<Integer>>mapToObj(call ->
@@ -110,11 +121,15 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
             assertThat(counted(actor, "FEATURE:DIET"))
                 .isBetween(accepted[person], actor == member ? DIET_PER_DAY : each);
         }
+        long spent = 20L * accepted[everyone.indexOf(member)];
+        assertThat(CreditFixture.balance(jdbc, trainer.id)).as("One price for each answered call and nothing else")
+            .isEqualTo(new CreditFixture.Balance(1000 - spent, 0, spent));
     }
 
     /** The report hides groups of fewer than ten people. One owner must not look like a group of twelve. */
     @Test
     void qualityStatisticsCountTheOwnerAsOnePersonAndSkipSyntheticCorrections() throws Exception {
+        payForTheRealMember(20);
         int calls = dietCalls();
         int people = dietPeople();
         List<Actor> everyone = new ArrayList<>(List.of(owner, member));

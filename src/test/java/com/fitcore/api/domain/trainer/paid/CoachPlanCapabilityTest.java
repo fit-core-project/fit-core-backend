@@ -134,7 +134,7 @@ class CoachPlanCapabilityTest {
     }
 
     private PaidAiGate gate(PaidAiReadiness source) {
-        return new PaidAiGate(securityUtils, access, ledger, source, TOKEN, true);
+        return new PaidAiGate(securityUtils, access, ledger, source, mock(PaidAiCredits.class), TOKEN, true);
     }
 
     private MockClientHttpRequest nextRequest() throws Exception {

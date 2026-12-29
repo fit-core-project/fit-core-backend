@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.user.entity.SocialAccountEntity;
 import com.fitcore.api.infrastructure.ai.AiRequestLimiter;
 
@@ -117,6 +118,15 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
             });
     }
 
+    private static final int CREDITS_GIVEN = 10_000;
+
+    /** So that only the limits can stop the ordinary trainer and the ordinary member. */
+    @BeforeEach
+    void payForTheOrdinaryAccounts() throws Exception {
+        connect(trainer, member);
+        giveCredits(trainer, CREDITS_GIVEN);
+    }
+
     // ---------------------------------------------------------------- the master
 
     /** Control: the same call and the same stub with an unused day. */
@@ -155,7 +165,7 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
 
         assertThat(jdbc.update("DELETE FROM social_accounts WHERE provider = 'kakao' AND provider_id = ?", H2_SUBJECT))
             .isOne();
-        expectOverLimit(linked, routine(GENERATE));
+        expectNobodyToPay(linked, routine(GENERATE));
         expectOrdinaryScope(linked);
     }
 
@@ -226,10 +236,14 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
         for (Actor ordinary : List.of(member, trainer)) {
             expectStandardLimitsOnly(ordinary);
         }
+        // 5 routines and 2 diets each. Nothing the limits refused was paid for.
+        long spent = 2 * (5 * 30 + 2 * 20);
+        assertThat(CreditFixture.balance(jdbc, trainer.id))
+            .isEqualTo(new CreditFixture.Balance(CREDITS_GIVEN - spent, 0, spent));
     }
 
     @Test
-    void aDelegatedAdminStaysInsideTheStandardLimits() throws Exception {
+    void aDelegatedAdminHasNoExemptionAndNobodyToPay() throws Exception {
         String role = "/api/admin/accounts/" + member.id + "/role";
         owner.call(submit(role, json.createObjectNode().put("role", "ADMIN"))).andExpect(status().isNoContent());
         Actor delegate = new Actor(users.findById(member.id).orElseThrow(),
@@ -237,15 +251,15 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
         expectRole(delegate, "ADMIN");
         delegate.call(get("/api/admin/audit-logs")).andExpect(status().isOk()); // the delegation is really in force
 
-        expectStandardLimitsOnly(delegate);
+        expectNoAiAtAll(delegate);
     }
 
     /** What a hand-edited row or an admin from before the configured master would look like. */
     @Test
-    void anAdminRoleWithoutAnyVerificationStaysInsideTheStandardLimits() throws Exception {
+    void anAdminRoleWithoutAnyVerificationHasNoExemptionAndNobodyToPay() throws Exception {
         assertThat(jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN', role = 'ROLE_ADMIN' WHERE user_id = ?",
             member.id)).isOne();
-        expectStandardLimitsOnly(member);
+        expectNoAiAtAll(member);
     }
 
     // ---------------------------------------------------------------- limits nobody goes past
@@ -280,6 +294,8 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
         }
         assertThat(sent).hasSize(1);
         assertThat(spending()).isEqualTo(spending);
+        assertThat(CreditFixture.balance(jdbc, trainer.id)).as("The member's refused call cost no credits")
+            .isEqualTo(CreditFixture.Balance.of(CREDITS_GIVEN));
     }
 
     /** The limiter lives in memory for a real minute, so the context cannot be used again. */
@@ -328,11 +344,20 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
 
     /** Refused before anything was sent, held or counted. */
     private ResultActions expectOverLimit(Actor actor, MockHttpServletRequestBuilder request) throws Exception {
+        return expectRefused(actor, request).andExpect(status().isTooManyRequests())
+            .andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
+    }
+
+    private void expectNobodyToPay(Actor actor, MockHttpServletRequestBuilder request) throws Exception {
+        expectRefused(actor, request).andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("AI_TRAINER_REQUIRED"));
+    }
+
+    private ResultActions expectRefused(Actor actor, MockHttpServletRequestBuilder request) throws Exception {
         int calls = sent.size();
         int system = systemCount();
         var spending = spending();
-        ResultActions refused = actor.call(request).andExpect(status().isTooManyRequests())
-            .andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
+        ResultActions refused = actor.call(request);
         assertThat(sent).hasSize(calls);
         assertThat(systemCount()).isEqualTo(system);
         assertThat(spending()).isEqualTo(spending);
@@ -367,7 +392,19 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
         expectOrdinaryScope(actor);
         useUpTheDayByCalling(actor);
         expectOrdinaryScope(actor);
-        // Nor is a sandbox allowance available to them.
+        expectNoSandboxAllowance(actor);
+    }
+
+    private void expectNoAiAtAll(Actor actor) throws Exception {
+        expectOrdinaryScope(actor);
+        for (var request : List.of(routine(PREVIEW), routine(GENERATE), diet())) {
+            expectNobodyToPay(actor, request);
+        }
+        expectNoNumbers(actor, "AI_TRAINER_REQUIRED");
+        expectNoSandboxAllowance(actor);
+    }
+
+    private void expectNoSandboxAllowance(Actor actor) throws Exception {
         int calls = sent.size();
         for (Persona role : List.of(coach, first, second)) {
             withHeader(actor, role.key.name(), routine(GENERATE)).andExpect(status().isForbidden())
@@ -442,7 +479,8 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
 
     private List<Object> spending() {
         var rows = financialRows();
-        return new ArrayList<>(List.of(rows.get("ai_budget_reservations"), rows.get("ai_dispatch_claims")));
+        return new ArrayList<>(List.of(rows.get("ai_budget_reservations"), rows.get("ai_dispatch_claims"),
+            rows.get("trainer_credit_accounts"), rows.get("trainer_credit_charges")));
     }
 
     /** Other people's requests, given straight to the limiter. */

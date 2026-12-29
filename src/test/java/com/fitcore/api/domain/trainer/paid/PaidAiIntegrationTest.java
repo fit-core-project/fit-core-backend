@@ -3,6 +3,8 @@ package com.fitcore.api.domain.trainer.paid;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -76,6 +78,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.UserRepository;
@@ -86,11 +89,13 @@ import com.fitcore.api.infrastructure.ai.client.AiClient;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 
 /**
- * 실제 보안 필터, 컨트롤러, aiRestClient 빈, H2 를 쓰고 네트워크 전송과 V22 금액 원장만 가짜로 바꾼다.
+ * 실제 보안 필터, 컨트롤러, aiRestClient 빈, H2 를 쓰고 네트워크 전송과 V22 금액 원장만 가짜로 바꾼다. 원장이 가짜라 크레딧은
+ * 줄지 않는다. 실제로 줄어드는지는 TrainerCreditFlowTest 가 본다.
  * 여러 연결에서 커밋해야 하므로 테스트 트랜잭션을 쓰지 않고 직접 정리한다.
  */
 @SpringBootTest(properties = {
     "FITCORE_AI_INTERNAL_TOKEN=" + PaidAiIntegrationTest.TOKEN, "fit.trainer.cost.enabled=true",
+    "fit.trainer.enabled=true",
     "ai.paid.account-per-day=3", "ai.paid.global-per-day=1000",
     "ai.limits.global-per-minute=1000" // 이 클래스의 정상 요청이 1분에 몰려도 메모리 전역 한도에 걸리지 않게 한다.
 })
@@ -101,6 +106,7 @@ class PaidAiIntegrationTest {
     static final String TOKEN = "synthetic-internal-token-0123456789";
     private static final String RESERVATION = "11111111-2222-4333-8444-555555555555";
     private static final List<String> ROLES = List.of("MEMBER", "TRAINER", "ADMIN");
+    private static final int CREDITS = 1000;
 
     private static final byte[] WEBM = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, (byte) 0x87, 0x42, (byte) 0x82,
         (byte) 0x84, 'w', 'e', 'b', 'm'};
@@ -168,15 +174,23 @@ class PaidAiIntegrationTest {
     private HttpStatus upstreamStatus = HttpStatus.OK;
     private Map<String, String> receipt = Map.of();
 
-    /** 트레이너와 연결된 적이 없는 회원. 이 클래스에는 연결, 코드, 승인이 하나도 없다. */
+    /** 크레딧이 넉넉한 트레이너. user 가 만드는 회원은 모두 이 트레이너와 연결된다. */
+    private String coach;
     private UserProfileEntity member;
 
+    /** 위임받은 관리자는 크레딧을 낼 트레이너가 없어서 외부 모델을 부르는 경로를 쓰지 못한다. */
     static Stream<Arguments> everyRouteForEveryRole() {
-        return Stream.of(Route.values()).flatMap(route -> ROLES.stream().map(role -> Arguments.of(route, role)));
+        return Stream.of(Route.values()).flatMap(route -> ROLES.stream()
+            .filter(role -> route.costFeature == null || !role.equals("ADMIN"))
+            .map(role -> Arguments.of(route, role)));
     }
 
     static Stream<Arguments> everyPaidModelRouteForEveryRole() {
         return everyRouteForEveryRole().filter(arguments -> ((Route) arguments.get()[0]).costFeature != null);
+    }
+
+    static Stream<Route> paidModelRoutes() {
+        return Stream.of(Route.values()).filter(route -> route.costFeature != null);
     }
 
     @BeforeEach
@@ -194,8 +208,9 @@ class PaidAiIntegrationTest {
             sent.add(request);
             return request;
         });
-        when(budget.reserve(anyString(), anyString(), anyString()))
+        when(budget.reserve(anyString(), anyString(), anyString(), anyString()))
             .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 32768, 1536));
+        coach = user("TRAINER").getUserId();
         member = user("MEMBER");
     }
 
@@ -205,6 +220,7 @@ class PaidAiIntegrationTest {
         jdbc.update("DELETE FROM ai_request_limits");
         for (String userId : createdUsers) {
             jdbc.update("DELETE FROM routine_drafts WHERE user_id = ?", userId);
+            CreditFixture.clean(jdbc, userId);
             jdbc.update("DELETE FROM user_profiles WHERE user_id = ?", userId);
         }
     }
@@ -243,8 +259,8 @@ class PaidAiIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("everyRouteForEveryRole")
-    void everyRoleSendsOneCountedAndReservedRequestWithoutAnyTrainerLink(Route route, String role,
-                                                                         CapturedOutput output) throws Exception {
+    void everyRoleSendsOneCountedAndReservedRequest(Route route, String role, CapturedOutput output)
+        throws Exception {
         member = user(role);
         receipt = Map.of("X-Fitcore-Reservation-Id", RESERVATION, "X-Fitcore-Usage", "SETTLED",
             "X-Fitcore-Input-Tokens", "900", "X-Fitcore-Output-Tokens", "80");
@@ -279,16 +295,77 @@ class PaidAiIntegrationTest {
         assertThat(request.getHeaders().get("X-Fitcore-Model")).containsExactly("synthetic-model");
         assertThat(request.getHeaders().get("X-Fitcore-Max-Input")).containsExactly("32768");
         assertThat(request.getHeaders().get("X-Fitcore-Max-Output")).containsExactly("1536");
-        verify(budget).reserve(anyString(), eq("MEMBER"), eq(route.costFeature));
+        // 트레이너는 자기 크레딧을, 회원은 연결된 트레이너의 크레딧을 쓴다.
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq(route.costFeature),
+            eq(role.equals("TRAINER") ? member.getUserId() : coach));
         verify(budget).settle(RESERVATION, "SETTLED", 900, 80);
         verifyNoMoreInteractions(budget);
     }
 
-    /** 본문에 다른 사람의 ID 를 적어도 로그인한 본인의 것만 보내고, 본인 한도에서 차감한다. */
+    /** 연결이 없거나, 끝났거나, 누구의 크레딧인지 하나로 정해지지 않으면 횟수도 금액도 건드리지 않고 거부한다. */
     @ParameterizedTest
-    @ValueSource(strings = {"TRAINER", "ADMIN"})
-    void aTrainerOrAdminCannotSpendOrSendAsAnotherUser(String role) throws Exception {
-        UserProfileEntity caller = user(role);
+    @MethodSource("paidModelRoutes")
+    void nobodyToPayMeansNothingIsCountedReservedOrSent(Route route) throws Exception {
+        UserProfileEntity unlinked = account("MEMBER");
+        UserProfileEntity released = account("MEMBER");
+        CreditFixture.release(jdbc, CreditFixture.connect(jdbc, coach, released.getUserId()));
+        UserProfileEntity ambiguous = user("MEMBER");
+        CreditFixture.connect(jdbc, user("TRAINER").getUserId(), ambiguous.getUserId());
+
+        for (UserProfileEntity caller : List.of(unlinked, released, ambiguous, user("ADMIN"))) {
+            call(route, caller).andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(jsonPath("$.code").value("AI_TRAINER_REQUIRED"));
+            myUsage(caller).andExpect(status().isOk())
+                .andExpect(jsonPath("$.approved").value(false))
+                .andExpect(jsonPath("$.blockReason").value("AI_TRAINER_REQUIRED"))
+                .andExpect(jsonPath("$.limits").isEmpty());
+        }
+
+        assertNothingSentOrCounted();
+        verifyNoInteractions(budget);
+    }
+
+    /** 정지된 트레이너의 남은 크레딧은 아무도 쓰지 못한다. */
+    @Test
+    void aSuspendedTrainerPaysForNobody() throws Exception {
+        jdbc.update("UPDATE user_profiles SET status = 'BANNED' WHERE user_id = ?", coach);
+
+        call(Route.DIET, member).andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("AI_TRAINER_REQUIRED"));
+
+        assertNothingSentOrCounted();
+        verifyNoInteractions(budget);
+    }
+
+    /** 요금보다 1 적으면 거부하고, 딱 맞으면 보낸다. 회원에게는 잔액을 알리지 않는다. */
+    @ParameterizedTest
+    @CsvSource({"EXERCISE_LOG, 1", "SUPPLEMENT, 2", "DIET, 20", "LEGACY_GENERATE, 30", "GENERATE, 30"})
+    void theTrainerMustCoverTheWholePriceOfTheRoute(Route route, int price) throws Exception {
+        String poor = account("TRAINER").getUserId();
+        CreditFixture.fund(jdbc, poor, price - 1);
+        member = account("MEMBER");
+        CreditFixture.connect(jdbc, poor, member.getUserId());
+
+        call(route, member).andExpect(status().isTooManyRequests())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(header().doesNotExist("Retry-After"))
+            .andExpect(jsonPath("$.code").value("AI_CREDIT_EXHAUSTED"))
+            .andExpect(jsonPath("$.length()").value(5))
+            .andExpect(jsonPath("$.message", not(matchesPattern(".*[0-9].*"))));
+        assertNothingSentOrCounted();
+        verifyNoInteractions(budget);
+
+        CreditFixture.fund(jdbc, poor, 1);
+        call(route, member).andExpect(status().isOk());
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq(route.costFeature), eq(poor));
+    }
+
+    /** 본문에 다른 사람의 ID 를 적어도 로그인한 본인의 것만 보내고, 본인 한도와 크레딧에서 차감한다. */
+    @Test
+    void aTrainerCannotSpendOrSendAsAnotherUser() throws Exception {
+        UserProfileEntity caller = user("TRAINER");
 
         mockMvc.perform(post(Route.LEGACY_GENERATE.path).header(JwtFilter.AUTHORIZATION_HEADER, bearer(caller))
             .contentType(MediaType.APPLICATION_JSON).content("""
@@ -301,6 +378,7 @@ class PaidAiIntegrationTest {
             .doesNotContain(member.getUserId());
         assertThat(reserved("ACCOUNT:" + caller.getUserId())).isEqualTo(1);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isZero();
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq("ROUTINE"), eq(caller.getUserId()));
     }
 
     @Test
@@ -314,7 +392,7 @@ class PaidAiIntegrationTest {
     @MethodSource("everyPaidModelRouteForEveryRole")
     void refusedBudgetIsReportedToEveryRoleAndNothingIsSent(Route route, String role) throws Exception {
         member = user(role);
-        when(budget.reserve(any(), any(), any())).thenThrow(new IllegalStateException("limit"));
+        when(budget.reserve(any(), any(), any(), any())).thenThrow(new IllegalStateException("limit"));
 
         call(route, member).andExpect(status().isServiceUnavailable())
             .andExpect(header().string("Cache-Control", "no-store"))
@@ -379,12 +457,15 @@ class PaidAiIntegrationTest {
         assertNothingSentOrCounted();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"MEMBER", "TRAINER", "ADMIN"})
-    void everyRoleSeesTheSameLimitsAndOnlyTheirOwnUsageForToday(String role) throws Exception {
-        UserProfileEntity other = member;
-        member = user(role);
+    /** 트레이너의 숫자에는 연결된 회원의 사용량이 섞이지 않는다. */
+    @Test
+    void aTrainerSeesTheLimitsAndOnlyTheirOwnUsageForToday() throws Exception {
+        UserProfileEntity other = user("TRAINER");
+        member = user("TRAINER");
+        String linked = account("MEMBER").getUserId();
+        CreditFixture.connect(jdbc, member.getUserId(), linked);
         assertThat(ledger.reserve(other.getUserId(), Set.of(PaidAiFeature.ROUTINE))).isTrue();
+        assertThat(ledger.reserve(linked, Set.of(PaidAiFeature.ROUTINE))).isTrue();
         call(Route.EXERCISE_LOG, member).andExpect(status().isOk());
 
         myUsage(member).andExpect(status().isOk())
@@ -401,17 +482,46 @@ class PaidAiIntegrationTest {
             .andExpect(jsonPath("$.limits[*].remaining").value(contains(5, 9, 14, 10, 3)));
     }
 
+    /** 회원 화면에는 한도도 사용량도 잔액도 없다. 쓸 수 있는지와 막힌 이유만 있다. */
     @Test
-    void usageExplainsWhyEverythingIsBlocked() throws Exception {
+    void aMemberSeesNoNumbersAtAll() throws Exception {
+        call(Route.EXERCISE_LOG, member).andExpect(status().isOk());
+
+        myUsage(member).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.approved").value(true))
+            .andExpect(jsonPath("$.enabled").value(true))
+            .andExpect(jsonPath("$.dayKst").value(today().toString()))
+            .andExpect(jsonPath("$.blockReason").value(nullValue()))
+            .andExpect(jsonPath("$.limits").isArray())
+            .andExpect(jsonPath("$.limits").isEmpty())
+            .andExpect(jsonPath("$.unlimited").value(false))
+            .andExpect(jsonPath("$.length()").value(7)); // 여기 확인한 여섯 칸과 quotaScope 뿐이다.
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MEMBER", "TRAINER"})
+    void usageExplainsWhyEverythingIsBlocked(String role) throws Exception {
+        member = user(role);
+        String payer = role.equals("TRAINER") ? member.getUserId() : coach;
         myUsage(member).andExpect(status().isOk())
             .andExpect(jsonPath("$.approved").value(true))
             .andExpect(jsonPath("$.blockReason").value(nullValue()));
 
+        CreditFixture.fund(jdbc, payer, -CREDITS);
+        myUsage(member).andExpect(status().isOk())
+            .andExpect(jsonPath("$.approved").value(true))
+            .andExpect(jsonPath("$.blockReason").value("AI_CREDIT_EXHAUSTED"));
+
         useUpTheAccountLimit(member);
         // 계정 전체 한도 3 이 찼다. 기능별로는 남아 있어도 더 쓸 수 없다.
-        myUsage(member).andExpect(status().isOk())
-            .andExpect(jsonPath("$.limits[3].remaining").value(7))
+        ResultActions blocked = myUsage(member).andExpect(status().isOk())
             .andExpect(jsonPath("$.blockReason").value("AI_RATE_LIMIT"));
+        if (role.equals("TRAINER")) {
+            blocked.andExpect(jsonPath("$.limits[3].remaining").value(7));
+        } else {
+            blocked.andExpect(jsonPath("$.limits").isEmpty());
+        }
         assertThat(sent).isEmpty();
     }
 
@@ -447,13 +557,17 @@ class PaidAiIntegrationTest {
     @Test
     void changingTheRoleOrHoldingLegacyAdminAuthorityDoesNotRefillTheLimit() throws Exception {
         useUpTheAccountLimit(member);
+        CreditFixture.fund(jdbc, member.getUserId(), CREDITS); // 트레이너가 되면 자기 크레딧을 쓴다.
 
         for (String role : List.of("TRAINER", "ADMIN", "MEMBER")) {
             jdbc.update("UPDATE user_profiles SET account_role = ? WHERE user_id = ?", role, member.getUserId());
-            call(Route.GENERATE, member).andExpect(status().isTooManyRequests());
+            // 관리자는 크레딧을 낼 사람이 없어서 횟수를 보기 전에 거부된다. 크레딧이 없는 STT 로 횟수를 본다.
+            call(role.equals("ADMIN") ? Route.STT : Route.GENERATE, member).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
         }
         jdbc.update("UPDATE user_profiles SET role = 'ROLE_ADMIN' WHERE user_id = ?", member.getUserId());
-        call(Route.GENERATE, member).andExpect(status().isTooManyRequests());
+        call(Route.GENERATE, member).andExpect(status().isTooManyRequests())
+            .andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
 
         assertThat(sent).isEmpty();
         assertThat(reserved("GLOBAL")).isEqualTo(3);
@@ -530,7 +644,7 @@ class PaidAiIntegrationTest {
 
         assertThat(sent).hasSize(1);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(1);
-        verify(budget).reserve(anyString(), eq("MEMBER"), eq("DIET"));
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq("DIET"), eq(coach));
         verify(budget).settle(RESERVATION, "UNKNOWN", null, null);
         verifyNoMoreInteractions(budget);
     }
@@ -689,7 +803,19 @@ class PaidAiIntegrationTest {
             new PrincipalDetails(user), null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
     }
 
+    /** 회원은 coach 와 연결하고 트레이너에게는 크레딧을 준다. 관리자에게는 낼 사람이 없다. */
     private UserProfileEntity user(String accountRole) {
+        UserProfileEntity user = account(accountRole);
+        if (accountRole.equals("TRAINER")) {
+            CreditFixture.fund(jdbc, user.getUserId(), CREDITS);
+        } else if (accountRole.equals("MEMBER")) {
+            CreditFixture.connect(jdbc, coach, user.getUserId());
+        }
+        return user;
+    }
+
+    /** 연결도 크레딧도 없는 계정 */
+    private UserProfileEntity account(String accountRole) {
         UserProfileEntity user = users.saveAndFlush(UserProfileEntity.builder()
             .email(UUID.randomUUID() + "@fitcore.test").status(UserStatus.ACTIVE).build());
         createdUsers.add(user.getUserId());

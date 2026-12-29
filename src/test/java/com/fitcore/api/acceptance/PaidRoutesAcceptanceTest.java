@@ -8,6 +8,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
+
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 
 import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 
@@ -36,6 +39,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Keep Spring's request mappings, filters and real RestClient. Replace only the final HTTP transport. */
@@ -138,16 +142,29 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
             + " WHERE status = 'SETTLED' AND charged_micro = 15 AND pool = 'MEMBER'", Integer.class);
     }
 
+    /** What the ledger counted. The trainer and the owner are shown the same number, and the member is shown none. */
     private int used(Actor actor, String feature) throws Exception {
+        int counted = jdbc.queryForObject("SELECT COALESCE(SUM(reserved_calls), 0) FROM ai_request_limits"
+            + " WHERE bucket_key = ?", Integer.class, "FEATURE:" + feature + ":" + actor.id);
         var usage = body(actor.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk()));
         assertThat(usage.required("approved").asBoolean()).isTrue();
         assertThat(usage.required("blockReason").isNull()).isTrue();
+        if (actor == member) {
+            assertThat(usage.required("limits")).isEmpty();
+            return counted;
+        }
         for (var limit : usage.required("limits")) {
             if (feature.equals(limit.required("feature").asText())) {
-                return limit.required("used").asInt();
+                assertThat(limit.required("used").asInt()).isEqualTo(counted);
+                return counted;
             }
         }
         throw new AssertionError("Unexpected feature");
+    }
+
+    private void expectSpent(Actor coach, long given, long spent) {
+        assertThat(CreditFixture.balance(jdbc, coach.id))
+            .isEqualTo(new CreditFixture.Balance(given - spent, 0, spent));
     }
 
     private int countedFor(Actor actor) {
@@ -155,8 +172,12 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
             + " WHERE user_id = ? OR bucket_key LIKE ?", Integer.class, actor.id, "%" + actor.id);
     }
 
+    /** Two routines 30 each, a diet 20, a workout log 1 and a supplement question 2. Speech and the owner cost nothing. */
     @Test
-    void memberTrainerAndOwnerReachEveryPaidRouteWithoutAnyLinkAndPayTheSameWay() throws Exception {
+    void memberTrainerAndOwnerReachEveryPaidRouteAndTheTrainerPaysForTheFirstTwo() throws Exception {
+        connect(trainer, member);
+        giveCredits(trainer, 200);
+        long spent = 0;
         for (Actor actor : List.of(member, trainer, owner)) {
             int before = settledCalls();
             sent.clear();
@@ -171,34 +192,90 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
             }
             assertThat(used(actor, "SUPPLEMENT")).isOne();
             assertThat(used(actor, "IMAGE")).isZero();
+            spent += actor == owner ? 0 : 83;
+            expectSpent(trainer, 200, spent);
         }
         finishWorkout(member, playerPayload(member, saveRoutine(member)));
     }
 
+    /** Applying is not enough, one trainer pays, two are ambiguous, and leaving ends it at the very next request. */
     @Test
-    void aTrainerLinkIsNeitherNeededNorChargedAtAnyStage() throws Exception {
+    void onlyTheOneActiveTrainerPaysAndOnlyWhileTheMembershipLasts() throws Exception {
         String diet = "/api/ai/parse-diet";
+        giveCredits(trainer, 100);
+        giveCredits(otherTrainer, 100);
+        expectNobodyPays(member);
         String application = applyForMembership(trainer, member);
-        member.call(request(diet)).andExpect(status().isOk());
+        expectNobodyPays(member);
+
         String link = approveLink(trainer, application);
-        // Two trainers are only possible for a member who had both before V38.
-        ApprovedLinkFixture.earlierTrainer(jdbc, otherTrainer.id, member.id);
+
         member.call(request(diet)).andExpect(status().isOk());
-        assertThat(used(member, "DIET")).as("Two trainers do not add or double a charge").isEqualTo(2);
+        expectSpent(trainer, 100, 20);
+        expectSpent(otherTrainer, 100, 0);
+
+        connect(otherTrainer, member);
+        expectNobodyPays(member);
 
         trainer.call(delete(LINKS + "/{id}", link)).andExpect(status().isNoContent());
         member.call(request(diet)).andExpect(status().isOk());
+        expectSpent(trainer, 100, 20);
+        expectSpent(otherTrainer, 100, 20);
         for (Actor coach : List.of(trainer, otherTrainer)) {
-            assertThat(countedFor(coach)).as("The member's calls are never the trainer's").isZero();
+            assertThat(countedFor(coach)).as("The daily count stays with the member who called").isZero();
         }
+        assertThat(used(member, "DIET")).isEqualTo(2);
+
         owner.call(submit("/api/admin/trainers/" + otherTrainer.id + "/revoke",
             json.createObjectNode().put("reasonCode", "OWNER_REQUEST"))).andExpect(status().isOk());
         otherTrainer.call(get(ME)).andExpect(status().isUnauthorized());
-        member.call(request(diet)).andExpect(status().isOk());
+        expectNobodyPays(member);
+        expectSpent(otherTrainer, 100, 20);
+        assertThat(sent).hasSize(2);
 
-        assertThat(sent).hasSize(4);
-        assertThat(used(member, "DIET")).isEqualTo(4);
+        // Everything that is not AI still works without a trainer.
         member.call(get("/api/profile/me")).andExpect(status().isOk());
+        finishWorkout(member, playerPayload(member, saveRoutine(member)));
+    }
+
+    /** Every route that calls a model, and never the local speech route. */
+    private void expectNobodyPays(Actor actor) throws Exception {
+        int calls = sent.size();
+        int counted = countedFor(actor);
+        for (String route : ROUTES) {
+            if (!route.endsWith("/stt")) {
+                actor.call(request(route)).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("AI_TRAINER_REQUIRED"));
+            }
+        }
+        assertThat(sent).hasSize(calls);
+        assertThat(countedFor(actor)).isEqualTo(counted);
+    }
+
+    /** Zero is the default. A grant opens the route, and taking the credits back closes it at the next request. */
+    @Test
+    void aNewTrainerStartsWithNothingAndARevokeWorksAtOnce() throws Exception {
+        String diet = "/api/ai/parse-diet";
+        connect(trainer, member);
+        for (Actor actor : List.of(trainer, member)) {
+            actor.call(request(diet)).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("AI_CREDIT_EXHAUSTED"));
+        }
+        giveCredits(trainer, 40);
+        member.call(request(diet)).andExpect(status().isOk());
+        owner.call(submit(CREDITS + "/" + trainer.id + "/revoke", json.createObjectNode()
+            .put("requestId", UUID.randomUUID().toString()).put("amount", 1).put("reason", "synthetic revoke")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.account.available").value(19));
+
+        for (Actor actor : List.of(trainer, member)) {
+            actor.call(request(diet)).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("AI_CREDIT_EXHAUSTED"));
+        }
+        assertThat(sent).hasSize(1);
+        assertThat(countedFor(trainer)).isZero();
+        assertThat(countedFor(member)).as("Only the call that was sent: the total and the diet limit").isEqualTo(2);
+        member.call(request("/api/ai/supplement-chat")).andExpect(status().isOk());
+        assertThat(CreditFixture.balance(jdbc, trainer.id)).isEqualTo(new CreditFixture.Balance(17, 0, 22));
     }
 
     /** The demo login is gone. Its old flag above must not bring it back. */

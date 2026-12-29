@@ -539,7 +539,10 @@ class OwnerLinkFlowTest {
             // 권한의 인증 앱과 이력. 권한 자체(delegation_grants)는 USER_RECORDS 로 확인한다.
             "delegation_mfa.user_id", "delegation_audit.actor_user_id", "delegation_audit.target_user_id",
             // 샌드박스의 합성 트레이너에게만 있고, 이미 확인하는 정원 행의 FK 없이는 존재할 수 없다.
-            "trainer_sandbox_coach_fixture.trainer_id"));
+            "trainer_sandbox_coach_fixture.trainer_id",
+            // 빈 계정은 MEMBER 뿐이고 회원은 크레딧을 쓰지 못한다. 전 트레이너에게 남은 잔액은 소유자가 계속 보고 회수할 수 있다.
+            "trainer_credit_accounts.trainer_id", "trainer_credit_charges.trainer_id",
+            "trainer_credit_adjustments.trainer_id", "trainer_credit_adjustments.actor_id"));
         Class<?> store = Class.forName("com.fitcore.api.domain.trainer.account.OwnerLinkStore");
         @SuppressWarnings("unchecked")
         Map<String, List<String>> checked =

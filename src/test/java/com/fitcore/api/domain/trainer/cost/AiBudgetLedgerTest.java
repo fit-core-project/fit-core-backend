@@ -2,6 +2,7 @@ package com.fitcore.api.domain.trainer.cost;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.Mockito.mock;
 
 import java.sql.Connection;
 import java.sql.Statement;
@@ -31,6 +32,7 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import com.fitcore.api.domain.trainer.cost.BudgetFixture.SettableClock;
 import com.fitcore.api.domain.trainer.cost.BudgetPosition.State;
+import com.fitcore.api.domain.trainer.credit.TrainerCreditLedger;
 
 /** V22 스크립트를 빈 H2 에 직접 적용하고 실제 커밋과 잠금으로 확인한다. 네트워크나 키는 쓰지 않는다. */
 class AiBudgetLedgerTest {
@@ -457,7 +459,7 @@ class AiBudgetLedgerTest {
 
     private AiBudgetService service(String... overrides) {
         return new AiBudgetService(BudgetFixture.config(overrides), new AiBudgetStore(jdbc),
-            new DataSourceTransactionManager(dataSource), clock);
+            mock(TrainerCreditLedger.class), new DataSourceTransactionManager(dataSource), clock);
     }
 
     private static BudgetHold reserve(AiBudgetService service, String pool, String feature) {

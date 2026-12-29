@@ -41,8 +41,9 @@ class TrainerCapacityAcceptanceTest extends TrainerApprovalSupport {
         trainer.call(get(LINKS)).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
         assertThat(approve(otherTrainer, request).andReturn().getResponse().getStatus()).isIn(404, 409);
         expectCapacity(10, 0);
+        // Nobody pays for the member's AI any more, but recording by hand needs no trainer.
         member.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.approved").value(true));
+            .andExpect(jsonPath("$.approved").value(false)).andExpect(jsonPath("$.limits").isEmpty());
         finishWorkout(member, playerPayload(member, saveRoutine(member)));
     }
 

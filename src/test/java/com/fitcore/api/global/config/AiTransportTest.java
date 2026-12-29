@@ -15,6 +15,7 @@ import org.springframework.web.client.RestClient;
 
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.domain.trainer.paid.PaidAiRoute;
@@ -42,6 +43,7 @@ class AiTransportTest {
     void normalizedBaseUrlAndOptionalRirRoundTripViaRealSpringConverters() {
         PaidAiGate gate = mock(PaidAiGate.class);
         when(gate.reserveCall(PaidAiRoute.GENERATE_ROUTINE)).thenReturn("synthetic-token");
+        AdmissionFixture.admitWithoutCredits(gate);
         AiBudgetService budget = mock(AiBudgetService.class);
         when(budget.reserve(anyString(), eq("MEMBER"), eq("ROUTINE")))
             .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 98304, 4096));

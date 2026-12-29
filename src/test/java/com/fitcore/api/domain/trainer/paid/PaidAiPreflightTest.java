@@ -64,6 +64,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
@@ -81,7 +82,7 @@ import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 @SpringBootTest(properties = {
     "FITCORE_AI_INTERNAL_TOKEN=" + PaidAiPreflightTest.TOKEN, "ai.server.url=http://" + PaidAiPreflightTest.HOST,
     "ai.paid.account-per-day=100", "ai.paid.global-per-day=100000", "ai.limits.global-per-minute=1000",
-    "fit.trainer.cost.enabled=true", "fit.trainer.cost.mode=PREPAID", "fit.trainer.cost.prepaid.available-usd=44.08",
+    "fit.trainer.enabled=true", "fit.trainer.cost.enabled=true", "fit.trainer.cost.mode=PREPAID", "fit.trainer.cost.prepaid.available-usd=44.08",
     "fit.trainer.cost.evidence.prepaid-approved=true", "fit.trainer.cost.evidence.autoreload-disabled=true",
     "fit.trainer.cost.evidence.usage=true", "fit.trainer.cost.evidence.prices=true",
     "fit.trainer.cost.features.diet.model=synthetic", "fit.trainer.cost.features.diet.input-usd-per-million=1",
@@ -169,6 +170,8 @@ class PaidAiPreflightTest {
     private int readinessStatus = 200;
     private String readinessBody = READY;
     private IOException readinessFailure;
+    /** member 의 크레딧을 내는 트레이너 */
+    private String coach;
     private UserProfileEntity member;
 
     static Stream<Arguments> everyRouteAndRefusal() {
@@ -202,9 +205,12 @@ class PaidAiPreflightTest {
             request.setResponse(response);
             return request;
         });
-        when(budget.reserve(anyString(), anyString(), anyString()))
+        when(budget.reserve(anyString(), anyString(), anyString(), anyString()))
             .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 32768, 1536));
+        coach = user("TRAINER").getUserId();
+        CreditFixture.fund(jdbc, coach, 1000);
         member = user("MEMBER");
+        CreditFixture.connect(jdbc, coach, member.getUserId());
     }
 
     @AfterEach
@@ -213,6 +219,7 @@ class PaidAiPreflightTest {
         jdbc.update("DELETE FROM ai_request_limits");
         for (String userId : createdUsers) {
             jdbc.update("DELETE FROM routine_drafts WHERE user_id = ?", userId);
+            CreditFixture.clean(jdbc, userId);
             jdbc.update("DELETE FROM user_profiles WHERE user_id = ?", userId);
         }
     }
@@ -236,7 +243,7 @@ class PaidAiPreflightTest {
         MockClientHttpRequest paid = sent.getLast();
         assertThat(paid.getHeaders().get("X-Fitcore-Internal-Token")).containsExactly(TOKEN);
         assertThat(paid.getHeaders().get("X-Fitcore-Reservation-Id")).containsExactly(RESERVATION);
-        verify(budget).reserve(anyString(), eq("MEMBER"), eq(route.feature));
+        verify(budget).reserve(anyString(), eq("MEMBER"), eq(route.feature), eq(coach));
         verify(quality).recordCall(eq(member.getUserId()), any(), any(), any(), anyLong());
         assertThat(counted("ACCOUNT:" + member.getUserId())).isEqualTo(1);
         assertThat(counted("GLOBAL")).isEqualTo(1);
@@ -418,7 +425,7 @@ class PaidAiPreflightTest {
 
     private void assertNothingWasSpentOrRecorded() {
         for (String table : List.of("ai_request_limits", "ai_budget_cycles", "ai_budget_reservations",
-            "ai_dispatch_claims", "routine_drafts")) {
+            "ai_dispatch_claims", "trainer_credit_charges", "routine_drafts")) {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class)).as(table).isZero();
         }
         verifyNoInteractions(budget, quality);

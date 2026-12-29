@@ -28,6 +28,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fitcore.api.domain.routine.dto.Prescription;
 import com.fitcore.api.domain.routine.dto.RoutineBlock;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
 import com.fitcore.api.domain.weight.feedback.WeightFeedbackService;
@@ -101,6 +102,7 @@ class WeightRecommendationApiTest {
         when(trainer.current(anyString())).thenReturn(Map.of());
         when(feedback.record(any())).thenReturn("rec-1");
         doNothing().when(gate).requireAccess();
+        AdmissionFixture.admitWithoutCredits(gate);
         // AI 가 추천까지 지어내 보내도 서버의 추천으로 보이면 안 된다.
         when(ai.generateRoutine(any(), any())).thenReturn(json.readValue("""
             {"generationStatus":"success","statusReasonCode":"none","isFallback":false,"totalEstimatedTime":45,

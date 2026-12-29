@@ -52,6 +52,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Source;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -144,6 +145,7 @@ class CoachFirstFlowTest {
         when(days.answer(any(), any(), any())).thenReturn(FACTS);
         when(help.answer(any())).thenReturn(FACTS);
         trainer = user("TRAINER");
+        CreditFixture.fund(jdbc, trainer, 1000);
         jdbc.update("INSERT INTO trainer_member_capacities (trainer_id, max_members, updated_at) VALUES (?, 5, ?)",
             trainer, LocalDateTime.of(2026, 12, 29, 0, 0));
         String member = user("MEMBER");

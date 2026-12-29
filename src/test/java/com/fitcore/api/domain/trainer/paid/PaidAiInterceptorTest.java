@@ -3,10 +3,13 @@ package com.fitcore.api.domain.trainer.paid;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -17,7 +20,6 @@ import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.util.Map;
-import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,7 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -39,7 +41,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import com.fitcore.api.domain.trainer.cost.AiBudgetException;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.cost.BudgetBlock;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
 
 /** 전송 직전의 예약, 헤더, 정산만 본다. 네트워크와 DB 는 쓰지 않는다. */
@@ -47,7 +51,8 @@ class PaidAiInterceptorTest {
     private static final String TOKEN = "synthetic-internal-token-0123456789";
     private static final String RESERVATION = "11111111-2222-4333-8444-555555555555";
     private static final String OTHER_RESERVATION = "99999999-2222-4333-8444-555555555555";
-    private static final BudgetHold HOLD = new BudgetHold(RESERVATION, "synthetic-model", 1000, 200);
+    private static final String REQUEST = "77777777-2222-4333-8444-555555555555";
+    private static final BudgetHold HOLD =new BudgetHold(RESERVATION, "synthetic-model", 1000, 200);
     private static final byte[] BODY = {1};
 
     private final PaidAiGate gate = mock(PaidAiGate.class);
@@ -59,6 +64,7 @@ class PaidAiInterceptorTest {
     @BeforeEach
     void setUp() {
         when(gate.reserveCall(any())).thenReturn(TOKEN);
+        AdmissionFixture.admitWithoutCredits(gate);
         when(budget.reserve(anyString(), anyString(), anyString())).thenReturn(HOLD);
     }
 
@@ -114,20 +120,71 @@ class PaidAiInterceptorTest {
         assertThat(request.getHeaders().get("X-Fitcore-Reservation-Id")).isNull();
         assertThat(request.getHeaders().get("X-Fitcore-Model")).isNull();
         verify(gate).reserveCall(PaidAiRoute.STT);
+        verify(gate, never()).admit(any(), anyBoolean());
         verifyNoInteractions(budget);
     }
 
     @Test
-    void everyCallAsksForANewRandomRequestId() throws Exception {
-        respond(HttpStatus.OK, new HttpHeaders());
+    void theTrainerWhoPaysAndTheRequestIdComeFromTheAdmission() throws Exception {
+        when(gate.admit(PaidAiRoute.PARSE_DIET, false)).thenReturn(new PaidAiAdmission(REQUEST, false, "trainer"));
+        when(budget.reserve(REQUEST, "MEMBER", "DIET", "trainer")).thenReturn(HOLD);
+        MockClientHttpRequest request = post("/parse-diet");
+        respond(HttpStatus.OK, receipt(RESERVATION, "SETTLED", "10", "20"));
 
-        interceptor.intercept(post("/parse-diet"), BODY, execution);
-        interceptor.intercept(post("/parse-diet"), BODY, execution);
+        interceptor.intercept(request, BODY, execution);
 
-        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
-        verify(budget, times(2)).reserve(ids.capture(), eq("MEMBER"), eq("DIET"));
-        assertThat(ids.getAllValues()).doesNotHaveDuplicates().doesNotContain(RESERVATION)
-            .allSatisfy(id -> assertThat(UUID.fromString(id).version()).isEqualTo(4));
+        InOrder order = inOrder(gate, budget, execution);
+        order.verify(gate).admit(PaidAiRoute.PARSE_DIET, false);
+        order.verify(gate).reserveCall(PaidAiRoute.PARSE_DIET);
+        order.verify(budget).reserve(REQUEST, "MEMBER", "DIET", "trainer");
+        order.verify(execution).execute(any(), any());
+        order.verify(budget).settle(RESERVATION, "SETTLED", 10, 20);
+        verifyNoMoreInteractions(budget);
+        // AI 서버에는 누가 내는지 알리지 않는다.
+        assertThat(request.getHeaders().toString()).doesNotContain("trainer", REQUEST);
+    }
+
+    @Test
+    void aCallNobodyPaysForUsesNoCountAndNoMoney() {
+        when(gate.admit(any(), anyBoolean())).thenThrow(PaidAiException.trainerRequired());
+
+        assertThatThrownBy(() -> interceptor.intercept(post("/parse-diet"), BODY, execution))
+            .isInstanceOfSatisfying(PaidAiException.class, e -> {
+                assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                assertThat(e.getCode()).isEqualTo("AI_TRAINER_REQUIRED");
+            });
+
+        verify(gate, never()).reserveCall(any());
+        verifyNoInteractions(budget, execution);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "CREDIT_LIMIT, 429, AI_CREDIT_EXHAUSTED", "DUPLICATE_REQUEST, 409, AI_DUPLICATE_REQUEST",
+        "CYCLE_STOP, 503, AI_PAID_UNAVAILABLE", "POOL_LIMIT, 503, AI_PAID_UNAVAILABLE",
+        "INVALID_REQUEST, 503, AI_PAID_UNAVAILABLE", "LEDGER_UNAVAILABLE, 503, AI_PAID_UNAVAILABLE"
+    })
+    void onlyCreditAndDuplicateRefusalsAreExplained(BudgetBlock reason, int status, String code) {
+        AiBudgetException refused = mock(AiBudgetException.class);
+        when(refused.getReason()).thenReturn(reason);
+        when(budget.reserve(any(), any(), any())).thenThrow(refused);
+
+        assertThatThrownBy(() -> interceptor.intercept(post("/parse-diet"), BODY, execution))
+            .isInstanceOfSatisfying(PaidAiException.class, e -> {
+                assertThat(e.getStatus().value()).isEqualTo(status);
+                assertThat(e.getCode()).isEqualTo(code);
+                assertThat(e.getRetryAfterSeconds()).isZero();
+                assertThat(e.getMessage()).doesNotContainPattern("[0-9]");
+            });
+        verifyNoInteractions(execution);
+    }
+
+    @Test
+    void aCallIsNeverFreeByAccident() {
+        assertThatThrownBy(() -> new PaidAiAdmission(REQUEST, false, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PaidAiAdmission(REQUEST, true, "trainer"))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     /** 빈 칸은 헤더가 없다는 뜻이다. HOLD 의 상한은 입력 1000, 출력 200 이다. */

@@ -22,6 +22,7 @@ import org.springframework.web.client.RestClient;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -76,6 +77,7 @@ class WeightUnitApiTest {
     @BeforeEach
     void trainedTwice() throws Exception {
         doNothing().when(gate).requireAccess();
+        AdmissionFixture.admitWithoutCredits(gate);
         when(ai.generateRoutine(any(), any())).thenReturn(json.readValue("""
             {"generationStatus":"success","statusReasonCode":"none","isFallback":false,"totalEstimatedTime":45,
              "summaryTitle":"demo","rationaleSummary":["demo"],"warnings":[],

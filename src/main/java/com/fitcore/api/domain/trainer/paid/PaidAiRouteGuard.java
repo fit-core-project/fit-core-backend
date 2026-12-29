@@ -14,7 +14,7 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * 자격이 없거나 AI 서버가 준비되지 않은 요청을 본문 처리 전에 거절한다. 우회를 막는 최종 확인과 예약은
+ * 자격이나 크레딧이 없거나 AI 서버가 준비되지 않은 요청을 본문 처리 전에 거절한다. 우회를 막는 최종 확인과 예약은
  * PaidAiInterceptor 가 한다.
  */
 @Component
@@ -37,7 +37,12 @@ class PaidAiRouteGuard implements HandlerInterceptor, WebMvcConfigurer {
             && request.getUserPrincipal() != null) {
             gate.requireAccess();
             PaidAiRoute.inbound(request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE))
-                .ifPresent(gate::requireReady);
+                .ifPresent(route -> {
+                    gate.requireReady(route);
+                    if (route.external()) {
+                        gate.admit(route, false);
+                    }
+                });
         }
         return true;
     }

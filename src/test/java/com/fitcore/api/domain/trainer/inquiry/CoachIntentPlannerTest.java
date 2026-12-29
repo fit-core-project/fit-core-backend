@@ -48,6 +48,7 @@ import org.springframework.web.client.RestClient;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.domain.trainer.paid.PaidAiRoute;
@@ -79,6 +80,7 @@ class CoachIntentPlannerTest {
         when(access.epoch(TRAINER)).thenReturn(3L);
         when(access.sameEpoch(TRAINER, 3L)).thenReturn(true);
         when(gate.reserveCall(PaidAiRoute.COACH_PLAN)).thenReturn(TOKEN);
+        AdmissionFixture.admitWithoutCredits(gate);
         when(budget.reserve(anyString(), eq("MEMBER"), eq("WORKOUT")))
             .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 32_768, 1_536));
     }

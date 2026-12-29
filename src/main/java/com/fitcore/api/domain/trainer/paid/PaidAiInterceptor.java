@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -27,12 +26,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
+import com.fitcore.api.domain.trainer.cost.AiBudgetException;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.cost.BudgetBlock;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
 
 /**
- * AI 서버로 나가는 모든 요청에 걸린다. 어느 컨트롤러나 서비스에서 부르든 계정 확인과 횟수(V21), 금액 예약(V22)을
- * 모두 통과해야 전송된다. 상태 확인(GET /api/ai/health)만 예외이며, PaidAiRoute 에 없는 경로는 보내지 않는다.
+ * AI 서버로 나가는 모든 요청에 걸린다. 어느 컨트롤러나 서비스에서 부르든 계정 확인과 횟수(V21), 금액과 크레딧 예약(V22,
+ * V50)을 모두 통과해야 전송된다. 상태 확인(GET /api/ai/health)만 예외이며, PaidAiRoute 에 없는 경로는 보내지 않는다.
  *
  * <p>다시 보내지 않는다. 결과가 확실하지 않으면 예약을 풀지 않으므로 실제보다 많이 차감될 수는 있어도 적게
  * 차감되지는 않는다.
@@ -81,9 +82,11 @@ public class PaidAiInterceptor implements ClientHttpRequestInterceptor {
         }
         PaidAiRoute route = PaidAiRoute.of(request);
         Approval approval = requireAllowedAttemptOutsideTransaction(route, body);
+        // 크레딧을 낼 사람이 없는 요청이 하루 횟수를 쓰지 않도록 횟수보다 먼저 확인한다.
+        PaidAiAdmission admission = route.external() ? gate.admit(route, approval != null) : null;
         String token = gate.reserveCall(route);
         Attempt first = approval == null ? markAttempted() : null;
-        BudgetHold hold = route.external() ? reserveCost(route, approval) : null;
+        BudgetHold hold = admission == null ? null : reserveCost(route, admission, approval);
 
         HttpHeaders headers = request.getHeaders();
         OWN_HEADERS.forEach(headers::remove);
@@ -156,16 +159,28 @@ public class PaidAiInterceptor implements ClientHttpRequestInterceptor {
     }
 
     /** 둘째 단계의 예약이 첫 예약과 같으면 한 번 낸 돈으로 두 번 부르는 것이라 보내지 않는다. */
-    private BudgetHold reserveCost(PaidAiRoute route, Approval approval) {
+    private BudgetHold reserveCost(PaidAiRoute route, PaidAiAdmission admission, Approval approval) {
+        BudgetBlock block = null;
         try {
-            BudgetHold hold = budgets.getObject()
-                .reserve(UUID.randomUUID().toString(), POOL, route.costFeature().name());
+            AiBudgetService budget = budgets.getObject();
+            String feature = route.costFeature().name();
+            BudgetHold hold = admission.exempt()
+                ? budget.reserve(admission.requestId(), POOL, feature)
+                : budget.reserve(admission.requestId(), POOL, feature, admission.trainerId());
             if (usable(hold) && (approval == null || !approval.reservationId().equals(hold.reservationId()))) {
                 return hold;
             }
             log.warn("event=ai_budget_hold_invalid route={}", route);
         } catch (RuntimeException e) {
             log.warn("event=ai_budget_reserve_refused route={} type={}", route, e.getClass().getSimpleName());
+            block = e instanceof AiBudgetException refused ? refused.getReason() : null;
+        }
+        // 이 둘만 부른 사람이 알아야 한다. 금액이 모자란 것은 알리지 않는다.
+        if (block == BudgetBlock.CREDIT_LIMIT) {
+            throw PaidAiException.creditExhausted();
+        }
+        if (block == BudgetBlock.DUPLICATE_REQUEST) {
+            throw PaidAiException.duplicateRequest();
         }
         throw PaidAiException.unavailable();
     }
