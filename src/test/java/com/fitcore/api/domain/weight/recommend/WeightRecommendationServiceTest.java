@@ -39,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -194,6 +195,18 @@ class WeightRecommendationServiceTest {
     }
 
     @Test
+    void bodyweightHistoryIsKnownButHasNoKilograms() {
+        Map<String, Object> set = new HashMap<>(Map.of("reps", 12, "warmup", false));
+        Map<String, Object> history = history(false);
+        history.put("unit", "BODYWEIGHT");
+        history.put("history", List.of(Map.of("exerciseId", "47", "unit", "BODYWEIGHT", "daysAgo", 2, "sets", List.of(set))));
+        when(histories.current("30")).thenReturn(history);
+        WeightRecommendation result = service.recommend(ask(8, null));
+        refused(result, "NO_LOAD");
+        assertThat(result.exploration()).isFalse();
+    }
+
+    @Test
     void painThatCannotBeCheckedAgainstTheCatalogRefusesTheWeight() {
         UserProfileEntity profile = mock(UserProfileEntity.class);
         when(profile.getPainAreas()).thenReturn(List.of(new PainAreas("shoulder", null)));
@@ -202,6 +215,8 @@ class WeightRecommendationServiceTest {
 
         when(exercises.existsById(30L)).thenReturn(true);
         assertThat(service.recommend(ask(8, null)).weightKg()).isEqualTo(62.5);
+        refused(service.recommend(new WeightRecommendRequest(
+            "030", null, null, 1, 8, null, null, null, null, null, null)), "PAIN_UNCHECKED");
     }
 
     @Test
@@ -217,7 +232,7 @@ class WeightRecommendationServiceTest {
         WeightEngine.Request request = asked.getFirst();
         assertThat(request.equipmentId()).isEqualTo("gym-1");
         assertThat(request.availableKg()).containsExactly(55.0, 60.0, 62.5);
-        assertThat(request.stepKg()).isEqualTo(5.0);
+        assertThat(request.stepKg()).isNull();
         // 고정하지 않은 처방 중량도 넘지 않는다.
         assertThat(request.limits()).isEqualTo(new WeightEngine.Constraints(null, 60.0, null, false, false));
         assertThat(request.condition().fatigued()).isTrue();
@@ -237,12 +252,26 @@ class WeightRecommendationServiceTest {
                 Map.of("weightKg", 60.0, "fixed", true, "deloadUntil", until.toString(), "deloadPercent", 10));
             service.recommend(ask(8, null));
         }
-        when(trainer.current("30")).thenReturn(Map.of("deloadUntil", TODAY, "deloadPercent", 20));
+        when(trainer.current("30")).thenReturn(Map.of("deloadPercent", 20));
+        service.recommend(ask(8, null));
+        when(trainer.current("30")).thenReturn(Map.of("deloadUntil", TODAY.toString()));
         service.recommend(ask(8, null));
 
-        assertThat(asked).extracting(request -> request.limits().fixedKg()).containsExactly(60.0, null, 60.0, null);
-        assertThat(asked).extracting(request -> request.limits().maxKg()).containsExactly(null, 54.0, null, 48.0);
-        assertThat(asked).extracting(request -> request.condition().deload()).containsExactly(false, true, false, true);
+        assertThat(asked).extracting(request -> request.limits().fixedKg())
+            .containsExactly(60.0, null, 60.0, null, null);
+        assertThat(asked).extracting(request -> request.limits().maxKg())
+            .containsExactly(null, 54.0, null, 48.0, null);
+        assertThat(asked).extracting(request -> request.condition().deload())
+            .containsExactly(false, true, false, true, true);
+    }
+
+    @Test
+    void theStepComesFromTheMachineAndOnlyWithoutOneFromTheTrainer() {
+        when(trainer.current("30")).thenReturn(Map.of("unitKg", 1.0));
+        service.recommend(ask(8, null));
+        when(equipments.current("30", null)).thenReturn(Map.of("id", "g", "unitKg", 5.0, "weightsKg", List.of()));
+        service.recommend(ask(8, null));
+        assertThat(asked).extracting(WeightEngine.Request::stepKg).containsExactly(1.0, 5.0);
     }
 
     @ParameterizedTest
@@ -390,6 +419,13 @@ class WeightRecommendationServiceTest {
         InOrder order = inOrder(trainer, feedback);
         order.verify(trainer).requireTrainerRead("m");
         order.verify(feedback).forMember("m");
+        order.verify(trainer).requireTrainerRead("m");
+    }
+
+    @Test
+    void feedbackReadWhileSharingWasRevokedIsNotReturned() {
+        doNothing().doThrow(new IllegalStateException("revoked")).when(trainer).requireTrainerRead("m");
+        assertThatThrownBy(() -> service.memberFeedback("m")).hasMessage("revoked");
     }
 
     @Test

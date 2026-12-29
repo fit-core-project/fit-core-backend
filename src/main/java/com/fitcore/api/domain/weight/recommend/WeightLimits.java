@@ -18,8 +18,10 @@ record WeightLimits(Double maxKg, Double fixedKg, boolean deload) {
     /** @param lastKg 직전 세션에서 가장 무거웠던 본 세트. 디로드 비율의 기준이고 없으면 null */
     static WeightLimits of(Map<String, Object> trainer, Double lastKg, LocalDate today) {
         Double prescribed = number(trainer, "weightKg");
+        // 끝나는 날 없이 비율만 정한 디로드는 트레이너가 지울 때까지 계속된다.
         String until = text(trainer, "deloadUntil");
-        boolean deload = until != null && !today.isAfter(LocalDate.parse(until));
+        boolean deload = until == null ? number(trainer, "deloadPercent") != null
+            : !today.isAfter(LocalDate.parse(until));
         Double percent = deload ? number(trainer, "deloadPercent") : null;
 
         Double deloadCap = null;

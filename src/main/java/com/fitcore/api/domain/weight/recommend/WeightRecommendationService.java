@@ -164,14 +164,16 @@ public class WeightRecommendationService {
         return decided;
     }
 
-    /** 권한을 먼저 확인한다. 거부되면 회원의 기록을 읽지 않는다. */
+    /** 권한이 없으면 회원의 기록을 읽지 않는다. 읽는 동안 공유가 끝났으면 읽은 것도 내보내지 않는다. */
     public List<Map<String, Object>> memberFeedback(String memberId) {
         WeightPrescriptionService trainer = trainers.getIfAvailable();
         if (trainer == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         trainer.requireTrainerRead(memberId);
-        return feedback.forMember(memberId);
+        List<Map<String, Object>> found = feedback.forMember(memberId);
+        trainer.requireTrainerRead(memberId);
+        return found;
     }
 
     private Facts facts(String exerciseId, String equipmentId, Set<String> painAreas) {
@@ -194,14 +196,15 @@ public class WeightRecommendationService {
         Double lastKg = sessions.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
             .findFirst().orElse(null);
         // 컨디션을 읽지 못하면 통증이 없다는 것도 알 수 없으므로 기록이 없는 것과 같이 다룬다.
-        boolean known = lastKg != null && condition != null;
+        boolean known = condition != null
+            && sessions.stream().flatMap(session -> session.sets().stream()).anyMatch(set -> !set.warmup());
 
         WeightLimits limits = WeightLimits.of(facts.trainer(), lastKg, LocalDate.now(KST));
         Integer reps = largest(ask.reps(), whole(facts.trainer(), "maxReps"));
         Double rir = largest(ask.rir(), number(facts.trainer(), "targetRir"));
         WeightEngine.Recommendation answer = ask(facts, ask, sessions, condition, pain, limits, reps);
 
-        String refusal = refusal(facts, ask, answer, pain, known, limits.maxKg(), reps, rir);
+        String refusal = refusal(facts, ask, answer, pain, known, lastKg, limits.maxKg(), reps, rir);
         boolean blocked = pain || answer != null && "STOP".equals(answer.action());
         Set<String> reasons = new LinkedHashSet<>();
         if (answer != null && answer.reasons() != null) {
@@ -226,14 +229,16 @@ public class WeightRecommendationService {
                                             Map<String, Object> condition, boolean pain, WeightLimits limits,
                                             Integer reps) {
         Map<String, Object> state = condition == null ? Map.of() : condition;
+        // 엔진은 중량 목록이나 간격 중 하나만 받는다. 실제 목록이 있으면 간격은 추측일 뿐이다.
         List<Double> weights = numbers(facts.equipment(), "weightsKg");
-        Double step = number(facts.equipment(), "unitKg");
+        Double step = !weights.isEmpty() ? null : facts.equipment().isEmpty()
+            ? number(facts.trainer(), "unitKg") : number(facts.equipment(), "unitKg");
         try {
             return engine.apply(new WeightEngine.Request(
                 facts.exerciseId(), text(facts.equipment(), "id"),
                 goal(text(facts.history(), "goal"), reps), text(facts.history(), "movement"),
                 text(facts.history(), "kind"), text(facts.history(), "unit"),
-                weights, step == null ? number(facts.trainer(), "unitKg") : step, null, null, ask.plannedSets(),
+                weights, step, null, null, ask.plannedSets(),
                 sessions, today(ask.today()),
                 new WeightEngine.Constraints(null, limits.maxKg(), limits.fixedKg(), false, false),
                 new WeightEngine.Condition(
@@ -248,10 +253,11 @@ public class WeightRecommendationService {
 
     /** kg 을 주지 않을 이유. 없으면 null 이고 엔진의 답을 그대로 쓴다. */
     private static String refusal(Facts facts, Ask ask, WeightEngine.Recommendation answer, boolean pain,
-                                  boolean known, Double maxKg, Integer reps, Double rir) {
+                                  boolean known, Double lastKg, Double maxKg, Integer reps, Double rir) {
         if (pain) return "PAIN";
         if (facts.painUnchecked()) return "PAIN_UNCHECKED";
         if (!known) return "NO_HISTORY";
+        if (lastKg == null) return "NO_LOAD"; // 맨몸이나 버티는 운동. 기록은 있지만 kg 이 없다.
         if (ask.today().stream().anyMatch(WeightRecommendationService::failedWithoutReps)) return "FAILED_SET";
         if (answer == null) return "INVALID_INPUT";
         Double kg = answer.targetKg();
@@ -352,12 +358,9 @@ public class WeightRecommendationService {
             .collect(Collectors.toSet());
     }
 
+    /** 기록 패키지가 통증을 확인할 수 있는 id 와 같은 기준이다. "030" 은 30 번 운동으로 보지 않는다. */
     private boolean inCatalog(String exerciseId) {
-        try {
-            return exercises.existsById(Long.parseLong(exerciseId));
-        } catch (NumberFormatException e) {
-            return false;
-        }
+        return exerciseId.matches("[1-9][0-9]{0,17}") && exercises.existsById(Long.parseLong(exerciseId));
     }
 
     private boolean demo() {
