@@ -1,5 +1,6 @@
 package com.fitcore.api.acceptance;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -48,10 +49,13 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
         List<String> ids = personaIds();
         reset().andExpect(status().isOk());
         assertThat(financialRows()).as("A reset keeps every count, reservation and dispatch").isEqualTo(before);
-        assertThat(List.of(account(owner, coach.key).getUserId(), account(owner, first.key).getUserId(),
-            account(owner, second.key).getUserId())).as("The counts stay with the same accounts").isEqualTo(ids);
+        assertThat(personas().stream().map(persona -> account(owner, persona.key).getUserId()).toList())
+            .as("The counts stay with the same accounts").isEqualTo(ids);
         owner.call(post(SANDBOX)).andExpect(status().isOk());
         expectExhausted(first);
+        for (Persona untouched : members.subList(2, members.size())) {
+            expectUsage(untouched, "SANDBOX", "DIET", 10, 0, 10);
+        }
 
         // One persona at its limit takes nothing from the others or from the real owner, and gives nothing back.
         for (Actor other : List.of(second, coach, owner, member)) {
@@ -105,15 +109,17 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
         }
     }
 
-    /** The report hides groups of fewer than ten people. One owner must not look like four of them. */
+    /** The report hides groups of fewer than ten people. One owner must not look like a group of twelve. */
     @Test
     void qualityStatisticsCountTheOwnerAsOnePersonAndSkipSyntheticCorrections() throws Exception {
         int calls = dietCalls();
         int people = dietPeople();
-        for (Actor actor : List.of(owner, coach, first, second, member)) {
+        List<Actor> everyone = new ArrayList<>(List.of(owner, member));
+        everyone.addAll(personas());
+        for (Actor actor : everyone) {
             askAi(actor).andExpect(status().isOk());
         }
-        await(() -> dietCalls() == calls + 5);
+        await(() -> dietCalls() == calls + 13);
         await(() -> dietPeople() == people + 2); // the owner and the real member
 
         String synthetic = agreeToQuality(first);

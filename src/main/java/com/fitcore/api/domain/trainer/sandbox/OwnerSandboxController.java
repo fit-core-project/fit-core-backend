@@ -40,7 +40,7 @@ public class OwnerSandboxController {
     }
 
     /** enum 으로 받으면 숫자(순서)도 통하므로 글자로 받아 이름과 정확히 비교한다. */
-    public record EnterRequest(@NotNull @Pattern(regexp = "TRAINER|MEMBER_1|MEMBER_2") String persona) {
+    public record EnterRequest(@NotNull @Pattern(regexp = "TRAINER|MEMBER_([1-9]|10)") String persona) {
     }
 
     @GetMapping
@@ -49,7 +49,7 @@ public class OwnerSandboxController {
     }
 
     @PostMapping
-    @Operation(summary = "샌드박스 만들기", description = "처음 한 번만 만들고, 이미 있으면 아무것도 바꾸지 않습니다.")
+    @Operation(summary = "샌드박스 만들기", description = "없는 합성 계정만 만듭니다. 이미 있는 계정과 기록은 바꾸지 않습니다.")
     public SandboxState create(Authentication login) {
         return sandbox.create(login);
     }

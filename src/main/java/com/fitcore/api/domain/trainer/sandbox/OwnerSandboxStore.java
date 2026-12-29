@@ -67,6 +67,13 @@ class OwnerSandboxStore {
             .collect(Collectors.toMap(Account::persona, Account::userId));
     }
 
+    /** 탈퇴나 정지로 닫힌 합성 계정이 있는지. 탈퇴한 계정은 accounts 에 나오지 않지만 종류의 자리는 차지한다. */
+    boolean hasClosedAccount(String ownerId) {
+        Integer closed = jdbc.queryForObject("SELECT COUNT(*) FROM user_profiles WHERE sandbox_owner_id = :ownerId"
+            + " AND (is_deleted <> 0 OR status IS NULL OR status <> 'ACTIVE')", owner(ownerId), Integer.class);
+        return closed == null || closed > 0;
+    }
+
     /** 방금 만든 계정을 합성 계정으로 표시한다. 소셜 계정이 없는 행에만 할 수 있고 되돌리는 메서드는 없다. */
     void mark(String userId, String ownerId, SandboxPersona persona) {
         int marked = jdbc.update("UPDATE user_profiles SET sandbox_owner_id = :ownerId, sandbox_persona = :persona,"

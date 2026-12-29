@@ -1,13 +1,18 @@
 package com.fitcore.api.acceptance;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -17,6 +22,7 @@ import com.fitcore.api.global.auth.SandboxFilter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -43,6 +49,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
     "spring.datasource.hikari.transaction-isolation=TRANSACTION_REPEATABLE_READ"})
 class OwnerSandboxTest extends SandboxJourneySupport {
     private static final String CONFIRMED = "{\"confirmed\":true}";
+    /** The members that a sandbox of an earlier release does not have. */
+    private static final Set<SandboxPersona> LATER =
+        EnumSet.range(SandboxPersona.MEMBER_3, SandboxPersona.MEMBER_10);
 
     @Autowired TransactionTemplate transaction;
 
@@ -101,18 +110,18 @@ class OwnerSandboxTest extends SandboxJourneySupport {
 
     @Test
     void theSyntheticAccountsHaveNoUsableLoginOfTheirOwn() throws Exception {
-        for (Persona persona : List.of(coach, first, second)) {
+        for (Persona persona : personas()) {
             persona.callWithOwnToken(get(PROFILE)).andExpect(status().isUnauthorized());
             persona.callWithOwnToken(get(SANDBOX)).andExpect(status().isUnauthorized());
         }
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM social_accounts WHERE user_id IN (?, ?, ?)",
-            Integer.class, personaIds().toArray())).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM social_accounts s JOIN user_profiles u"
+            + " ON u.user_id = s.user_id WHERE u.sandbox_owner_id = ?", Integer.class, owner.id)).isZero();
     }
 
     // ---------------------------------------------------------------- creating
 
     @Test
-    void creatingMakesOneTrainerAndTwoConnectedMembersExactlyOnce() throws Exception {
+    void creatingMakesOneTrainerAndTenConnectedMembersExactlyOnce() throws Exception {
         var before = allRows();
         var created = owner.call(post(SANDBOX)).andExpect(status().isOk());
         var read = owner.call(get(SANDBOX)).andExpect(status().isOk());
@@ -121,7 +130,15 @@ class OwnerSandboxTest extends SandboxJourneySupport {
                 {"ready":true,"personas":[
                   {"key":"TRAINER","role":"TRAINER","nickname":"샌드박스 트레이너"},
                   {"key":"MEMBER_1","role":"MEMBER","nickname":"샌드박스 회원 1"},
-                  {"key":"MEMBER_2","role":"MEMBER","nickname":"샌드박스 회원 2"}]}
+                  {"key":"MEMBER_2","role":"MEMBER","nickname":"샌드박스 회원 2"},
+                  {"key":"MEMBER_3","role":"MEMBER","nickname":"샌드박스 회원 3"},
+                  {"key":"MEMBER_4","role":"MEMBER","nickname":"샌드박스 회원 4"},
+                  {"key":"MEMBER_5","role":"MEMBER","nickname":"샌드박스 회원 5"},
+                  {"key":"MEMBER_6","role":"MEMBER","nickname":"샌드박스 회원 6"},
+                  {"key":"MEMBER_7","role":"MEMBER","nickname":"샌드박스 회원 7"},
+                  {"key":"MEMBER_8","role":"MEMBER","nickname":"샌드박스 회원 8"},
+                  {"key":"MEMBER_9","role":"MEMBER","nickname":"샌드박스 회원 9"},
+                  {"key":"MEMBER_10","role":"MEMBER","nickname":"샌드박스 회원 10"}]}
                 """));
         }
         assertThat(allRows()).as("Creating again changes nothing").isEqualTo(before);
@@ -150,9 +167,108 @@ class OwnerSandboxTest extends SandboxJourneySupport {
             }
         }
         assertThat(jdbc.queryForList("SELECT sandbox_persona FROM user_profiles WHERE sandbox_owner_id = ?",
-            String.class, next.id)).containsExactlyInAnyOrder("TRAINER", "MEMBER_1", "MEMBER_2");
+            String.class, next.id)).containsExactlyInAnyOrder("TRAINER", "MEMBER_1", "MEMBER_2", "MEMBER_3", "MEMBER_4",
+            "MEMBER_5", "MEMBER_6", "MEMBER_7", "MEMBER_8", "MEMBER_9", "MEMBER_10");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links l JOIN user_profiles u"
-            + " ON u.user_id = l.trainer_id WHERE u.sandbox_owner_id = ?", Integer.class, next.id)).isEqualTo(2);
+            + " ON u.user_id = l.trainer_id WHERE u.sandbox_owner_id = ?", Integer.class, next.id)).isEqualTo(10);
+    }
+
+    // ---------------------------------------------------------------- the three accounts of an earlier release
+
+    @Test
+    void simultaneousUpgradesAddTheMissingMembersOnce() throws Exception {
+        removePersonas(LATER);
+        List<String> original = List.of(coach.id, first.id, second.id);
+        var barrier = new CyclicBarrier(4);
+        Callable<Integer> create = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            return owner.call(post(SANDBOX)).andReturn().getResponse().getStatus();
+        };
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (var answer : pool.invokeAll(List.of(create, create, create, create), 30, TimeUnit.SECONDS)) {
+                assertThat(answer.get()).isEqualTo(200);
+            }
+        }
+        createSandbox(); // reads the accounts again
+        assertThat(List.of(coach.id, first.id, second.id)).isEqualTo(original);
+        assertThat(Set.copyOf(personaIds())).hasSize(11);
+        expectConnected();
+    }
+
+    /** An upgrade waits for work already running in an old account, and gives up without leaving half a sandbox. */
+    @Test
+    void anUpgradeThatCollidesChangesNothingAndCanBeRetried() throws Exception {
+        removePersonas(LATER);
+        var before = allRows();
+        for (String busy : List.of(owner.id, coach.id, first.id)) {
+            try (var pool = Executors.newSingleThreadExecutor()) {
+                var answer = transaction.execute(status -> {
+                    jdbc.queryForList("SELECT user_id FROM user_profiles WHERE user_id = ? FOR UPDATE", busy);
+                    try {
+                        return pool.submit(() -> owner.call(post(SANDBOX)).andReturn().getResponse())
+                            .get(30, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                assertThat(answer.getStatus()).isEqualTo(409);
+                assertThat(answer.getContentAsString()).contains("SANDBOX_BUSY");
+            }
+            assertThat(allRows()).isEqualTo(before);
+        }
+        createSandbox();
+        expectConnected();
+    }
+
+    /** Which accounts are the right ones is not knowable here, so nothing is added, repaired or removed. */
+    @ParameterizedTest
+    @ValueSource(strings = {"TRAINER", "MEMBER_1", "MEMBER_10", "MEMBER_1,MEMBER_2", "TRAINER,MEMBER_2",
+        "MEMBER_4,MEMBER_5,MEMBER_6,MEMBER_7,MEMBER_8,MEMBER_9,MEMBER_10",
+        "MEMBER_2,MEMBER_3,MEMBER_4,MEMBER_5,MEMBER_6,MEMBER_7,MEMBER_8,MEMBER_9,MEMBER_10",
+        "MEMBER_1,MEMBER_2,MEMBER_3,MEMBER_4,MEMBER_5,MEMBER_6,MEMBER_7,MEMBER_8,MEMBER_9,MEMBER_10"})
+    void anyOtherIncompleteSandboxIsRefusedAndLeftAsItIs(String missing) throws Exception {
+        List<SandboxPersona> gone = Arrays.stream(missing.split(",")).map(SandboxPersona::valueOf).toList();
+        removePersonas(gone);
+        expectRefusedUpgrade(11 - gone.size());
+    }
+
+    /** Three accounts are not enough: each must be open, and the trainer must still have its first capacity. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "UPDATE user_profiles SET status = 'BANNED' WHERE sandbox_owner_id = ? AND sandbox_persona = 'TRAINER'",
+        "UPDATE user_profiles SET status = 'BANNED' WHERE sandbox_owner_id = ? AND sandbox_persona = 'MEMBER_2'",
+        "UPDATE user_profiles SET status = NULL WHERE sandbox_owner_id = ? AND sandbox_persona = 'MEMBER_1'",
+        "UPDATE trainer_member_capacities SET max_members = 9 WHERE trainer_id ="
+            + " (SELECT user_id FROM user_profiles WHERE sandbox_owner_id = ? AND sandbox_persona = 'TRAINER')",
+        "DELETE FROM trainer_member_capacities WHERE trainer_id ="
+            + " (SELECT user_id FROM user_profiles WHERE sandbox_owner_id = ? AND sandbox_persona = 'TRAINER')"})
+    void aDamagedOriginalSandboxIsRefusedAndLeftAsItIs(String damage) throws Exception {
+        removePersonas(LATER);
+        assertThat(jdbc.update(damage, owner.id)).isOne();
+        expectRefusedUpgrade(3);
+    }
+
+    /** A withdrawn account does not show, but it still holds its key. */
+    @Test
+    void aSandboxWithWithdrawnAccountsIsRefusedToo() throws Exception {
+        jdbc.update("UPDATE user_profiles SET is_deleted = 1 WHERE sandbox_owner_id = ? AND sandbox_persona = 'MEMBER_7'",
+            owner.id);
+        expectRefusedUpgrade(10);
+        jdbc.update("UPDATE user_profiles SET is_deleted = 1 WHERE sandbox_owner_id = ? AND sandbox_persona"
+            + " NOT IN ('TRAINER', 'MEMBER_1', 'MEMBER_2')", owner.id);
+        expectRefusedUpgrade(3);
+        jdbc.update("UPDATE user_profiles SET is_deleted = 1 WHERE sandbox_owner_id = ?", owner.id);
+        expectRefusedUpgrade(0);
+    }
+
+    private void expectRefusedUpgrade(int shown) throws Exception {
+        var before = allRows();
+        owner.call(get(SANDBOX)).andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(false))
+            .andExpect(jsonPath("$.personas.length()").value(shown));
+        owner.call(post(SANDBOX)).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("SANDBOX_INCOMPLETE"));
+        reset().andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SANDBOX_NOT_READY"));
+        assertThat(allRows()).isEqualTo(before);
     }
 
     // ---------------------------------------------------------------- switching and leaving
@@ -163,7 +279,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         String ownersRoutine = saveRoutine(owner);
         var ownerBefore = body(owner.call(get(PROFILE)));
 
-        for (Persona persona : List.of(coach, first, second, first)) {
+        for (Persona persona : Stream.concat(personas().stream(), Stream.of(first)).toList()) {
             persona.call(get(ME)).andExpect(status().isOk())
                 .andExpect(header().string(SandboxFilter.HEADER, persona.key.name()))
                 .andExpect(jsonPath("$.role").value(persona.key.getRole().name()))
@@ -179,12 +295,14 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         String workout = finishWorkout(first, playerPayload(first, routine));
 
         // Nothing written inside reaches the owner, the other personas or a real member, and the reverse.
-        for (Actor outsider : List.of(owner, coach, second, member)) {
+        List<Actor> outsiders = new ArrayList<>(List.of(owner, coach, member));
+        outsiders.addAll(members.subList(1, members.size()));
+        for (Actor outsider : outsiders) {
             outsider.call(get(FINAL, routine)).andExpect(status().is4xxClientError());
             outsider.call(get(WORKOUT, workout)).andExpect(status().is4xxClientError());
             outsider.call(delete(DIET_LOGS + "/" + diet)).andExpect(status().is4xxClientError());
         }
-        for (Persona persona : List.of(coach, first, second)) {
+        for (Persona persona : personas()) {
             persona.call(get(FINAL, ownersRoutine)).andExpect(status().is4xxClientError());
             persona.call(delete(DIET_LOGS + "/" + ownersDiet)).andExpect(status().is4xxClientError());
         }
@@ -197,7 +315,8 @@ class OwnerSandboxTest extends SandboxJourneySupport {
     void aHeaderThatIsNotExactlyOneKeyIsRefusedAndNeverActsAsTheOwner() throws Exception {
         var before = allRows();
         for (String value : List.of("", " ", "trainer", "Member_1", " TRAINER", "TRAINER ", "TRAINER,MEMBER_1", "ADMIN",
-            "OWNER", "null", "0", "MEMBER_3", member.id, first.id, owner.id)) {
+            "OWNER", "null", "0", "MEMBER_0", "MEMBER_11", "MEMBER_01", "MEMBER_", "member_10", "MEMBER_1,MEMBER_10",
+            member.id, first.id, owner.id)) {
             withHeader(owner, value, put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(nickname("leak")))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SANDBOX_HEADER_INVALID"))
                 .andExpect(jsonPath("$.status").value(400)).andExpect(header().doesNotExist(SandboxFilter.HEADER));
@@ -307,7 +426,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
     void administrationTreatsTheSyntheticAccountsAsMissing() throws Exception {
         var before = allRows();
         String reason = "{\"reasonCode\":\"OTHER\"}";
-        for (Persona persona : List.of(coach, first, second)) {
+        for (Persona persona : personas()) {
             String account = "/api/admin/accounts/" + persona.id;
             owner.call(get(account)).andExpect(status().isNotFound());
             for (String role : List.of("ADMIN", "TRAINER", "MEMBER")) {
@@ -407,7 +526,10 @@ class OwnerSandboxTest extends SandboxJourneySupport {
     void resetRepairsAClosedConnection() throws Exception {
         first.call(delete("/api/trainer/privacy/consents/SERVICE")).andExpect(status().isOk());
         coach.call(delete(LINKS + "/{id}", onlyLink(second))).andExpect(status().isNoContent());
-        coach.call(get(LINKS)).andExpect(jsonPath("$").isEmpty());
+        coach.call(get(LINKS)).andExpect(jsonPath("$.length()").value(8));
+        for (Persona closed : List.of(first, second)) {
+            closed.call(get(LINKS)).andExpect(jsonPath("$").isEmpty());
+        }
         reset().andExpect(status().isOk());
         expectConnected();
     }
@@ -471,12 +593,13 @@ class OwnerSandboxTest extends SandboxJourneySupport {
     }
 
     private void expectConnected() throws Exception {
-        coach.call(get(LINKS)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
-        for (Persona persona : List.of(first, second)) {
+        coach.call(get(LINKS)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(10));
+        for (Persona persona : members) {
             persona.call(get(LINKS)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].linkId").value(onlyLink(persona)));
         }
-        coach.call(get(MEMBERS + "/capacity")).andExpect(status().isOk()).andExpect(jsonPath("$.maxMembers").value(10));
+        coach.call(get(MEMBERS + "/capacity")).andExpect(status().isOk()).andExpect(jsonPath("$.maxMembers").value(10))
+            .andExpect(jsonPath("$.activeCount").value(10)).andExpect(jsonPath("$.remaining").value(0));
     }
 
     private String logDiet(Actor actor, String food) throws Exception {

@@ -97,9 +97,9 @@ With the setting off or invalid, ordinary accounts keep working and admin routes
 
 ### Owner sandbox
 
-The owner, and nobody else, can use the app as one synthetic trainer or two synthetic members. It needs no
-extra setting. `POST /api/v1/admin/sandbox` creates the three accounts once, the request header
-`X-FitCore-Sandbox: TRAINER|MEMBER_1|MEMBER_2` selects one for a single request, and leaving the header out is
+The owner, and nobody else, can use the app as one synthetic trainer or ten synthetic members. It needs no
+extra setting. `POST /api/v1/admin/sandbox` creates the accounts that are missing and changes no existing one, the request
+header `X-FitCore-Sandbox: TRAINER|MEMBER_1|...|MEMBER_10` selects one for a single request, and leaving the header out is
 the exit. `POST /api/v1/admin/sandbox/enter` instead gives a token of at most 15 minutes for one of them, used without
 the header ([sandbox-enter-contract.md](sandbox-enter-contract.md)). These accounts have no login of their own, they
 connect only to each other, and administration does not list them.

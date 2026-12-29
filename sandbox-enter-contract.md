@@ -7,7 +7,7 @@ The owner can switch the whole app to one synthetic persona. The persona gets it
 
 ## 1. Enter
 
-`POST /api/v1/admin/sandbox/enter` with the owner's ordinary access token and `{"persona": "TRAINER"}` (or `MEMBER_1`, `MEMBER_2`):
+`POST /api/v1/admin/sandbox/enter` with the owner's ordinary access token and `{"persona": "TRAINER"}` (or `MEMBER_1` to `MEMBER_10`):
 
 ```json
 {"accessToken": "eyJ...", "persona": "TRAINER", "userId": "385c8561-...", "expiresAt": "2026-12-29T07:41:00Z"}
@@ -20,11 +20,11 @@ The owner can switch the whole app to one synthetic persona. The persona gets it
 
 | Status | code | When |
 | --- | --- | --- |
-| 400 | `C001` | `persona` is missing or not exactly one of the three keys |
+| 400 | `C001` | `persona` is missing or not exactly one of the eleven keys |
 | 401 | any | No valid owner login, whatever the code. Refresh the owner's token and retry, or sign in again |
 | 403 | | Not the verified owner, including delegated admins |
 | 403 | `SANDBOX_ROUTE_BLOCKED` | Called with a persona's token |
-| 409 | `SANDBOX_NOT_READY` | The three accounts do not exist yet |
+| 409 | `SANDBOX_NOT_READY` | This account does not exist yet. A sandbox made with two members gets the rest from the `POST` above (`contract.md` section 9) |
 
 ## 2. Use
 
@@ -49,7 +49,8 @@ social login, live session); that this login is the master owner now; that the p
 account, active and not reset since. Nothing is stored for a token, so there is nothing to clean up.
 
 - Refreshing the owner's login keeps the token. Logout, a reused refresh credential, a new login in the same browser,
-  suspension, a role change or unlinking ends it on the next request. So does a reset, for all three personas.
+  suspension, a role change or unlinking ends it on the next request. So does a reset, for all personas.
+  Adding the missing members to an earlier sandbox ends no token.
 - The token is signed with a key derived from `JWT_SECRET`, not with the key itself. Neither kind of token is accepted as
   the other.
 - Readable claims: `sub` and `uid` (the persona), `aep`, `sandbox`, `iat`, `exp`. `ref` is the encrypted reference to the

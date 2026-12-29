@@ -104,7 +104,7 @@ class SandboxFilterTest {
 
         SandboxFilterTest owned = new SandboxFilterTest();
         when(owned.sandbox.requireOwner(any())).thenReturn("owner");
-        for (String value : new String[] {"", "member_1", "TRAINER,MEMBER_1", "OWNER", UUID.randomUUID().toString()}) {
+        for (String value : new String[] {"", "member_1", "MEMBER_0", "MEMBER_11", "TRAINER,MEMBER_1", "OWNER", UUID.randomUUID().toString()}) {
             expectRefused(owned.send("POST", path, value), 400, "SANDBOX_HEADER_INVALID");
         }
         expectRefused(owned.send("POST", path, "MEMBER_1", "MEMBER_2"), 400, "SANDBOX_HEADER_INVALID");

@@ -91,7 +91,7 @@ class SandboxWeightAcceptanceTest extends SandboxPaidSupport {
             withHeader(other, "TRAINER", get(OF_MEMBER + "/equipment", first.id)).andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("SANDBOX_OWNER_ONLY"));
         }
-        for (String value : List.of("", "member_1", "MEMBER_3", "MEMBER_1,MEMBER_2", owner.id, first.id)) {
+        for (String value : List.of("", "member_1", "MEMBER_11", "MEMBER_1,MEMBER_2", owner.id, first.id)) {
             withHeader(owner, value, submit(EQUIPMENT, machine("1번", TENS))).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("SANDBOX_HEADER_INVALID"));
         }
@@ -555,7 +555,8 @@ class SandboxWeightAcceptanceTest extends SandboxPaidSupport {
     }
 
     private List<Map<String, Object>> privacyConsents() {
-        return jdbc.queryForList("SELECT user_id, purpose, granted FROM trainer_privacy_consents"
-            + " WHERE user_id IN (?, ?, ?) ORDER BY user_id, purpose", personaIds().toArray());
+        return jdbc.queryForList("SELECT c.user_id, c.purpose, c.granted FROM trainer_privacy_consents c"
+            + " JOIN user_profiles u ON u.user_id = c.user_id WHERE u.sandbox_owner_id = ?"
+            + " ORDER BY c.user_id, c.purpose", owner.id);
     }
 }

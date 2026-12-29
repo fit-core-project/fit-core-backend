@@ -1,11 +1,13 @@
 package com.fitcore.api.acceptance;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -35,6 +37,8 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
     Persona coach;
     Persona first;
     Persona second;
+    /** All ten, in order. first and second are the two that most journeys use. */
+    List<Persona> members;
 
     @Override
     Actor registerOperator() {
@@ -49,8 +53,31 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
     void createSandbox() throws Exception {
         owner.call(post(SANDBOX)).andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(true));
         coach = new Persona(SandboxPersona.TRAINER);
-        first = new Persona(SandboxPersona.MEMBER_1);
-        second = new Persona(SandboxPersona.MEMBER_2);
+        members = Arrays.stream(SandboxPersona.values()).filter(key -> key != SandboxPersona.TRAINER)
+            .map(Persona::new).toList();
+        first = members.get(0);
+        second = members.get(1);
+    }
+
+    /** The trainer, then the ten members. */
+    List<Persona> personas() {
+        return Stream.concat(Stream.of(coach), members.stream()).toList();
+    }
+
+    /**
+     * Turns the owner's sandbox back into an incomplete one, for example the three accounts of an earlier release. Only
+     * accounts without records of their own can go.
+     */
+    void removePersonas(Collection<SandboxPersona> keys) {
+        for (SandboxPersona key : keys) {
+            String id = account(owner, key).getUserId();
+            for (String table : List.of("trainer_memberships", "trainer_links")) {
+                jdbc.update("DELETE FROM " + table + " WHERE trainer_id = ? OR member_id = ?", id, id);
+            }
+            for (String table : List.of("trainer_privacy_consents", "trainer_privacy_consent_audit", "user_profiles")) {
+                jdbc.update("DELETE FROM " + table + " WHERE user_id = ?", id);
+            }
+        }
     }
 
     /** Tokens from POST /enter, for the tests that switch account instead of sending the header. */
@@ -123,7 +150,7 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
     }
 
     List<String> personaIds() {
-        return List.of(coach.id, first.id, second.id);
+        return personas().stream().map(persona -> persona.id).toList();
     }
 
     String onlyLink(Persona member) {
