@@ -338,12 +338,14 @@ class OwnerSandboxTest extends SandboxJourneySupport {
 
     @Test
     void aSyntheticNicknameNeverBlocksARealMember() throws Exception {
-        first.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(nickname("wanted-name")))
+        // The real member keeps the name in the shared database, and SwitchedSandboxTest runs this again there.
+        String wanted = nickname("wanted-" + UUID.randomUUID());
+        first.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(wanted))
             .andExpect(status().isOk());
-        member.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(nickname("wanted-name")))
+        member.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(wanted))
             .andExpect(status().isOk());
         // The reverse stays closed: a persona cannot take a real member's name.
-        second.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(nickname("wanted-name")))
+        second.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(wanted))
             .andExpect(status().is4xxClientError());
     }
 
