@@ -31,10 +31,16 @@
 - `필요한 안내`: 함께 켜져 있어야 하는 `CoachGuide` id. 기능 플래그를 따로 적지 않고 그 안내를 따른다.
 - `근거`: `fe:원본 경로#위치` 또는 `be:저장소 경로#파일 안의 글자`. 답에는 나가지 않는다.
 
+## 다른 낱말로 물은 질문
+
+두 곳에서 모두 찾지 못하면 `CoachAskService.guide()` 가 `CoachDocsQuery` 로 같은 뜻인 안내의 제목을 정해 한 번 더 묻는다. 답과 출처는
+이때도 안내와 절에서만 나온다. 질문의 말을 모두 알고 맞는 안내가 하나뿐일 때만 정하므로, 낱말을 더할 때는 질문 하나에 맞추지 말고 뜻
+(`Term`)에 더하고 `CoachDocsQueryTest` 에 바꾸면 안 되는 질문도 함께 더한다. 제목을 고치면 `CoachDocsQuery` 의 제목도 고친다.
+
 ## 고치는 순서
 
 1. 프런트의 새 커밋에서 위 원본을 저장소 밖이나 `reference/` 에 받는다. `reference/` 는 커밋하지 않는다.
 2. 절마다 `근거` 의 위치를 찾아 문장과 비교한다. 프런트 근거는 테스트가 확인하지 못하므로 직접 본다.
 3. 절을 고치고 위의 커밋 값을 바꾼다. 화면이 늘면 `CoachDocs.Screen` 에, 파일이 늘면 `CoachDocs.FILES` 에 더한다.
 4. 새 절은 `CoachDocsTest` 에 찾아야 할 질문과 찾지 말아야 할 질문을 함께 더한다.
-5. `./gradlew --offline --max-workers=1 test --tests "*CoachDocsTest" --tests "*CoachHelpToolsTest"`
+5. `./gradlew --offline --max-workers=1 test --tests "*CoachDocs*Test" --tests "*CoachHelpToolsTest"`

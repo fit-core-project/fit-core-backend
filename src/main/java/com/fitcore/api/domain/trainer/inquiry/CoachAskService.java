@@ -230,6 +230,12 @@ public class CoachAskService {
     /** 사용법을 물었으면 근거가 없다는 답도 그대로 준다. 뜻을 모르는 질문은 근거가 있을 때만 안내로 답한다. */
     private CoachAskResponse guide(String question, boolean asked) {
         CoachToolResult result = call(Topic.GUIDE.name(), () -> helpTools.answer(question));
+        String title = result != null && result.sources().isEmpty() ? CoachDocsQuery.title(question) : null;
+        if (title != null) {
+            // 같은 뜻을 설명하는 안내가 하나면 그 제목으로 다시 묻는다. 꺼져 있는 안내면 근거가 없다는 처음 답을 그대로 둔다.
+            CoachToolResult named = call(Topic.GUIDE.name(), () -> helpTools.answer(title));
+            if (CoachDocsQuery.answers(named, title)) result = named;
+        }
         if (!asked && (result == null || result.sources().isEmpty())) {
             return clarify(UNKNOWN, List.of(Topic.AGENDA, Topic.PT_UNSCHEDULED, Topic.INACTIVE));
         }
