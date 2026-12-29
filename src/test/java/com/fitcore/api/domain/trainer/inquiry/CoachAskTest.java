@@ -182,7 +182,7 @@ class CoachAskTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"내일 일정 알려줘,가운데 하나로", "다음 주 체중 변화,아직 오지 않은", "스쿼트 정체야?,벤치프레스만",
+    @CsvSource({"모레 일정 알려줘,가운데 하나로", "다음 주 체중 변화,아직 오지 않은", "스쿼트 정체야?,벤치프레스만",
         "내일 PT 예약해줘,조회만"})
     void anUnsupportedQuestionIsExplainedNotApproximated(String question, String reason) throws Exception {
         assertClarified(body(ask(trainer, question, link), 200), reason);
