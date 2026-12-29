@@ -6,6 +6,6 @@ package com.fitcore.api.domain.trainer.account;
  */
 public enum AccountRole {
     MEMBER,  // 기본값
-    TRAINER, // 관리자 승인으로만
-    ADMIN    // 설정된 소유자 소셜 계정으로만
+    TRAINER, // 소유자의 지정으로만
+    ADMIN    // 설정된 소유자 본인이거나 소유자의 지정으로만. 이 값만으로는 권한이 없다(TrainerAccess)
 }

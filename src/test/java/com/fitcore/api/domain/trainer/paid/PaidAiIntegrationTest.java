@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -37,14 +38,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -66,12 +70,12 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
-import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.UserRepository;
@@ -87,7 +91,7 @@ import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
  */
 @SpringBootTest(properties = {
     "FITCORE_AI_INTERNAL_TOKEN=" + PaidAiIntegrationTest.TOKEN, "fit.trainer.cost.enabled=true",
-    "ai.paid.account-per-day=3", "ai.paid.trainer-per-day=4", "ai.paid.global-per-day=1000",
+    "ai.paid.account-per-day=3", "ai.paid.global-per-day=1000",
     "ai.limits.global-per-minute=1000" // 이 클래스의 정상 요청이 1분에 몰려도 메모리 전역 한도에 걸리지 않게 한다.
 })
 @AutoConfigureMockMvc
@@ -96,6 +100,7 @@ import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 class PaidAiIntegrationTest {
     static final String TOKEN = "synthetic-internal-token-0123456789";
     private static final String RESERVATION = "11111111-2222-4333-8444-555555555555";
+    private static final List<String> ROLES = List.of("MEMBER", "TRAINER", "ADMIN");
 
     private static final byte[] WEBM = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, (byte) 0x87, 0x42, (byte) 0x82,
         (byte) 0x84, 'w', 'e', 'b', 'm'};
@@ -154,8 +159,6 @@ class PaidAiIntegrationTest {
     private PaidAiLedger ledger;
 
     @MockitoBean
-    private TrainerMemberships memberships;
-    @MockitoBean
     private HttpComponentsClientHttpRequestFactory aiRequestFactory;
     @MockitoBean
     private AiBudgetService budget;
@@ -165,8 +168,16 @@ class PaidAiIntegrationTest {
     private HttpStatus upstreamStatus = HttpStatus.OK;
     private Map<String, String> receipt = Map.of();
 
+    /** 트레이너와 연결된 적이 없는 회원. 이 클래스에는 연결, 코드, 승인이 하나도 없다. */
     private UserProfileEntity member;
-    private String trainer;
+
+    static Stream<Arguments> everyRouteForEveryRole() {
+        return Stream.of(Route.values()).flatMap(route -> ROLES.stream().map(role -> Arguments.of(route, role)));
+    }
+
+    static Stream<Arguments> everyPaidModelRouteForEveryRole() {
+        return everyRouteForEveryRole().filter(arguments -> ((Route) arguments.get()[0]).costFeature != null);
+    }
 
     @BeforeEach
     void setUp() throws Exception {
@@ -186,7 +197,6 @@ class PaidAiIntegrationTest {
         when(budget.reserve(anyString(), anyString(), anyString()))
             .thenReturn(new BudgetHold(RESERVATION, "synthetic-model", 32768, 1536));
         member = user("MEMBER");
-        trainer = user("TRAINER").getUserId();
     }
 
     @AfterEach
@@ -201,22 +211,45 @@ class PaidAiIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(Route.class)
-    void unapprovedMemberCannotReachAnyPaidRoute(Route route) throws Exception {
-        call(route, member).andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("AI_APPROVAL_REQUIRED"));
+    void suspendedOrDormantAccountsCannotReachAnyPaidRouteWhateverTheirRole(Route route) throws Exception {
+        for (String accountStatus : List.of("BANNED", "SLEEP")) {
+            for (String role : ROLES) {
+                UserProfileEntity inactive = user(role);
+                setStatus(inactive, accountStatus);
+                call(route, inactive).andExpect(status().isUnauthorized());
+                // 로그인 확인을 지난 직후에 정지돼도 AI 쪽에서 다시 확인해 막는다.
+                mockMvc.perform(request(route).with(authentication(login(inactive))))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("AI_APPROVAL_REQUIRED"));
+            }
+        }
 
         assertNothingSentOrCounted();
     }
 
     @ParameterizedTest
     @EnumSource(Route.class)
-    void approvedMemberSendsOneCountedAndReservedRequestWithTheInternalHeaders(Route route, CapturedOutput output)
-        throws Exception {
-        approve(member, trainer);
+    void deletedAccountsAndAnonymousRequestsCannotReachAnyPaidRoute(Route route) throws Exception {
+        String deleted = bearer(member);
+        jdbc.update("UPDATE user_profiles SET is_deleted = 1 WHERE user_id = ?", member.getUserId());
+
+        mockMvc.perform(request(route).header(JwtFilter.AUTHORIZATION_HEADER, deleted))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(request(route).with(authentication(login(member)))).andExpect(status().isForbidden());
+        mockMvc.perform(request(route)).andExpect(status().isUnauthorized());
+
+        assertNothingSentOrCounted();
+    }
+
+    @ParameterizedTest
+    @MethodSource("everyRouteForEveryRole")
+    void everyRoleSendsOneCountedAndReservedRequestWithoutAnyTrainerLink(Route route, String role,
+                                                                         CapturedOutput output) throws Exception {
+        member = user(role);
         receipt = Map.of("X-Fitcore-Reservation-Id", RESERVATION, "X-Fitcore-Usage", "SETTLED",
             "X-Fitcore-Input-Tokens", "900", "X-Fitcore-Output-Tokens", "80");
 
-        // 정산용 헤더는 회원에게 전달하지 않는다.
+        // 정산용 헤더는 사용자에게 전달하지 않는다.
         call(route, member).andExpect(status().isOk())
             .andExpect(header().doesNotExist("X-Fitcore-Reservation-Id"))
             .andExpect(header().doesNotExist("X-Fitcore-Usage"));
@@ -226,10 +259,11 @@ class PaidAiIntegrationTest {
         assertThat(request.getURI().getPath()).isEqualTo("/api/ai" + route.upstream);
         // 클라이언트가 보낸 같은 이름의 헤더는 쓰지 않는다.
         assertThat(request.getHeaders().get("X-Fitcore-Internal-Token")).containsExactly(TOKEN);
-        assertThat(request.getBodyAsString()).isNotEmpty().doesNotContain(trainer, member.getEmail(), TOKEN);
+        assertThat(request.getBodyAsString()).isNotEmpty().doesNotContain(member.getEmail(), TOKEN);
         assertThat(reserved("GLOBAL")).isEqualTo(1);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(1);
-        assertThat(reserved("TRAINER:" + trainer)).isEqualTo(1);
+        // 전체와 본인 말고는 아무에게도 차감하지 않는다.
+        assertThat(rowCount()).isEqualTo(2 + route.features.size());
         for (PaidAiFeature feature : PaidAiFeature.values()) {
             assertThat(reservedFeature(feature)).as(feature.name()).isEqualTo(route.features.contains(feature) ? 1 : 0);
         }
@@ -250,19 +284,36 @@ class PaidAiIntegrationTest {
         verifyNoMoreInteractions(budget);
     }
 
+    /** 본문에 다른 사람의 ID 를 적어도 로그인한 본인의 것만 보내고, 본인 한도에서 차감한다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"TRAINER", "ADMIN"})
+    void aTrainerOrAdminCannotSpendOrSendAsAnotherUser(String role) throws Exception {
+        UserProfileEntity caller = user(role);
+
+        mockMvc.perform(post(Route.LEGACY_GENERATE.path).header(JwtFilter.AUTHORIZATION_HEADER, bearer(caller))
+            .contentType(MediaType.APPLICATION_JSON).content("""
+                {"userId":"%s","timeAvailableMin":45,"targetMuscles":["chest"],"equipment":[],"painAreas":[],
+                 "domsData":{}}
+                """.formatted(member.getUserId()))).andExpect(status().isOk());
+
+        assertThat(sent).hasSize(1);
+        assertThat(sent.getFirst().getBodyAsString()).contains(caller.getUserId())
+            .doesNotContain(member.getUserId());
+        assertThat(reserved("ACCOUNT:" + caller.getUserId())).isEqualTo(1);
+        assertThat(reserved("ACCOUNT:" + member.getUserId())).isZero();
+    }
+
     @Test
     void answerWithoutAReceiptIsDeliveredButTheHoldStays() throws Exception {
-        approve(member, trainer);
-
         call(Route.SUPPLEMENT, member).andExpect(status().isOk()).andExpect(jsonPath("$.answer").value("ok"));
 
         verify(budget).settle(RESERVATION, "UNKNOWN", null, null);
     }
 
     @ParameterizedTest
-    @EnumSource(value = Route.class, names = "STT", mode = EnumSource.Mode.EXCLUDE)
-    void refusedBudgetIsReportedAndNothingIsSent(Route route) throws Exception {
-        approve(member, trainer);
+    @MethodSource("everyPaidModelRouteForEveryRole")
+    void refusedBudgetIsReportedToEveryRoleAndNothingIsSent(Route route, String role) throws Exception {
+        member = user(role);
         when(budget.reserve(any(), any(), any())).thenThrow(new IllegalStateException("limit"));
 
         call(route, member).andExpect(status().isServiceUnavailable())
@@ -276,7 +327,6 @@ class PaidAiIntegrationTest {
 
     @Test
     void combinedLogIsRefusedWholeWhenOnlyItsDietShareIsUsedUp() throws Exception {
-        approve(member, trainer);
         jdbc.update("INSERT INTO ai_request_limits (bucket_key, usage_date, user_id, reserved_calls)"
             + " VALUES (?, ?, ?, 10)", "FEATURE:DIET:" + member.getUserId(), today(), member.getUserId());
 
@@ -297,25 +347,25 @@ class PaidAiIntegrationTest {
     @ParameterizedTest
     @CsvSource({"ROUTINE, 5", "DIET, 10", "WORKOUT, 15", "SUPPLEMENT, 10", "IMAGE, 3"})
     void everyFeatureHasItsOwnDailyCapThatOtherSettingsCannotRaise(PaidAiFeature feature, int cap) {
-        PaidAiLedger roomy = new PaidAiLedger(jdbc, transactionManager, 1000, 1000, 1000, Clock.systemUTC());
+        PaidAiLedger roomy = new PaidAiLedger(jdbc, transactionManager, 1000, 1000, Clock.systemUTC());
         for (int i = 0; i < cap; i++) {
-            assertThat(roomy.reserve(member.getUserId(), List.of(trainer), Set.of(feature))).isTrue();
+            assertThat(roomy.reserve(member.getUserId(), Set.of(feature))).isTrue();
         }
 
-        assertThat(roomy.reserve(member.getUserId(), List.of(trainer), Set.of(feature))).isFalse();
+        assertThat(roomy.reserve(member.getUserId(), Set.of(feature))).isFalse();
         assertThat(reservedFeature(feature)).isEqualTo(cap);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(cap);
 
         PaidAiFeature other = feature == PaidAiFeature.DIET ? PaidAiFeature.ROUTINE : PaidAiFeature.DIET;
-        assertThat(roomy.reserve(member.getUserId(), List.of(trainer), Set.of(other))).isTrue();
-        assertThat(roomy.reserve(user("MEMBER").getUserId(), List.of(trainer), Set.of(feature))).isTrue();
+        assertThat(roomy.reserve(member.getUserId(), Set.of(other))).isTrue();
+        assertThat(roomy.reserve(user("MEMBER").getUserId(), Set.of(feature))).isTrue();
     }
 
     @Test
     void parallelRequestsCannotPassAFeatureCap() throws Exception {
-        PaidAiLedger roomy = new PaidAiLedger(jdbc, transactionManager, 1000, 1000, 1000, Clock.systemUTC());
+        PaidAiLedger roomy = new PaidAiLedger(jdbc, transactionManager, 1000, 1000, Clock.systemUTC());
         List<Callable<Boolean>> attempts = Collections.nCopies(12,
-            () -> roomy.reserve(member.getUserId(), List.of(trainer), Set.of(PaidAiFeature.ROUTINE)));
+            () -> roomy.reserve(member.getUserId(), Set.of(PaidAiFeature.ROUTINE)));
 
         assertThat(countAccepted(attempts)).isEqualTo(5);
         assertThat(reservedFeature(PaidAiFeature.ROUTINE)).isEqualTo(5);
@@ -324,16 +374,17 @@ class PaidAiIntegrationTest {
 
     @Test
     void aReservationWithoutAFeatureIsAProgrammingError() {
-        assertThatThrownBy(() -> ledger.reserve(member.getUserId(), List.of(trainer), Set.of()))
+        assertThatThrownBy(() -> ledger.reserve(member.getUserId(), Set.of()))
             .isInstanceOf(IllegalArgumentException.class);
         assertNothingSentOrCounted();
     }
 
-    @Test
-    void memberSeesOnlyTheirOwnUsageForToday() throws Exception {
-        approve(member, trainer);
-        UserProfileEntity other = user("MEMBER");
-        assertThat(ledger.reserve(other.getUserId(), List.of(trainer), Set.of(PaidAiFeature.ROUTINE))).isTrue();
+    @ParameterizedTest
+    @ValueSource(strings = {"MEMBER", "TRAINER", "ADMIN"})
+    void everyRoleSeesTheSameLimitsAndOnlyTheirOwnUsageForToday(String role) throws Exception {
+        UserProfileEntity other = member;
+        member = user(role);
+        assertThat(ledger.reserve(other.getUserId(), Set.of(PaidAiFeature.ROUTINE))).isTrue();
         call(Route.EXERCISE_LOG, member).andExpect(status().isOk());
 
         myUsage(member).andExpect(status().isOk())
@@ -353,14 +404,11 @@ class PaidAiIntegrationTest {
     @Test
     void usageExplainsWhyEverythingIsBlocked() throws Exception {
         myUsage(member).andExpect(status().isOk())
-            .andExpect(jsonPath("$.approved").value(false))
-            .andExpect(jsonPath("$.blockReason").value("AI_APPROVAL_REQUIRED"));
+            .andExpect(jsonPath("$.approved").value(true))
+            .andExpect(jsonPath("$.blockReason").value(nullValue()));
 
-        approve(member, trainer);
-        for (int i = 0; i < 3; i++) {
-            assertThat(reserve(member.getUserId(), trainer)).isTrue();
-        }
-        // 회원 전체 한도 3 이 찼다. 기능별로는 남아 있어도 더 쓸 수 없다.
+        useUpTheAccountLimit(member);
+        // 계정 전체 한도 3 이 찼다. 기능별로는 남아 있어도 더 쓸 수 없다.
         myUsage(member).andExpect(status().isOk())
             .andExpect(jsonPath("$.limits[3].remaining").value(7))
             .andExpect(jsonPath("$.blockReason").value("AI_RATE_LIMIT"));
@@ -368,23 +416,23 @@ class PaidAiIntegrationTest {
     }
 
     @Test
-    void usageIsClosedToEveryoneButMembers() throws Exception {
+    void usageIsClosedToAnonymousAndSuspendedAccounts() throws Exception {
         mockMvc.perform(get("/api/trainer/ai-budget/me")).andExpect(status().isUnauthorized());
-        for (String role : List.of("TRAINER", "ADMIN")) {
-            UserProfileEntity other = user(role);
-            approve(other, trainer);
-            myUsage(other).andExpect(status().isForbidden())
+        for (String role : ROLES) {
+            UserProfileEntity suspended = user(role);
+            setStatus(suspended, "BANNED");
+            myUsage(suspended).andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/api/trainer/ai-budget/me").with(authentication(login(suspended))))
+                .andExpect(status().isForbidden())
                 .andExpect(header().string("Cache-Control", "no-store"));
         }
     }
 
     @ParameterizedTest
-    @EnumSource(Route.class)
-    void exhaustedLimitIsReportedAndNeverDisguisedAsAFallback(Route route) throws Exception {
-        approve(member, trainer);
-        for (int i = 0; i < 3; i++) {
-            assertThat(reserve(member.getUserId(), trainer)).isTrue();
-        }
+    @MethodSource("everyRouteForEveryRole")
+    void exhaustedLimitStopsEveryRoleAndIsNeverDisguisedAsAFallback(Route route, String role) throws Exception {
+        member = user(role);
+        useUpTheAccountLimit(member);
 
         call(route, member).andExpect(status().isTooManyRequests())
             .andExpect(header().exists("Retry-After"))
@@ -395,43 +443,40 @@ class PaidAiIntegrationTest {
         assertThat(reserved("GLOBAL")).isEqualTo(3);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"TRAINER", "ADMIN"})
-    void otherRolesHaveNoBypassEvenWithAnApprovalRecord(String role) throws Exception {
-        UserProfileEntity other = user(role);
-        approve(other, trainer);
-
-        call(Route.SUPPLEMENT, other).andExpect(status().isForbidden());
-
-        assertNothingSentOrCounted();
-    }
-
+    /** 사용량은 역할이 아니라 계정에 붙어 있다. */
     @Test
-    void legacyAdminAuthorityDoesNotReplaceAnApproval() throws Exception {
+    void changingTheRoleOrHoldingLegacyAdminAuthorityDoesNotRefillTheLimit() throws Exception {
+        useUpTheAccountLimit(member);
+
+        for (String role : List.of("TRAINER", "ADMIN", "MEMBER")) {
+            jdbc.update("UPDATE user_profiles SET account_role = ? WHERE user_id = ?", role, member.getUserId());
+            call(Route.GENERATE, member).andExpect(status().isTooManyRequests());
+        }
         jdbc.update("UPDATE user_profiles SET role = 'ROLE_ADMIN' WHERE user_id = ?", member.getUserId());
+        call(Route.GENERATE, member).andExpect(status().isTooManyRequests());
 
-        call(Route.GENERATE, member).andExpect(status().isForbidden());
-
-        assertNothingSentOrCounted();
+        assertThat(sent).isEmpty();
+        assertThat(reserved("GLOBAL")).isEqualTo(3);
     }
 
+    /** 배포한 날에는 예전 버전이 만든 트레이너 행이 남아 있을 수 있다. */
     @Test
-    void approvalByADemotedTrainerStopsWorking() throws Exception {
-        approve(member, trainer);
-        jdbc.update("UPDATE user_profiles SET account_role = 'MEMBER' WHERE user_id = ?", trainer);
+    void leftoverTrainerRowsNeitherBlockAnyoneNorGrow() throws Exception {
+        String bucket = "TRAINER:" + user("TRAINER").getUserId();
+        jdbc.update("INSERT INTO ai_request_limits (bucket_key, usage_date, reserved_calls) VALUES (?, ?, 1000000)",
+            bucket, today());
 
-        call(Route.DIET, member).andExpect(status().isForbidden());
-
-        assertNothingSentOrCounted();
-    }
-
-    @Test
-    void revokedApprovalBlocksTheNextRequest() throws Exception {
-        approve(member, trainer);
         call(Route.DIET, member).andExpect(status().isOk());
 
-        when(memberships.approvedTrainerIds(member.getUserId())).thenReturn(List.of());
-        call(Route.DIET, member).andExpect(status().isForbidden());
+        assertThat(reserved(bucket)).isEqualTo(1_000_000);
+    }
+
+    @Test
+    void suspensionBlocksTheNextRequest() throws Exception {
+        call(Route.DIET, member).andExpect(status().isOk());
+
+        setStatus(member, "BANNED");
+        call(Route.DIET, member).andExpect(status().isUnauthorized());
 
         assertThat(sent).hasSize(1);
         assertThat(reserved("GLOBAL")).isEqualTo(1);
@@ -451,15 +496,17 @@ class PaidAiIntegrationTest {
     }
 
     @Test
-    void unapprovedRequestsDoNotUseTheSharedInMemoryBudget() throws Exception {
+    void refusedAccountsDoNotUseTheSharedInMemoryBudget() throws Exception {
+        setStatus(member, "BANNED");
         // AiRequestLimiter 의 기본 한도는 분당 12건이다. 먼저 걸렸다면 13번째부터 429 가 된다.
         for (int i = 0; i < 15; i++) {
-            call(Route.SUPPLEMENT, member).andExpect(status().isForbidden());
+            mockMvc.perform(request(Route.SUPPLEMENT).with(authentication(login(member))))
+                .andExpect(status().isForbidden());
         }
     }
 
     @Test
-    void manualRecordsHistoryAndHealthStayOpenWithoutAnApproval() throws Exception {
+    void manualRecordsHistoryAndHealthNeverCountAsPaidCalls() throws Exception {
         String bearer = bearer(member);
         mockMvc.perform(post("/api/routines/drafts/manual").header(JwtFilter.AUTHORIZATION_HEADER, bearer))
             .andExpect(status().isOk());
@@ -477,7 +524,6 @@ class PaidAiIntegrationTest {
 
     @Test
     void failedCallsStayCountedBecauseTheyMayHaveBeenCharged() throws Exception {
-        approve(member, trainer);
         upstreamStatus = HttpStatus.INTERNAL_SERVER_ERROR;
 
         call(Route.DIET, member).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("fallback"));
@@ -490,42 +536,34 @@ class PaidAiIntegrationTest {
     }
 
     @Test
-    void secondTrainerNeverAddsBudgetAndARefusalCountsNothing() {
-        String second = user("TRAINER").getUserId();
-        String busyMember = user("MEMBER").getUserId();
-        String otherMember = user("MEMBER").getUserId();
-        for (String someone : List.of(busyMember, busyMember, busyMember, otherMember)) {
-            assertThat(reserve(someone, second)).isTrue();
-        }
+    void oneAccountAtItsCapTakesNothingFromAnother() {
+        String other = user("TRAINER").getUserId();
+        useUpTheAccountLimit(member);
 
-        // second 의 하루 한도 4 가 찼으므로 trainer 에 여유가 있어도 거부한다.
-        assertThat(ledger.reserve(member.getUserId(), List.of(trainer, second), Set.of(PaidAiFeature.SUPPLEMENT)))
-            .isFalse();
+        assertThat(reserve(member.getUserId())).isFalse();
+        assertThat(reserve(other)).isTrue();
 
         assertThat(reserved("GLOBAL")).isEqualTo(4);
-        assertThat(reserved("ACCOUNT:" + member.getUserId())).isZero();
-        assertThat(reserved("TRAINER:" + trainer)).isZero();
-        assertThat(reserved("TRAINER:" + second)).isEqualTo(4);
+        assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(3);
+        assertThat(reserved("ACCOUNT:" + other)).isEqualTo(1);
     }
 
     @Test
-    void parallelRequestsFromOneMemberCannotPassTheAccountCap() throws Exception {
-        List<Callable<Boolean>> attempts = Collections.nCopies(12, () -> reserve(member.getUserId(), trainer));
+    void parallelRequestsFromOneAccountCannotPassTheAccountCap() throws Exception {
+        List<Callable<Boolean>> attempts = Collections.nCopies(12, () -> reserve(member.getUserId()));
 
         assertThat(countAccepted(attempts)).isEqualTo(3);
         assertThat(reserved("GLOBAL")).isEqualTo(3);
         assertThat(reserved("ACCOUNT:" + member.getUserId())).isEqualTo(3);
-        assertThat(reserved("TRAINER:" + trainer)).isEqualTo(3);
     }
 
     @Test
-    void parallelRequestsFromDifferentMembersCannotPassTheGlobalCap() throws Exception {
-        PaidAiLedger limited = new PaidAiLedger(jdbc, transactionManager, 10, 10, 2, Clock.systemUTC());
+    void parallelRequestsFromDifferentAccountsAndRolesCannotPassTheGlobalCap() throws Exception {
+        PaidAiLedger limited = new PaidAiLedger(jdbc, transactionManager, 10, 2, Clock.systemUTC());
         List<Callable<Boolean>> attempts = new ArrayList<>();
-        for (int i = 0; i < 8; i++) {
-            String someone = user("MEMBER").getUserId();
-            String theirTrainer = user("TRAINER").getUserId();
-            attempts.add(() -> limited.reserve(someone, List.of(theirTrainer), Set.of(PaidAiFeature.SUPPLEMENT)));
+        for (int i = 0; i < 9; i++) {
+            String someone = user(ROLES.get(i % ROLES.size())).getUserId();
+            attempts.add(() -> limited.reserve(someone, Set.of(PaidAiFeature.SUPPLEMENT)));
         }
 
         assertThat(countAccepted(attempts)).isEqualTo(2);
@@ -537,7 +575,7 @@ class PaidAiIntegrationTest {
     @Test
     void callerRollbackDoesNotGiveTheReservationBack() {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            assertThat(reserve(member.getUserId(), trainer)).isTrue();
+            assertThat(reserve(member.getUserId())).isTrue();
             status.setRollbackOnly();
         });
 
@@ -551,32 +589,42 @@ class PaidAiIntegrationTest {
         PaidAiLedger lastMinute = ledgerAt("2026-12-28T14:59:00Z");
         Set<PaidAiFeature> routine = Set.of(PaidAiFeature.ROUTINE);
         for (int i = 0; i < 5; i++) {
-            assertThat(lastMinute.reserve(member.getUserId(), List.of(trainer), routine)).isTrue();
+            assertThat(lastMinute.reserve(member.getUserId(), routine)).isTrue();
         }
-        assertThat(lastMinute.reserve(member.getUserId(), List.of(trainer), routine)).isFalse();
+        assertThat(lastMinute.reserve(member.getUserId(), routine)).isFalse();
         assertThat(lastMinute.secondsUntilReset()).isEqualTo(60);
-        PaidAiLedger.Usage before = lastMinute.usage(member.getUserId(), List.of(trainer));
+        PaidAiLedger.Usage before = lastMinute.usage(member.getUserId());
         assertThat(before.day()).isEqualTo(LocalDate.of(2026, 12, 28));
         assertThat(before.used()).containsEntry(PaidAiFeature.ROUTINE, 5).containsEntry(PaidAiFeature.DIET, 0);
 
         PaidAiLedger midnight = ledgerAt("2026-12-28T15:00:00Z");
-        PaidAiLedger.Usage after = midnight.usage(member.getUserId(), List.of(trainer));
+        PaidAiLedger.Usage after = midnight.usage(member.getUserId());
         assertThat(after.day()).isEqualTo(LocalDate.of(2026, 12, 29));
         assertThat(after.used()).containsEntry(PaidAiFeature.ROUTINE, 0);
-        assertThat(midnight.reserve(member.getUserId(), List.of(trainer), routine)).isTrue();
+        assertThat(midnight.reserve(member.getUserId(), routine)).isTrue();
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_request_limits WHERE usage_date = '2026-11-01'",
             Integer.class)).isZero();
     }
 
     private PaidAiLedger ledgerAt(String instant) {
-        return new PaidAiLedger(jdbc, transactionManager, 10, 10, 10,
+        return new PaidAiLedger(jdbc, transactionManager, 10, 10,
             Clock.fixed(Instant.parse(instant), ZoneOffset.UTC));
     }
 
-    /** 공용 한도만 볼 때 쓴다. 영양제 하루 한도 10 은 이 클래스의 회원·트레이너 한도보다 크다. */
-    private boolean reserve(String memberId, String trainerId) {
-        return ledger.reserve(memberId, List.of(trainerId), Set.of(PaidAiFeature.SUPPLEMENT));
+    /** 계정 한도만 볼 때 쓴다. 영양제 하루 한도 10 은 이 클래스의 계정 한도 3 보다 크다. */
+    private boolean reserve(String userId) {
+        return ledger.reserve(userId, Set.of(PaidAiFeature.SUPPLEMENT));
+    }
+
+    private void useUpTheAccountLimit(UserProfileEntity user) {
+        for (int i = 0; i < 3; i++) {
+            assertThat(reserve(user.getUserId())).isTrue();
+        }
+    }
+
+    private void setStatus(UserProfileEntity user, String status) {
+        jdbc.update("UPDATE user_profiles SET status = ? WHERE user_id = ?", status, user.getUserId());
     }
 
     private int reservedFeature(PaidAiFeature feature) {
@@ -603,22 +651,23 @@ class PaidAiIntegrationTest {
     }
 
     private ResultActions call(Route route, UserProfileEntity user) throws Exception {
-        String bearer = bearer(user);
-        if (route == Route.STT) {
-            return mockMvc.perform(multipart(route.path)
-                .file(new MockMultipartFile("audio_file", "a.webm", "audio/webm", WEBM))
-                .header(JwtFilter.AUTHORIZATION_HEADER, bearer)
-                .header("X-Fitcore-Internal-Token", "forged-by-client"));
-        }
-        return mockMvc.perform(post(route.path)
-            .header(JwtFilter.AUTHORIZATION_HEADER, bearer)
-            .header("X-Fitcore-Internal-Token", "forged-by-client")
-            .contentType(MediaType.APPLICATION_JSON).content(route.body));
+        return mockMvc.perform(request(route).header(JwtFilter.AUTHORIZATION_HEADER, bearer(user))
+            .header("X-Fitcore-Internal-Token", "forged-by-client"));
+    }
+
+    private static AbstractMockHttpServletRequestBuilder<?> request(Route route) {
+        return route == Route.STT
+            ? multipart(route.path).file(new MockMultipartFile("audio_file", "a.webm", "audio/webm", WEBM))
+            : post(route.path).contentType(MediaType.APPLICATION_JSON).content(route.body);
     }
 
     private String bearer(UserProfileEntity user) {
-        return "Bearer " + tokenProvider.createToken(new UsernamePasswordAuthenticationToken(
-            new PrincipalDetails(user), null, List.of(new SimpleGrantedAuthority("ROLE_USER"))), null);
+        return "Bearer " + tokenProvider.createToken(login(user), null);
+    }
+
+    private static UsernamePasswordAuthenticationToken login(UserProfileEntity user) {
+        return new UsernamePasswordAuthenticationToken(
+            new PrincipalDetails(user), null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
     }
 
     private UserProfileEntity user(String accountRole) {
@@ -627,10 +676,6 @@ class PaidAiIntegrationTest {
         createdUsers.add(user.getUserId());
         jdbc.update("UPDATE user_profiles SET account_role = ? WHERE user_id = ?", accountRole, user.getUserId());
         return user;
-    }
-
-    private void approve(UserProfileEntity user, String trainerId) {
-        when(memberships.approvedTrainerIds(user.getUserId())).thenReturn(List.of(trainerId));
     }
 
     private static long countAccepted(List<Callable<Boolean>> attempts) throws Exception {

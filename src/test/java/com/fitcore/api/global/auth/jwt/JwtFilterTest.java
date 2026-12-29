@@ -1,6 +1,7 @@
 package com.fitcore.api.global.auth.jwt;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -24,6 +25,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.user.repository.UserRepository;
 
 @ExtendWith(MockitoExtension.class)
 class JwtFilterTest {
@@ -35,48 +38,29 @@ class JwtFilterTest {
         SecurityContextHolder.clearContext();
     }
 
+    /** 데모 로그인은 없어졌다. 예전 데모 토큰은 서명이 없는 토큰일 뿐이며 사용자를 조회하지도 않는다. */
     @Test
-    void demoTokenIsRejectedWhenDisabled() throws Exception {
-        JwtFilter filter = new JwtFilter(tokenProvider, false);
-        MockHttpServletRequest request = requestWithBearer(demoToken());
-        MockHttpServletResponse response = new MockHttpServletResponse();
+    void demoAndMalformedTokensNeverAuthenticate() throws Exception {
+        UserRepository users = mock(UserRepository.class);
+        TokenProvider realProvider = new TokenProvider(
+            "synthetic-filter-secret-for-hs512-that-is-long-enough-2026-padding-padding", 3600,
+            users, mock(TrainerAccess.class));
+        realProvider.init();
+        JwtFilter filter = new JwtFilter(realProvider);
 
-        filter.doFilter(request, response, new MockFilterChain());
+        for (String token : List.of(demoToken(), demoToken().replaceAll("demo$", ""), "e30.e30.demo", "e30.%%.demo",
+            "a.b.c", "..", "demo", JwtFilter.DEMO_USER_ID)) {
+            MockFilterChain chain = new MockFilterChain();
+            filter.doFilter(requestWithBearer(token), new MockHttpServletResponse(), chain);
 
-        assertThat(response.getStatus()).isEqualTo(401);
-        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
-        verifyNoInteractions(tokenProvider);
+            assertThat(SecurityContextHolder.getContext().getAuthentication()).as(token).isNull();
+            assertThat(chain.getRequest()).as("익명으로 이어져 경로 규칙이 401 을 준다: " + token).isNotNull();
+        }
+        verifyNoInteractions(users);
     }
 
     @Test
-    void demoTokenIsUserOnlyByDefault() throws Exception {
-        JwtFilter filter = new JwtFilter(tokenProvider, true);
-        MockHttpServletRequest request = requestWithBearer(demoToken());
-        MockHttpServletResponse response = new MockHttpServletResponse();
-
-        filter.doFilter(request, response, new MockFilterChain());
-
-        var authentication = SecurityContextHolder.getContext().getAuthentication();
-        assertThat(response.getStatus()).isEqualTo(200);
-        assertThat(authentication).isNotNull();
-        assertThat(authentication.getAuthorities())
-            .extracting("authority")
-            .containsExactly("ROLE_USER");
-        verifyNoInteractions(tokenProvider);
-    }
-
-    @Test
-    void demoAuthenticationDoesNotKeepBearerCredentials() throws Exception {
-        JwtFilter filter = new JwtFilter(tokenProvider, true);
-        filter.doFilter(requestWithBearer(demoToken()), new MockHttpServletResponse(), new MockFilterChain());
-
-        var authentication = SecurityContextHolder.getContext().getAuthentication();
-        assertThat(authentication.getCredentials()).isNull();
-        assertThat(authentication.getAuthorities()).extracting("authority").doesNotContain("ROLE_ADMIN", "ROLE_MANAGER");
-    }
-
-    @Test
-    void normalJwtAuthenticationStillUsesTokenProviderWhenDemoTokenDisabled() throws Exception {
+    void normalJwtAuthenticationUsesTokenProvider() throws Exception {
         String jwt = "normal.jwt.token";
         var authentication = new UsernamePasswordAuthenticationToken(
             "user-001",
@@ -86,7 +70,7 @@ class JwtFilterTest {
         when(tokenProvider.validateToken(jwt)).thenReturn(true);
         when(tokenProvider.getAuthentication(jwt)).thenReturn(authentication);
 
-        JwtFilter filter = new JwtFilter(tokenProvider, false);
+        JwtFilter filter = new JwtFilter(tokenProvider);
         MockHttpServletRequest request = requestWithBearer(jwt);
         MockHttpServletResponse response = new MockHttpServletResponse();
 
@@ -104,7 +88,7 @@ class JwtFilterTest {
         when(tokenProvider.validateToken(jwt)).thenReturn(true);
         when(tokenProvider.getAuthentication(jwt)).thenThrow(new UsernameNotFoundException("gone"));
 
-        JwtFilter filter = new JwtFilter(tokenProvider, false);
+        JwtFilter filter = new JwtFilter(tokenProvider);
         MockHttpServletRequest request = requestWithBearer(jwt);
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();

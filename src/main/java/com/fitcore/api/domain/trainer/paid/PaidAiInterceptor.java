@@ -24,7 +24,7 @@ import com.fitcore.api.domain.trainer.cost.AiBudgetService;
 import com.fitcore.api.domain.trainer.cost.BudgetHold;
 
 /**
- * AI 서버로 나가는 모든 요청에 걸린다. 어느 컨트롤러나 서비스에서 부르든 승인과 횟수(V21), 금액 예약(V22)을
+ * AI 서버로 나가는 모든 요청에 걸린다. 어느 컨트롤러나 서비스에서 부르든 계정 확인과 횟수(V21), 금액 예약(V22)을
  * 모두 통과해야 전송된다. 상태 확인(GET /api/ai/health)만 예외이며, PaidAiRoute 에 없는 경로는 보내지 않는다.
  *
  * <p>다시 보내지 않는다. 결과가 확실하지 않으면 예약을 풀지 않으므로 실제보다 많이 차감될 수는 있어도 적게
@@ -42,7 +42,10 @@ public class PaidAiInterceptor implements ClientHttpRequestInterceptor {
 
     private static final List<String> OWN_HEADERS = List.of(INTERNAL_TOKEN_HEADER, RESERVATION_ID_HEADER,
         MODEL_HEADER, MAX_INPUT_HEADER, MAX_OUTPUT_HEADER);
-    /** 승인된 MEMBER 만 여기까지 온다. TRAINER 몫의 예산을 쓰는 경로는 없다. */
+    /**
+     * 개인 AI 는 역할과 상관없이 모두 이 풀 하나를 나눠 쓴다. 트레이너와 관리자를 받아도 쓸 수 있는 총액은 늘지 않고, 역할에
+     * 따라 더 여유 있는 예산을 쓰는 사람도 없다. TRAINER 풀을 쓰는 경로는 여전히 없다.
+     */
     private static final String POOL = "MEMBER";
     private static final String ATTEMPTED = PaidAiInterceptor.class.getName() + ".ATTEMPTED";
     private static final Pattern UUID_TEXT = Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");

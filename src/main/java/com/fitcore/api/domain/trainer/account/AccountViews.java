@@ -1,13 +1,11 @@
 package com.fitcore.api.domain.trainer.account;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.AssertTrue;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
-import java.util.List;
 
 import com.fitcore.api.domain.user.enums.UserStatus;
 
@@ -24,14 +22,8 @@ public final class AccountViews {
         EMAIL_EXACT, NICKNAME_PREFIX
     }
 
-    public record TrainerMe(AccountRole role, TrainerApplicationStatus applicationStatus) {
-    }
-
-    public record TrainerApplicationRequest(
-        @NotBlank @Size(min = 2, max = 30) String displayName,
-        @Size(max = 300) String introduction,
-        @NotBlank @Size(max = 20) String noticeVersion,
-        @NotNull @AssertTrue Boolean confirmed) {
+    /** owner 는 설정된 소유자의 로그인일 때만 true. 위임받은 관리자는 role=ADMIN, owner=false 다. */
+    public record TrainerMe(AccountRole role, TrainerApplicationStatus applicationStatus, boolean owner) {
     }
 
     public record TrainerApplicationResponse(
@@ -54,6 +46,7 @@ public final class AccountViews {
         Integer size) {
     }
 
+    /** owner 는 설정된 카카오 계정이 지금 연결된 계정인지. 이 계정은 누구도 바꿀 수 없다. */
     public record AdminAccountSummary(
         String accountId,
         String nickname,
@@ -61,32 +54,23 @@ public final class AccountViews {
         UserStatus status,
         AccountRole role,
         TrainerStatus trainerStatus,
-        Instant createdAt) {
-    }
-
-    /**
-     * 신청 뒤 탈퇴한 사용자는 account 가 null 이다. linkedProviders 가 둘 이상이면 승인 전에 본인 확인이 필요하다.
-     */
-    public record AdminApplicationResponse(
-        TrainerApplicationResponse application,
-        AdminAccountSummary account,
-        List<String> linkedProviders) {
+        Instant createdAt,
+        boolean owner) {
     }
 
     public record AdminDecisionRequest(@NotNull AdminReasonCode reasonCode) {
     }
 
-    /**
-     * 승인에는 정원이 필수다. maxMembers 를 Integer 로 받으면 10.5 나 "10" 이 10 으로 바뀌어 통과하므로,
-     * JSON 값을 그대로 받아 서비스에서 1~10000 의 정수인지 확인한다. 누락과 null 도 400 이다.
-     */
-    public record AdminApprovalRequest(
-        @NotNull AdminReasonCode reasonCode,
-        @Schema(type = "integer", minimum = "1", maximum = "10000", requiredMode = Schema.RequiredMode.REQUIRED)
-        Object maxMembers) {
+    /** enum 으로 받으면 숫자 0, 1 도 역할로 바뀌어 통과하므로 문자열 그대로 비교한다. 누락과 null 도 400 이다. */
+    public record AdminRoleRequest(
+        @NotNull @Pattern(regexp = "TRAINER|MEMBER|ADMIN", message = "TRAINER, MEMBER, ADMIN 만 지정할 수 있습니다.")
+        String role) {
     }
 
-    /** maxMembers 규칙은 AdminApprovalRequest 와 같다. */
+    /**
+     * maxMembers 를 Integer 로 받으면 10.5 나 "10" 이 10 으로 바뀌어 통과하므로,
+     * JSON 값을 그대로 받아 서비스에서 1~10000 의 정수인지 확인한다. 누락과 null 도 400 이다.
+     */
     public record AdminCapacityRequest(
         @Schema(type = "integer", minimum = "1", maximum = "10000", requiredMode = Schema.RequiredMode.REQUIRED)
         Object maxMembers) {

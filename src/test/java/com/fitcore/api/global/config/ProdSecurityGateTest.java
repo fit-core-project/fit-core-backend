@@ -49,6 +49,9 @@ import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
     "CORS_ALLOWED_ORIGINS=https://example.vercel.app",
     "ai.server.url=http://127.0.0.1:9999/api/ai",
     "ai.enable-fallback=true",
+    // 없어진 데모 설정. 켜 두어도 아무 효과가 없어야 한다.
+    "APP_AUTH_DEMO_TOKEN_ENABLED=true",
+    "app.auth.demo-token-enabled=true",
     "app.auth.demo-token-admin-enabled=true"
 })
 class ProdSecurityGateTest {

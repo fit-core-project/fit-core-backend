@@ -13,109 +13,55 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
 class MasterIdentityTest {
 
     @Test
-    void matchesOnlyTheExactProviderAndSubject() {
-        MasterIdentity identity = legacy(true, "naver", "Subject-A");
+    void matchesOnlyTheExactKakaoSubject() {
+        MasterIdentity identity = new MasterIdentity(true, "kakao", "Subject-A");
 
-        assertThat(identity.matches("naver", "Subject-A")).isTrue();
-        assertThat(identity.matches("naver", "subject-a")).isFalse();
-        assertThat(identity.matches("naver", "Subject-A ")).isFalse();
+        assertThat(identity.configured()).isTrue();
+        assertThat(identity.subject()).contains("Subject-A");
+        assertThat(identity.matches("kakao", "Subject-A")).isTrue();
+        assertThat(identity.matches("kakao", "subject-a")).isFalse();
+        assertThat(identity.matches("kakao", "Subject-A ")).isFalse();
+        assertThat(identity.matches("kakao", null)).isFalse();
+        assertThat(identity.matches("KAKAO", "Subject-A")).isFalse();
         assertThat(identity.matches("google", "Subject-A")).isFalse();
-        assertThat(identity.matches("naver", null)).isFalse();
+        assertThat(identity.matches("naver", "Subject-A")).isFalse();
+        assertThat(identity.matches(null, "Subject-A")).isFalse();
     }
 
-    @Test
-    void legacySettingIsNotBoundToAUser() {
-        MasterIdentity identity = legacy(true, "naver", "Subject-A");
-
-        assertThat(identity.userBound()).isFalse();
-        assertThat(identity.matches("naver", "Subject-A", "any-user")).isTrue();
-        assertThat(identity.lists("any-user")).isFalse();
-    }
-
-    @Test
-    void staysOffWhenDisabledOrIncomplete() {
-        assertOff(legacy(false, "google", "subject"), "google", "subject");
-        assertOff(legacy(true, "", ""), "", "");
-        assertOff(legacy(true, "google", " "), "google", " ");
-        assertOff(legacy(true, "google", " subject"), "google", " subject");
-        assertOff(legacy(true, "GOOGLE", "subject"), "GOOGLE", "subject");
-        assertOff(legacy(true, "demo", "subject"), "demo", "subject");
-        // 카카오 응답에 id 가 없으면 고유 ID가 문자열 "null" 이 된다.
-        assertOff(legacy(true, "kakao", "null"), "kakao", "null");
-    }
-
-    @Test
-    void identitiesMatchOnlyTheirOwnUserWithExactCase() {
-        MasterIdentity identity = identities("google:Sub-A:User-1,kakao:123:User-1,naver:Sub-A:User-2");
-
-        assertThat(identity.userBound()).isTrue();
-        assertThat(identity.owners()).hasSize(3);
-        assertThat(identity.matches("google", "Sub-A", "User-1")).isTrue();
-        assertThat(identity.matches("kakao", "123", "User-1")).isTrue();
-        assertThat(identity.matches("naver", "Sub-A", "User-2")).isTrue();
-
-        assertThat(identity.matches("google", "Sub-A", "User-2")).isFalse();
-        assertThat(identity.matches("google", "Sub-A", "user-1")).isFalse();
-        assertThat(identity.matches("google", "sub-a", "User-1")).isFalse();
-        assertThat(identity.matches("kakao", "Sub-A", "User-1")).isFalse();
-        assertThat(identity.matches("google", "Sub-A", null)).isFalse();
-        assertThat(identity.lists("User-2")).isTrue();
-        assertThat(identity.lists("user-2")).isFalse();
-        assertThat(identity.lists(null)).isFalse();
-    }
-
-    /** 올바른 항목이 섞여 있어도 하나라도 잘못되면 전부 끈다. */
     @ParameterizedTest
-    @ValueSource(strings = {
-        " ", ",", "::", "google", "google:s", "google:s:", "google::u", ":s:u", "google:s:u:x",
-        "google:s:u,", ",google:s:u", "google:s:u,,kakao:k:u", "google:s:u,kakao:k",
-        " google:s:u", "google:s:u ", "google:s:u, kakao:k:u", "google: s:u", "google:s :u", "google:s: u",
-        "google:s:u\n", "google:s\t1:u", "google:s\u00a0:u", "google:s\u200b:u",
-        "GOOGLE:s:u", "Google:s:u", "demo:s:u", "google:s:u,github:g:u",
-        "google:null:u", "google:s:null",
-        "google:s:u,google:s:u", "google:s:u,google:s:other",
-        "google:a:u,google:b:u,google:c:u,google:d:u"
-    })
-    void malformedIdentitiesTurnEverythingOff(String value) {
-        MasterIdentity identity = identities(value);
+    @ValueSource(strings = {"google", "naver", "demo", "", " ", "KAKAO", "Kakao", " kakao", "kakao ", "kakao,google"})
+    void anyOtherProviderTurnsItOff(String provider) {
+        assertOff(new MasterIdentity(true, provider, "subject"), provider, "subject");
+        assertOff(new MasterIdentity(true, provider, "subject"), "kakao", "subject");
+    }
 
-        assertThat(identity.configured()).isFalse();
-        assertThat(identity.matches("google", "s")).isFalse();
-        assertThat(identity.matches("google", "s", "u")).isFalse();
-        assertThat(identity.lists("u")).isFalse();
+    /** 카카오 응답에 id 가 없으면 고유 ID가 문자열 "null" 이 된다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", " subject", "subject ", "sub ject", "subject\n", "subject\u00a0", "subject\u200b", "null"})
+    void unusableSubjectTurnsItOff(String subject) {
+        assertOff(new MasterIdentity(true, "kakao", subject), "kakao", subject);
     }
 
     @Test
-    void mixingWithAnyLegacyValueTurnsBothOff() {
-        String valid = "google:s:u";
-        assertOff(new MasterIdentity(true, "google", "s", valid), "google", "s");
-        assertOff(new MasterIdentity(true, "naver", "legacy", valid), "naver", "legacy");
-        assertOff(new MasterIdentity(true, "google", "", valid), "google", "s");
-        assertOff(new MasterIdentity(true, "", "s", valid), "google", "s");
-        assertOff(new MasterIdentity(true, " ", "", valid), "google", "s");
-        // 잘못된 identities 는 기존 설정으로 되돌아가지 않는다.
-        assertOff(new MasterIdentity(true, "google", "s", "broken"), "google", "s");
+    void staysOffUnlessEnabled() {
+        assertOff(new MasterIdentity(false, "kakao", "subject"), "kakao", "subject");
     }
 
     @Test
-    void identitiesStillNeedTheEnabledSwitch() {
-        assertOff(new MasterIdentity(false, "", "", "google:s:u"), "google", "s");
-    }
+    void readsOnlyTheThreeEnvironmentVariables() {
+        MasterIdentity identity = fromEnvironment(Map.of(
+            "APP_TRAINER_MASTER_ENABLED", "true",
+            "APP_TRAINER_MASTER_PROVIDER", "kakao",
+            "APP_TRAINER_MASTER_SUBJECT", "Subject-A",
+            "APP_TRAINER_MASTER_IDENTITIES", "google:Sub-B:User-1"));
+        assertThat(identity.matches("kakao", "Subject-A")).isTrue();
+        assertThat(identity.matches("google", "Sub-B")).isFalse();
 
-    @Test
-    void readsIdentitiesFromTheEnvironmentVariable() {
-        try (var context = new AnnotationConfigApplicationContext()) {
-            context.getEnvironment().getPropertySources().addFirst(new SystemEnvironmentPropertySource(
-                "test-systemEnvironment", Map.of(
-                    "APP_TRAINER_MASTER_ENABLED", "true",
-                    "APP_TRAINER_MASTER_IDENTITIES", "google:Sub-A:User-1,naver:Sub-B:User-2")));
-            context.register(MasterIdentity.class);
-            context.refresh();
-
-            MasterIdentity identity = context.getBean(MasterIdentity.class);
-            assertThat(identity.matches("google", "Sub-A", "User-1")).isTrue();
-            assertThat(identity.matches("naver", "Sub-B", "User-2")).isTrue();
-        }
+        // 여러 명을 적던 예전 설정만 남아 있으면 관리자는 없다.
+        assertThat(fromEnvironment(Map.of(
+            "APP_TRAINER_MASTER_ENABLED", "true",
+            "APP_TRAINER_MASTER_IDENTITIES", "kakao:Subject-A:User-1,google:Sub-B:User-2")).configured()).isFalse();
+        assertThat(fromEnvironment(Map.of()).configured()).isFalse();
     }
 
     @Test
@@ -126,16 +72,19 @@ class MasterIdentityTest {
         assertThat(AccountAccessStore.maskEmail(null)).isEqualTo("***");
     }
 
-    private static MasterIdentity legacy(boolean enabled, String provider, String subject) {
-        return new MasterIdentity(enabled, provider, subject, "");
-    }
-
-    private static MasterIdentity identities(String value) {
-        return new MasterIdentity(true, "", "", value);
+    private static MasterIdentity fromEnvironment(Map<String, Object> variables) {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources()
+                .addFirst(new SystemEnvironmentPropertySource("test-systemEnvironment", variables));
+            context.register(MasterIdentity.class);
+            context.refresh();
+            return context.getBean(MasterIdentity.class);
+        }
     }
 
     private static void assertOff(MasterIdentity identity, String provider, String subject) {
         assertThat(identity.configured()).isFalse();
+        assertThat(identity.subject()).isEmpty();
         assertThat(identity.matches(provider, subject)).isFalse();
     }
 }

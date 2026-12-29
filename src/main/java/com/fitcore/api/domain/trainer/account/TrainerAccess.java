@@ -2,6 +2,9 @@ package com.fitcore.api.domain.trainer.account;
 
 import lombok.RequiredArgsConstructor;
 
+import java.util.Optional;
+import java.util.function.Predicate;
+
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -14,6 +17,8 @@ import com.fitcore.api.global.auth.PrincipalDetails;
  * <p>연결·초대·공유는 만들 때 양쪽의 epoch 를 저장하고, 매 요청 역할과 sameEpoch 를 함께 확인한다.
  * 정지·취소·복구마다 epoch 가 오르므로 한 번 어긋난 연결은 다시 유효해지지 않는다.
  * epoch 를 먼저 읽고 require 를 나중에 호출해야 그 사이의 변경이 안전한 쪽(무효)으로 처리된다.
+ *
+ * <p>관리자는 소유자 한 명과 소유자가 직접 위임한 관리자뿐이다. 역할은 소유자만 바꿀 수 있다.
  */
 @Component
 @RequiredArgsConstructor
@@ -22,6 +27,7 @@ public class TrainerAccess {
     public static final long NO_EPOCH = -1L;
 
     private final AccountAccessStore accounts;
+    private final AccountAuditStore audit;
     private final MasterIdentity masterIdentity;
 
     public void requireTrainer(String userId) {
@@ -36,40 +42,64 @@ public class TrainerAccess {
         }
     }
 
-    /** 현재 로그인한 본인이 소유자 관리자인지 확인한다. 로그인 문맥이 없거나 다른 사용자면 거부한다. */
+    /** 현재 로그인한 본인이 소유자이거나 위임받은 관리자인지 확인한다. 로그인 문맥이 없거나 다른 사용자면 거부한다. */
     public void requireAdmin(String userId) {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (userId == null || !activeAdmin(authentication)
-            || !(authentication.getPrincipal() instanceof PrincipalDetails details)
-            || !userId.equals(details.getUser().getUserId())) {
-            throw AccountAccessException.denied();
-        }
+        requireCurrentLogin(userId, this::activeAdmin);
+    }
+
+    /** 현재 로그인한 본인이 소유자인지 확인한다. 위임받은 관리자는 거부한다. */
+    public void requireOwner(String userId) {
+        requireCurrentLogin(userId, this::activeOwner);
     }
 
     public boolean activeTrainer(String userId) {
-        return hasActiveRole(userId, AccountRole.TRAINER);
+        return activeAccount(userId, AccountRole.TRAINER).isPresent();
     }
 
     public boolean activeMember(String userId) {
-        return hasActiveRole(userId, AccountRole.MEMBER);
+        return activeAccount(userId, AccountRole.MEMBER).isPresent();
     }
 
     /**
-     * 설정된 소유자 소셜 계정으로 로그인한 관리자인지. 기존 ROLE_ADMIN 이나 account_role 값만으로는 통과하지 않는다.
+     * 소유자 또는 소유자가 직접 위임한 관리자의 로그인인지. 기존 ROLE_ADMIN 이나 account_role 값만으로는 통과하지 않는다.
+     * 소유자를 확인할 수 없으면 위임도 모두 멈춘다.
      */
     public boolean activeAdmin(Authentication authentication) {
-        if (!masterIdentity.configured() || authentication == null || !authentication.isAuthenticated()
-            || !(authentication.getPrincipal() instanceof PrincipalDetails details)
-            || details.getUser() == null || details.getSocialAccountId() == null) {
-            return false;
-        }
-        String userId = details.getUser().getUserId();
-        return hasActiveRole(userId, AccountRole.ADMIN)
-            && masterIdentity.owners().stream()
-                .filter(owner -> owner.allows(userId))
-                .flatMap(owner -> accounts.findSocialIdentity(owner.provider(), owner.subject()).stream())
-                .anyMatch(identity -> identity.userId().equals(userId)
-                    && identity.socialAccountId().equals(details.getSocialAccountId()));
+        return adminLogin(authentication)
+            .filter(admin -> ownsMasterIdentity(admin.userId()) || delegatedAdmin(admin))
+            .isPresent();
+    }
+
+    /**
+     * 소유자의 로그인인지. 설정된 카카오 계정이 지금 이 사용자에게 연결돼 있어야 한다.
+     * 명시적으로 연결한 google·naver 로그인도 같은 권한을 갖고, 연결이 끊기면 바로 잃는다.
+     */
+    public boolean activeOwner(Authentication authentication) {
+        return adminLogin(authentication).filter(admin -> ownsMasterIdentity(admin.userId())).isPresent();
+    }
+
+    /**
+     * 지금의 소유자가 직접 준 ADMIN 이 그 뒤로 바뀌지 않았는지. 소유자 본인에게는 false 다.
+     * 정지·복구·역할 변경은 모두 epoch 를 올리고 이력을 남기므로, 한 번 끝난 위임은 역할 값만 되돌려도 살아나지 않는다.
+     */
+    boolean delegatedAdmin(AccountSnapshot account) {
+        return account.active() && account.role() == AccountRole.ADMIN
+            && masterUserId()
+                .filter(ownerId -> activeAccount(ownerId, AccountRole.ADMIN).isPresent())
+                .filter(ownerId -> audit.lastChangeGrantedAdmin(ownerId, account))
+                .isPresent();
+    }
+
+    /** 설정된 카카오 계정이 지금 이 사용자에게 연결돼 있는지. 역할이나 상태는 보지 않으며 설정이 꺼져 있으면 항상 false. */
+    boolean ownsMasterIdentity(String userId) {
+        return masterUserId().filter(ownerId -> ownerId.equals(userId)).isPresent();
+    }
+
+    /** 설정된 카카오 계정이 지금 연결된 사용자. 역할이나 상태는 보지 않는다. */
+    Optional<String> masterUserId() {
+        return masterIdentity.subject()
+            .flatMap(subject -> accounts.findSocialIdentity(MasterIdentity.PROVIDER, subject))
+            .map(AccountAccessStore.SocialIdentity::userId);
     }
 
     /** 역할이나 상태가 바뀔 때마다 증가한다. 없거나 탈퇴한 사용자는 NO_EPOCH. */
@@ -87,9 +117,29 @@ public class TrainerAccess {
             .isPresent();
     }
 
-    private boolean hasActiveRole(String userId, AccountRole role) {
-        return userId != null && accounts.find(userId)
-            .filter(account -> account.active() && account.role() == role)
-            .isPresent();
+    private static void requireCurrentLogin(String userId, Predicate<Authentication> privilege) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (userId == null || !privilege.test(authentication)
+            || !(authentication.getPrincipal() instanceof PrincipalDetails details)
+            || !userId.equals(details.getUser().getUserId())) {
+            throw AccountAccessException.denied();
+        }
+    }
+
+    /** 활성 ADMIN 계정의 로그인이고, 이번 로그인에 쓴 소셜 계정이 지금도 이 계정의 것일 때만 돌려준다. 이것만으로는 권한이 없다. */
+    private Optional<AccountSnapshot> adminLogin(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()
+            || !(authentication.getPrincipal() instanceof PrincipalDetails details)
+            || details.getUser() == null || details.getSocialAccountId() == null) {
+            return Optional.empty();
+        }
+        String userId = details.getUser().getUserId();
+        return activeAccount(userId, AccountRole.ADMIN)
+            .filter(admin -> accounts.hasSocialAccount(userId, details.getSocialAccountId()));
+    }
+
+    private Optional<AccountSnapshot> activeAccount(String userId, AccountRole role) {
+        return userId == null ? Optional.empty()
+            : accounts.find(userId).filter(account -> account.active() && account.role() == role);
     }
 }

@@ -19,10 +19,6 @@ public class AccountAccessException extends RuntimeException {
         return new AccountAccessException(HttpStatus.FORBIDDEN, "ACCOUNT_ACCESS_DENIED", "이 작업을 할 수 있는 권한이 없습니다.");
     }
 
-    static AccountAccessException applicationsClosed() {
-        return new AccountAccessException(HttpStatus.FORBIDDEN, "TRAINER_APPLICATIONS_CLOSED", "지금은 트레이너 신청을 받지 않습니다.");
-    }
-
     static AccountAccessException badRequest(String message) {
         return new AccountAccessException(HttpStatus.BAD_REQUEST, "ACCOUNT_BAD_REQUEST", message);
     }
@@ -41,9 +37,5 @@ public class AccountAccessException extends RuntimeException {
 
     static AccountAccessException invalidState() {
         return new AccountAccessException(HttpStatus.CONFLICT, "INVALID_STATE", "현재 상태에서는 할 수 없는 작업입니다.");
-    }
-
-    static AccountAccessException applicationCooldown() {
-        return new AccountAccessException(HttpStatus.CONFLICT, "APPLICATION_COOLDOWN", "거절된 신청은 24시간 뒤에 다시 낼 수 있습니다.");
     }
 }

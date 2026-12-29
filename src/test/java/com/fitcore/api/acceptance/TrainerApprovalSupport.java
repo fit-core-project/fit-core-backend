@@ -1,7 +1,5 @@
 package com.fitcore.api.acceptance;
 
-import java.util.List;
-
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fitcore.api.domain.trainer.account.MasterBootstrapService;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
@@ -22,9 +20,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
     "fit.trainer.enabled=true",
     "fit.trainer.sharing-enabled=true",
-    "app.trainer.applications-enabled=true",
     "app.trainer.master.enabled=true",
-    "app.trainer.master.provider=google",
+    "app.trainer.master.provider=kakao",
     "app.trainer.master.subject=" + TrainerApprovalSupport.H2_SUBJECT
 })
 abstract class TrainerApprovalSupport extends TrainerJourneySupport {
@@ -38,26 +35,30 @@ abstract class TrainerApprovalSupport extends TrainerJourneySupport {
 
     @Override
     Actor registerOperator() {
-        if (socialAccounts.findByProviderAndProviderId("google", H2_SUBJECT).isEmpty()) {
+        if (socialAccounts.findByProviderAndProviderId("kakao", H2_SUBJECT).isEmpty()) {
             register("operator", H2_SUBJECT);
         }
-        var login = socialAccounts.findByProviderAndProviderId("google", H2_SUBJECT).orElseThrow();
+        var login = socialAccounts.findByProviderAndProviderId("kakao", H2_SUBJECT).orElseThrow();
         bootstrap.onVerifiedLogin(login);
         var refreshed = users.findById(login.getUser().getUserId()).orElseThrow();
         return new Actor(refreshed, login.getId());
     }
 
-    private void applyAndApprove(Actor applicant) throws Exception {
-        var request = json.createObjectNode().put("displayName", "코치" + applicant.id.substring(0, 8))
-            .put("noticeVersion", "trainer-apply-v1").put("confirmed", true);
-        var pending = body(applicant.call(submit("/api/trainer-applications", request))
-            .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING")));
-        expectRole(applicant, "MEMBER").andExpect(jsonPath("$.applicationStatus").value("PENDING"));
-        applicant.call(get(INVITES)).andExpect(status().isForbidden());
-        String approval = "/api/admin/trainer-applications/" + pending.required("applicationId").asText() + "/approve";
-        var decision = json.createObjectNode().put("reasonCode", "OWNER_REQUEST");
-        applicant.call(submit(approval, decision.deepCopy().put("maxMembers", 10))).andExpect(status().isForbidden());
-        owner.call(submit(approval, decision.put("maxMembers", 10))).andExpect(status().isOk());
+    /** Only the owner can grant the role, and the grant ends the earlier login. Returns the account signed in again. */
+    private Actor grantTrainer(Actor candidate) throws Exception {
+        expectRole(candidate, "MEMBER");
+        candidate.call(get(INVITES)).andExpect(status().isForbidden());
+        String role = "/api/admin/accounts/" + candidate.id + "/role";
+        var grant = json.createObjectNode().put("role", "TRAINER");
+        candidate.call(submit(role, grant)).andExpect(status().isForbidden());
+        expectRole(candidate, "MEMBER");
+        owner.call(submit(role, grant)).andExpect(status().isNoContent());
+        candidate.call(get(ME)).andExpect(status().isUnauthorized());
+
+        var login = socialAccounts.findByUserUserId(candidate.id).getFirst();
+        var signedInAgain = new Actor(users.findById(candidate.id).orElseThrow(), login.getId());
+        expectRole(signedInAgain, "TRAINER");
+        return signedInAgain;
     }
 
     @BeforeEach
@@ -65,11 +66,8 @@ abstract class TrainerApprovalSupport extends TrainerJourneySupport {
         expectRole(owner, "ADMIN");
         expectRole(member, "MEMBER");
         expectRole(otherMember, "MEMBER");
-        for (Actor applicant : List.of(trainer, otherTrainer)) {
-            expectRole(applicant, "MEMBER");
-            applyAndApprove(applicant);
-            expectRole(applicant, "TRAINER").andExpect(jsonPath("$.applicationStatus").value("APPROVED"));
-        }
+        trainer = grantTrainer(trainer);
+        otherTrainer = grantTrainer(otherTrainer);
     }
 
     ResultActions expectRole(Actor actor, String role) throws Exception {

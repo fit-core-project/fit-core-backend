@@ -1,11 +1,9 @@
 package com.fitcore.api.global.auth.jwt;
 
 import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.MalformedJwtException;
 import io.jsonwebtoken.SignatureAlgorithm;
-import io.jsonwebtoken.UnsupportedJwtException;
 import io.jsonwebtoken.security.Keys;
 
 import jakarta.annotation.PostConstruct;
@@ -89,6 +87,7 @@ public class TokenProvider {
 
         return builder
             .signWith(key, SignatureAlgorithm.HS512)
+            .setIssuedAt(new Date(now)) // PrincipalDetails.hasFreshLogin() 의 근거
             .setExpiration(validity)
             .compact();
     }
@@ -125,9 +124,11 @@ public class TokenProvider {
 
         // 3) PrincipalDetails 객체 생성 (우리가 만든 객체)
         String socialAccountId = claims.get(SOCIAL_ACCOUNT_CLAIM) instanceof String id ? id : null;
-        PrincipalDetails principalDetails = new PrincipalDetails(user, null, socialAccountId);
+        Date issuedAt = claims.getIssuedAt(); // 이 클레임이 생기기 전의 토큰은 null
+        PrincipalDetails principalDetails = new PrincipalDetails(
+            user, null, socialAccountId, issuedAt == null ? null : issuedAt.toInstant());
 
-        // Reflect role changes immediately. The signed role is a snapshot for the UI.
+        // The signed role is never read back. Privileges are decided per request by TrainerAccess.
         return new UsernamePasswordAuthenticationToken(principalDetails, null, principalDetails.getAuthorities());
     }
 
@@ -136,15 +137,9 @@ public class TokenProvider {
         try {
             Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token);
             return true;
-        } catch (io.jsonwebtoken.security.SecurityException | MalformedJwtException e) {
-            // 잘못된 서명 또는 형식
-        } catch (ExpiredJwtException e) {
-            // 만료된 토큰
-        } catch (UnsupportedJwtException e) {
-            // 지원되지 않는 토큰
-        } catch (IllegalArgumentException e) {
-            // 잘못된 토큰
+        } catch (JwtException | IllegalArgumentException e) {
+            // 서명·형식·인코딩이 잘못됐거나 만료된 토큰. 서명 없는 예전 데모 토큰도 여기서 걸러진다.
+            return false;
         }
-        return false;
     }
 }

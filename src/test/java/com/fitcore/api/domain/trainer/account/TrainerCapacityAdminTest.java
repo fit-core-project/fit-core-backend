@@ -8,9 +8,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -53,15 +53,14 @@ import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.TokenProvider;
 
 /**
- * 승인·정원 API 의 입력 검사, 권한, 트랜잭션 경계. 정원 저장은 목으로 바꿔 이 모듈의 동작만 본다.
+ * 트레이너 지정·정원 API 의 입력 검사, 권한, 트랜잭션 경계. 정원 저장은 목으로 바꿔 이 모듈의 동작만 본다.
  * 실제 보안 필터 체인과 H2 를 쓰며 모든 식별자는 합성 값이다.
  */
 @SpringBootTest(properties = {
     "fit.trainer.enabled=true",
     "app.trainer.master.enabled=true",
-    "app.trainer.master.provider=google",
-    "app.trainer.master.subject=" + TrainerCapacityAdminTest.MASTER_SUBJECT,
-    "app.trainer.applications-enabled=true"
+    "app.trainer.master.provider=kakao",
+    "app.trainer.master.subject=" + TrainerCapacityAdminTest.MASTER_SUBJECT
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -95,35 +94,17 @@ class TrainerCapacityAdminTest {
 
     @BeforeEach
     void signInMaster() {
-        jdbc.update("DELETE FROM social_accounts WHERE provider = 'google' AND provider_id = ?", MASTER_SUBJECT);
-        master = newLogin("google", MASTER_SUBJECT);
+        jdbc.update("DELETE FROM social_accounts WHERE provider = 'kakao' AND provider_id = ?", MASTER_SUBJECT);
+        master = newLogin("kakao", MASTER_SUBJECT);
         masterBootstrapService.onVerifiedLogin(
             socialAccountRepository.findById(master.socialAccountId()).orElseThrow());
         masterToken = token(master);
     }
 
-    /** 소유자 관리자라도 정원 없이, 또는 잘못된 정원으로 승인할 수 없다. */
     @Test
-    void approvalWithoutAValidCapacityChangesNothing() throws Exception {
+    void grantSetsTheDefaultCapacityInTheSameTransactionAsTheRole() throws Exception {
         Login member = newMember();
-        String approve = approvePath(member);
-        long epoch = trainerAccess.epoch(member.userId());
-
-        List<String> bodies = new ArrayList<>(List.of("{\"reasonCode\":\"OTHER\"}", "{\"maxMembers\":10}"));
-        INVALID_LIMITS.forEach(limit -> bodies.add(approval(limit)));
-        for (String body : bodies) {
-            assertThat(send(post(approve), body, masterToken).andReturn().getResponse().getStatus())
-                .as(body).isEqualTo(400);
-        }
-
-        assertUnapproved(member, epoch);
-        verifyNoInteractions(memberships);
-    }
-
-    @Test
-    void approvalSetsTheCapacityInTheSameTransactionAsTheRole() throws Exception {
-        Login member = newMember();
-        String approve = approvePath(member);
+        when(memberships.capacity(member.userId())).thenReturn(new Capacity(null, 0, 0));
         List<String> seen = new ArrayList<>();
         doAnswer(call -> {
             seen.add(roleOf(member.userId()) + "/"
@@ -131,31 +112,42 @@ class TrainerCapacityAdminTest {
             return null;
         }).when(memberships).setCapacity(anyString(), anyString(), anyInt());
 
-        send(post(approve), approval("25"), masterToken)
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.changed").value(true))
-            .andExpect(jsonPath("$.role").value("TRAINER"));
-        // 다시 승인해도 정원을 덮어쓰지 않는다.
-        send(post(approve), approval("50"), masterToken)
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.changed").value(false));
+        // 이미 트레이너면 두 번째 요청은 정원도 건드리지 않는다.
+        for (int i = 0; i < 2; i++) {
+            send(post(rolePath(member)), role("TRAINER"), masterToken).andExpect(status().isNoContent());
+        }
 
         assertThat(seen).containsExactly("TRAINER/" + Connection.TRANSACTION_READ_COMMITTED);
-        verify(memberships).setCapacity(master.userId(), member.userId(), 25);
-        verifyNoMoreInteractions(memberships);
+        verify(memberships).setCapacity(master.userId(), member.userId(), 10);
     }
 
     @Test
-    void refusedCapacityRollsBackTheWholeApproval() throws Exception {
+    void grantKeepsACapacityThatWasAlreadySet() throws Exception {
         Login member = newMember();
-        String approve = approvePath(member);
+        when(memberships.capacity(member.userId())).thenReturn(new Capacity(3, 0, 3));
+
+        send(post(rolePath(member)), role("TRAINER"), masterToken).andExpect(status().isNoContent());
+
+        assertThat(roleOf(member.userId())).isEqualTo("TRAINER");
+        verify(memberships, never()).setCapacity(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void refusedCapacityRollsBackTheWholeGrant() throws Exception {
+        Login member = newMember();
+        String token = token(member);
         long epoch = trainerAccess.epoch(member.userId());
+        when(memberships.capacity(member.userId())).thenReturn(new Capacity(null, 0, 0));
         doThrow(new ResponseStatusException(HttpStatus.CONFLICT))
             .when(memberships).setCapacity(anyString(), anyString(), anyInt());
 
-        send(post(approve), approval("10"), masterToken).andExpect(status().isConflict());
+        send(post(rolePath(member)), role("TRAINER"), masterToken).andExpect(status().isConflict());
 
-        assertUnapproved(member, epoch);
+        assertThat(roleOf(member.userId())).isEqualTo("MEMBER");
+        assertThat(trainerAccess.epoch(member.userId())).isEqualTo(epoch);
+        send(get("/api/trainer/me"), null, token).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_audit_logs WHERE target_user_id = ?",
+            Integer.class, member.userId())).isZero();
     }
 
     @Test
@@ -250,31 +242,16 @@ class TrainerCapacityAdminTest {
 
     // ---------------------------------------------------------------- helpers
 
-    private void assertUnapproved(Login member, long epoch) {
-        assertThat(roleOf(member.userId())).isEqualTo("MEMBER");
-        assertThat(trainerAccess.epoch(member.userId())).isEqualTo(epoch);
-        assertThat(jdbc.queryForObject("SELECT status FROM trainer_applications WHERE user_id = ?",
-            String.class, member.userId())).isEqualTo("PENDING");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_audit_logs WHERE target_user_id = ?",
-            Integer.class, member.userId())).isZero();
-    }
-
-    /** 신청을 내고 그 신청의 승인 경로를 돌려준다. */
-    private String approvePath(Login member) throws Exception {
-        send(post("/api/trainer-applications"),
-            "{\"displayName\":\"합성 코치\",\"noticeVersion\":\"t1\",\"confirmed\":true}", token(member))
-            .andExpect(status().isCreated());
-        Long id = jdbc.queryForObject(
-            "SELECT MAX(application_id) FROM trainer_applications WHERE user_id = ?", Long.class, member.userId());
-        return "/api/admin/trainer-applications/" + id + "/approve";
+    private static String rolePath(Login account) {
+        return "/api/admin/accounts/" + account.userId() + "/role";
     }
 
     private static String capacityPath(String accountId) {
         return "/api/admin/trainers/" + accountId + "/capacity";
     }
 
-    private static String approval(String maxMembers) {
-        return "{\"reasonCode\":\"OTHER\",\"maxMembers\":" + maxMembers + "}";
+    private static String role(String role) {
+        return "{\"role\":\"" + role + "\"}";
     }
 
     private static String limit(String maxMembers) {
@@ -287,7 +264,8 @@ class TrainerCapacityAdminTest {
 
     private Login newTrainer() throws Exception {
         Login member = newMember();
-        send(post(approvePath(member)), approval("10"), masterToken).andExpect(status().isOk());
+        when(memberships.capacity(member.userId())).thenReturn(new Capacity(null, 0, 0));
+        send(post(rolePath(member)), role("TRAINER"), masterToken).andExpect(status().isNoContent());
         clearInvocations(memberships);
         return member;
     }

@@ -61,7 +61,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
 @SpringBootTest(properties = {
     "fit.trainer.enabled=true",
     "app.trainer.master.enabled=true",
-    "app.trainer.master.provider=google",
+    "app.trainer.master.provider=kakao",
     "app.trainer.master.subject=" + TrainerMembershipIntegrationTest.MASTER_SUBJECT
 })
 @AutoConfigureMockMvc
@@ -102,8 +102,8 @@ class TrainerMembershipIntegrationTest {
     void setUp() {
         admin = user("ADMIN", null);
         adminIdentity = UUID.randomUUID().toString();
-        jdbc.update("DELETE FROM social_accounts WHERE provider = 'google' AND provider_id = ?", MASTER_SUBJECT);
-        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'google', ?)",
+        jdbc.update("DELETE FROM social_accounts WHERE provider = 'kakao' AND provider_id = ?", MASTER_SUBJECT);
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
             adminIdentity, admin, MASTER_SUBJECT);
         trainerA = user("TRAINER", "코치A");
         trainerB = user("TRAINER", null);

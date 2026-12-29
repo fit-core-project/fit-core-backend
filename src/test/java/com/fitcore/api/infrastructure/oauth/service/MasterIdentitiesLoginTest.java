@@ -47,24 +47,27 @@ import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.TokenProvider;
-import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
 
-/** identities 설정으로 기존 계정 두 개와 소셜 로그인 세 개를 함께 쓰는 소유자. 모든 식별자는 합성 값이다. */
+/**
+ * 카카오 계정 하나로 정해지는 단일 소유자와, 그 계정에 연결된 다른 소셜 로그인의 관리자 권한을 실제 필터로 확인한다.
+ * 연결 절차 자체는 OwnerLink 쪽 책임이라 여기서는 연결이 끝난 DB 상태를 만든다. 모든 식별자는 합성 값이다.
+ */
 @SpringBootTest(properties = {
     "app.trainer.master.enabled=true",
-    "app.trainer.master.identities="
-        + "google:" + MasterIdentitiesLoginTest.FIRST_GOOGLE + ":" + MasterIdentitiesLoginTest.FIRST
-        + ",naver:" + MasterIdentitiesLoginTest.FIRST_NAVER + ":" + MasterIdentitiesLoginTest.FIRST
-        + ",google:" + MasterIdentitiesLoginTest.SECOND_GOOGLE + ":" + MasterIdentitiesLoginTest.SECOND
+    "app.trainer.master.provider=kakao",
+    "app.trainer.master.subject=" + MasterIdentitiesLoginTest.KAKAO,
+    // 여러 명을 적던 예전 설정이 남아 있어도 아무 권한도 주지 않는다.
+    "app.trainer.master.identities=google:" + MasterIdentitiesLoginTest.OLD_GOOGLE + ":" + MasterIdentitiesLoginTest.OLD_USER
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class MasterIdentitiesLoginTest {
-    static final String FIRST = "00000000-0000-4000-8000-00000000000a";
-    static final String SECOND = "00000000-0000-4000-8000-00000000000b";
-    static final String FIRST_GOOGLE = "Synthetic-First-Google";
-    static final String FIRST_NAVER = "Synthetic-First-Naver";
-    static final String SECOND_GOOGLE = "Synthetic-Second-Google";
+    static final String KAKAO = "Synthetic-Owner-Kakao-Anchor";
+    static final String OLD_GOOGLE = "Synthetic-Old-Google";
+    static final String OLD_USER = "00000000-0000-4000-8000-00000000000a";
+    /** 관리자·개발용 경로 전체. 마지막 둘은 매핑이 없는 경로라 소유자에게만 404 다. */
+    private static final List<String> ADMIN_ROUTES = List.of("/api/admin/audit-logs", "/api/admin/trainer-applications",
+        "/api/admin/ai-budget", "/api/admin/exercises", "/api/dev/logs", "/api/admin/unmapped", "/api/dev/unmapped");
 
     @Autowired
     private MockMvc mockMvc;
@@ -84,227 +87,228 @@ class MasterIdentitiesLoginTest {
     private PlatformTransactionManager transactionManager;
 
     @BeforeEach
-    void resetOwners() {
-        jdbc.update("DELETE FROM social_accounts WHERE provider_id IN (?, ?, ?) OR user_id IN (?, ?)",
-            FIRST_GOOGLE, FIRST_NAVER, SECOND_GOOGLE, FIRST, SECOND);
+    void resetOwner() {
+        jdbc.update("DELETE FROM social_accounts WHERE provider_id IN (?, ?)", KAKAO, OLD_GOOGLE);
         jdbc.update("UPDATE user_profiles SET account_role = 'MEMBER'");
-        for (String owner : List.of(FIRST, SECOND)) {
-            int existing = jdbc.update("UPDATE user_profiles SET status = 'ACTIVE', is_deleted = 0,"
-                + " access_epoch = 0, min_token_epoch = 0 WHERE user_id = ?", owner);
-            if (existing == 0) {
-                jdbc.update("UPDATE user_profiles SET user_id = ? WHERE user_id = ?", owner, newUser());
-            }
-        }
     }
 
     @Test
-    void twoExistingAccountsAreAdminsAtTheSameTimeWithoutMerging() throws Exception {
-        attachAll();
+    void kakaoSignupOpensEveryAdminAndDevRouteWithoutTheLegacyRole() throws Exception {
+        PrincipalDetails owner = login("kakao", KAKAO);
+        String userId = owner.getUser().getUserId();
 
-        PrincipalDetails first = login("google", FIRST_GOOGLE);
-        PrincipalDetails second = login("google", SECOND_GOOGLE);
-
-        assertThat(first.getUser().getUserId()).isEqualTo(FIRST);
-        assertThat(second.getUser().getUserId()).isEqualTo(SECOND);
-        assertThat(roleOf(FIRST)).isEqualTo("ADMIN");
-        assertThat(roleOf(SECOND)).isEqualTo("ADMIN");
-        assertThat(adminStatus(tokenFor(first))).isEqualTo(200);
-        assertThat(adminStatus(tokenFor(second))).isEqualTo(200);
-        assertThat(identityCount(FIRST)).isEqualTo(2);
-        assertThat(identityCount(SECOND)).isEqualTo(1);
-
-        // 다시 로그인해도 서로의 역할과 세션을 건드리지 않는다.
-        String firstToken = tokenFor(first);
-        login("google", SECOND_GOOGLE);
-        login("google", FIRST_GOOGLE);
-        assertThat(trainerAccess.epoch(FIRST)).isEqualTo(1);
-        assertThat(trainerAccess.epoch(SECOND)).isEqualTo(1);
-        assertThat(adminStatus(firstToken)).isEqualTo(200);
-
-        // 기존 role 은 따로 관리한다.
-        assertThat(statusOf("/api/admin/exercises", firstToken)).isEqualTo(403);
-        assertThat(jdbc.queryForObject("SELECT role FROM user_profiles WHERE user_id = ?", String.class, FIRST))
+        assertThat(roleOf(userId)).isEqualTo("ADMIN");
+        assertThat(statuses(tokenFor(owner))).containsExactly(200, 200, 200, 200, 200, 404, 404);
+        assertThat(jdbc.queryForObject("SELECT role FROM user_profiles WHERE user_id = ?", String.class, userId))
             .isEqualTo("ROLE_USER");
+
+        // 다시 로그인해도 권한과 세션은 그대로다.
+        long epoch = trainerAccess.epoch(userId);
+        assertThat(login("kakao", KAKAO).getUser().getUserId()).isEqualTo(userId);
+        assertThat(trainerAccess.epoch(userId)).isEqualTo(epoch);
+        assertThat(isAdmin(tokenFor(owner))).isTrue();
     }
 
     @Test
-    void bothListedLoginsOfOneAccountWork() throws Exception {
-        attachAll();
+    void nothingButTheExactKakaoLoginBecomesTheOwner() throws Exception {
+        List<PrincipalDetails> outsiders = new ArrayList<>();
+        outsiders.add(login("google", newSubject())); // 첫 가입자라는 이유로 관리자가 되지 않는다.
+        outsiders.add(login("google", KAKAO));
+        outsiders.add(login("naver", KAKAO));
+        outsiders.add(login("kakao", KAKAO.toLowerCase()));
+        outsiders.add(login("google", OLD_GOOGLE));
 
-        String google = tokenFor(login("google", FIRST_GOOGLE));
-        PrincipalDetails naver = login("naver", FIRST_NAVER);
-
-        assertThat(naver.getUser().getUserId()).isEqualTo(FIRST);
-        assertThat(trainerAccess.epoch(FIRST)).isEqualTo(1);
-        assertThat(adminStatus(google)).isEqualTo(200);
-        assertThat(adminStatus(tokenFor(naver))).isEqualTo(200);
-        assertThat(roleOf(SECOND)).isEqualTo("MEMBER");
-    }
-
-    @Test
-    void unlistedLoginOfAListedAccountNeitherActivatesNorOpensAdmin() throws Exception {
-        attachAll();
-        String unlisted = newSubject();
-        attach(FIRST, "naver", unlisted);
-
-        assertThat(adminStatus(tokenFor(login("naver", unlisted)))).isEqualTo(403);
-        assertThat(roleOf(FIRST)).isEqualTo("MEMBER");
-
-        String listed = tokenFor(login("google", FIRST_GOOGLE));
-        assertThat(adminStatus(tokenFor(login("naver", unlisted)))).isEqualTo(403);
-        assertThat(adminStatus(listed)).isEqualTo(200);
-    }
-
-    @Test
-    void listedIdentityOnAnotherUserGrantsNothing() throws Exception {
-        String outsider = newUser();
-        attach(outsider, "google", FIRST_GOOGLE);
-        // 목록에 있는 두 사용자끼리도 식별자를 바꿔 쓸 수 없다.
-        attach(FIRST, "google", SECOND_GOOGLE);
-
-        for (PrincipalDetails login : List.of(login("google", FIRST_GOOGLE), login("google", SECOND_GOOGLE))) {
-            String userId = login.getUser().getUserId();
+        for (PrincipalDetails outsider : outsiders) {
+            String userId = outsider.getUser().getUserId();
             assertThat(roleOf(userId)).isEqualTo("MEMBER");
-            assertThat(trainerAccess.epoch(userId)).isZero();
-            // DB 의 역할이 ADMIN 이어도 사용자까지 맞아야 한다.
-            jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", userId);
-            assertThat(adminStatus(tokenFor(login))).isEqualTo(403);
+            assertDeniedButSignedIn(tokenFor(outsider));
+
+            // 기존 role 과 account_role 을 모두 ADMIN 으로 바꿔도 소유자가 되지 않는다.
+            jdbc.update("UPDATE user_profiles SET role = 'ROLE_ADMIN', account_role = 'ADMIN' WHERE user_id = ?", userId);
+            assertDeniedButSignedIn(tokenFor(outsider));
+            assertThat(userRepository.findById(userId).map(PrincipalDetails::new).orElseThrow().getAuthorities())
+                .extracting("authority").containsExactly("ROLE_USER");
         }
     }
 
     @Test
-    void outsiderLoginStaysAnOrdinaryMember() throws Exception {
-        PrincipalDetails outsider = login("google", newSubject());
-        PrincipalDetails differentCase = login("google", FIRST_GOOGLE.toLowerCase());
-        // 연결된 행이 없는 소유자 식별자는 별도의 일반 회원으로 가입될 뿐이다.
-        PrincipalDetails unregistered = login("google", FIRST_GOOGLE);
+    void linkedLoginsHaveTheSameAuthorityOnlyWhileTheyStayLinked() throws Exception {
+        String owner = login("kakao", KAKAO).getUser().getUserId();
+        String google = newSubject();
+        String naver = newSubject();
+        attach(owner, "google", google);
+        attach(owner, "naver", naver);
 
-        for (PrincipalDetails login : List.of(outsider, differentCase, unregistered)) {
-            assertThat(login.getUser().getUserId()).isNotIn(FIRST, SECOND);
-            assertThat(roleOf(login.getUser().getUserId())).isEqualTo("MEMBER");
-            assertThat(adminStatus(tokenFor(login))).isEqualTo(403);
+        PrincipalDetails googleLogin = login("google", google);
+        PrincipalDetails naverLogin = login("naver", naver);
+        assertThat(List.of(googleLogin.getUser().getUserId(), naverLogin.getUser().getUserId()))
+            .containsOnly(owner);
+        String googleToken = tokenFor(googleLogin);
+        String naverToken = tokenFor(naverLogin);
+        for (String token : List.of(googleToken, naverToken)) {
+            assertThat(statuses(token)).containsExactly(200, 200, 200, 200, 200, 404, 404);
         }
-    }
 
-    @Test
-    void nothingIsLinkedToOrFromAListedAccountAutomatically() {
-        attach(SECOND, "google", SECOND_GOOGLE);
-        String firstEmail = emailOf(FIRST);
-        String memberEmail = emailOf(newUser());
-
-        for (String subject : List.of(FIRST_GOOGLE, newSubject())) {
-            assertThatThrownBy(() -> login("google", subject, firstEmail, new MockHttpSession()))
-                .isInstanceOf(OAuth2AuthenticationException.class);
-        }
-        assertThatThrownBy(() -> login("google", FIRST_GOOGLE, memberEmail, new MockHttpSession()))
-            .isInstanceOf(OAuth2AuthenticationException.class);
-
-        MockHttpSession linking = new MockHttpSession();
-        OAuthLinkSession.start(linking, FIRST, trainerAccess.epoch(FIRST));
-        assertThatThrownBy(() -> login("google", FIRST_GOOGLE, firstEmail, linking))
-            .isInstanceOf(OAuth2AuthenticationException.class);
-
-        assertThat(identityCount(FIRST)).isZero();
-        assertThat(roleOf(FIRST)).isEqualTo("MEMBER");
-    }
-
-    @Test
-    void suspendedOrWithdrawnOwnerCannotActivateOrKeepAdmin() throws Exception {
-        attachAll();
-        String token = tokenFor(login("google", FIRST_GOOGLE));
-        assertThat(adminStatus(token)).isEqualTo(200);
-
-        jdbc.update("UPDATE user_profiles SET status = 'BANNED' WHERE user_id IN (?, ?)", FIRST, SECOND);
-        assertThat(adminStatus(token)).isEqualTo(401);
-        assertThatThrownBy(() -> login("google", FIRST_GOOGLE)).isInstanceOf(OAuth2AuthenticationException.class);
-        assertThatThrownBy(() -> login("google", SECOND_GOOGLE)).isInstanceOf(OAuth2AuthenticationException.class);
-        assertThat(roleOf(SECOND)).isEqualTo("MEMBER");
-
-        jdbc.update("UPDATE user_profiles SET status = 'ACTIVE', is_deleted = 1 WHERE user_id = ?", FIRST);
-        assertThat(adminStatus(token)).isEqualTo(401);
-    }
-
-    @Test
-    void unlistedAdminLosesAccessAtOnceAndItsRoleAtTheNextOwnerLogin() throws Exception {
-        attachAll();
-        login("google", FIRST_GOOGLE);
-        String second = tokenFor(login("google", SECOND_GOOGLE));
-        String removed = newUser();
-        String subject = newSubject();
-        attach(removed, "google", subject);
-        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", removed);
-        String removedToken = tokenFor(login("google", subject));
-
-        assertThat(adminStatus(removedToken)).isEqualTo(403);
-        assertThat(roleOf(removed)).isEqualTo("ADMIN");
-
-        login("google", FIRST_GOOGLE); // 이미 ADMIN 인 소유자의 로그인도 목록에서 빠진 관리자를 정리한다.
-
-        assertThat(roleOf(removed)).isEqualTo("MEMBER");
-        assertThat(adminStatus(removedToken)).isEqualTo(401);
-        assertThat(roleOf(SECOND)).isEqualTo("ADMIN");
-        assertThat(adminStatus(second)).isEqualTo(200);
-    }
-
-    @Test
-    void movedOrRemovedIdentityEndsTheAdminSession() throws Exception {
-        attachAll();
-        String token = tokenFor(login("google", FIRST_GOOGLE));
-        String tokenBeforeActivation = tokenFor(new PrincipalDetails(
-            userRepository.findById(SECOND).orElseThrow(), Map.of(), identityId(SECOND_GOOGLE)));
-        login("google", SECOND_GOOGLE);
-        assertThat(adminStatus(tokenBeforeActivation)).isEqualTo(401);
-
-        jdbc.update("UPDATE social_accounts SET user_id = ? WHERE provider_id = ?", SECOND, FIRST_GOOGLE);
-        assertThat(adminStatus(token)).isEqualTo(403);
-        assertThat(adminStatus(tokenFor(login("google", FIRST_GOOGLE)))).isEqualTo(403);
-
+        // 연결이 끊기거나 다른 사용자에게 옮겨진 로그인은 토큰이 살아 있어도 바로 권한을 잃는다.
+        jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", google);
+        jdbc.update("UPDATE social_accounts SET user_id = ? WHERE provider_id = ?", newUser(), naver);
+        assertDeniedButSignedIn(googleToken);
+        assertDeniedButSignedIn(naverToken);
+        assertThat(isAdmin(tokenFor(login("naver", naver)))).isFalse();
         // 같은 식별자를 다시 연결해도 행이 다르면 예전 세션은 되살아나지 않는다.
-        jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", FIRST_GOOGLE);
-        assertThat(adminStatus(token)).isEqualTo(403);
-        attach(FIRST, "google", FIRST_GOOGLE);
-        assertThat(adminStatus(token)).isEqualTo(403);
+        attach(owner, "google", google);
+        assertDeniedButSignedIn(googleToken);
     }
 
-    @RepeatedTest(5)
-    void parallelFirstLoginsNeverDemoteEachOther() throws Exception {
-        attachAll();
+    @Test
+    void missingOrForeignSocialAccountIdsAreRefused() throws Exception {
+        PrincipalDetails owner = login("kakao", KAKAO);
+        PrincipalDetails member = login("google", newSubject());
+        UserProfileEntity ownerUser = userRepository.findById(owner.getUser().getUserId()).orElseThrow();
+
+        for (String socialAccountId : new String[] {null, "", UUID.randomUUID().toString(), member.getSocialAccountId(),
+            owner.getSocialAccountId().toUpperCase() + " ", KAKAO}) {
+            assertDeniedButSignedIn(tokenFor(new PrincipalDetails(ownerUser, Map.of(), socialAccountId)));
+        }
+        // 회원이 소유자의 소셜 계정 id 를 달아도 회원일 뿐이다.
+        assertDeniedButSignedIn(tokenFor(new PrincipalDetails(
+            userRepository.findById(member.getUser().getUserId()).orElseThrow(), Map.of(), owner.getSocialAccountId())));
+        assertThat(isAdmin(tokenFor(owner))).isTrue();
+    }
+
+    @Test
+    void losingTheKakaoAnchorEndsAdminForEveryLinkedLogin() throws Exception {
+        PrincipalDetails owner = login("kakao", KAKAO);
+        String google = newSubject();
+        attach(owner.getUser().getUserId(), "google", google);
+        String kakaoToken = tokenFor(owner);
+        String googleToken = tokenFor(login("google", google));
+        assertThat(isAdmin(googleToken)).isTrue();
+
+        jdbc.update("UPDATE social_accounts SET user_id = ? WHERE provider_id = ?", newUser(), KAKAO);
+        assertDeniedButSignedIn(googleToken);
+        assertDeniedButSignedIn(kakaoToken);
+
+        jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", KAKAO);
+        assertDeniedButSignedIn(googleToken);
+    }
+
+    /** 연결된 로그인은 이미 소유자인 계정의 권한을 함께 쓸 뿐, 스스로 소유자를 만들지 못한다. */
+    @Test
+    void aLinkedLoginNeverBootstrapsTheOwner() throws Exception {
+        String user = newUser();
+        String google = newSubject();
+        attach(user, "kakao", KAKAO);
+        attach(user, "google", google);
+
+        String googleToken = tokenFor(login("google", google));
+        assertThat(roleOf(user)).isEqualTo("MEMBER");
+        assertDeniedButSignedIn(googleToken);
+
+        login("kakao", KAKAO);
+        assertThat(roleOf(user)).isEqualTo("ADMIN");
+        assertThat(status("/api/admin/audit-logs", googleToken)).isEqualTo(401); // 승격 전 토큰은 끝난다.
+        assertThat(isAdmin(tokenFor(login("google", google)))).isTrue();
+    }
+
+    @Test
+    void demotedOrSuspendedOwnerLosesAccessAtOnce() throws Exception {
+        PrincipalDetails owner = login("kakao", KAKAO);
+        String userId = owner.getUser().getUserId();
+        String token = tokenFor(owner);
+
+        jdbc.update("UPDATE user_profiles SET account_role = 'MEMBER' WHERE user_id = ?", userId);
+        assertDeniedButSignedIn(token);
+        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN', status = 'BANNED' WHERE user_id = ?", userId);
+        assertThat(status("/api/admin/audit-logs", token)).isEqualTo(401);
+        assertThatThrownBy(() -> login("kakao", KAKAO)).isInstanceOf(OAuth2AuthenticationException.class);
+
+        jdbc.update("UPDATE user_profiles SET status = 'ACTIVE', is_deleted = 1 WHERE user_id = ?", userId);
+        assertThat(status("/api/admin/audit-logs", token)).isEqualTo(401);
+    }
+
+    /** 사용자 id 는 설정에 없으므로 데이터를 지운 뒤 다시 가입한 계정이 소유자가 된다. */
+    @Test
+    void afterADataResetTheSameKakaoLoginOwnsANewAccount() throws Exception {
+        PrincipalDetails before = login("kakao", KAKAO);
+        String oldToken = tokenFor(before);
+        jdbc.update("DELETE FROM social_accounts WHERE user_id = ?", before.getUser().getUserId());
+        jdbc.update("DELETE FROM user_profiles WHERE user_id = ?", before.getUser().getUserId());
+
+        PrincipalDetails after = login("kakao", KAKAO);
+
+        assertThat(after.getUser().getUserId()).isNotEqualTo(before.getUser().getUserId());
+        assertThat(roleOf(after.getUser().getUserId())).isEqualTo("ADMIN");
+        assertThat(isAdmin(tokenFor(after))).isTrue();
+        assertThat(status("/api/admin/audit-logs", oldToken)).isEqualTo(401);
+    }
+
+    @Test
+    void theOwnersEmailNeverAttachesAnotherLogin() {
+        String user = newUser();
+        attach(user, "kakao", KAKAO); // 아직 승격 전인 소유자
+        String email = emailOf(user);
+        assertThatThrownBy(() -> login("google", newSubject(), email)).isInstanceOf(OAuth2AuthenticationException.class);
+
+        login("kakao", KAKAO);
+        assertThatThrownBy(() -> login("naver", newSubject(), email)).isInstanceOf(OAuth2AuthenticationException.class);
+
+        // 소유자의 카카오 로그인도 이메일이 같은 다른 계정에 붙지 않는다.
+        String memberEmail = emailOf(newUser());
+        jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", KAKAO);
+        assertThatThrownBy(() -> login("kakao", KAKAO, memberEmail)).isInstanceOf(OAuth2AuthenticationException.class);
+    }
+
+    /** 이미 ADMIN 인 소유자의 로그인도 예전에 함께 있던 다른 관리자를 정리한다. */
+    @Test
+    void everyOwnerLoginLeavesExactlyOneAdmin() throws Exception {
+        PrincipalDetails owner = login("kakao", KAKAO);
+        PrincipalDetails old = login("google", OLD_GOOGLE);
+        String oldId = old.getUser().getUserId();
+        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", oldId);
+        String oldToken = tokenFor(old);
+        assertDeniedButSignedIn(oldToken);
+
+        login("google", OLD_GOOGLE); // 소유자가 아닌 로그인은 아무것도 바꾸지 않는다.
+        assertThat(roleOf(oldId)).isEqualTo("ADMIN");
+        login("kakao", KAKAO);
+
+        assertThat(jdbc.queryForList("SELECT user_id FROM user_profiles WHERE account_role = 'ADMIN'", String.class))
+            .containsExactly(owner.getUser().getUserId());
+        assertThat(status("/api/admin/audit-logs", oldToken)).isEqualTo(401);
+        assertThat(isAdmin(tokenFor(owner))).isTrue();
+    }
+
+    @RepeatedTest(3)
+    void parallelOwnerLoginsPromoteOnce() throws Exception {
+        String owner = newUser();
+        attach(owner, "kakao", KAKAO);
         String removed = newUser();
         jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", removed);
-        List<List<String>> logins = List.of(
-            List.of("google", FIRST_GOOGLE), List.of("naver", FIRST_NAVER), List.of("google", SECOND_GOOGLE));
-        CyclicBarrier start = new CyclicBarrier(logins.size());
-        ExecutorService pool = Executors.newFixedThreadPool(logins.size());
+        int parallel = 3;
+        CyclicBarrier start = new CyclicBarrier(parallel);
+        ExecutorService pool = Executors.newFixedThreadPool(parallel);
         try {
             List<Future<PrincipalDetails>> results = new ArrayList<>();
-            for (List<String> identity : logins) {
+            for (int i = 0; i < parallel; i++) {
                 results.add(pool.submit(() -> {
                     start.await(10, TimeUnit.SECONDS);
-                    return login(identity.get(0), identity.get(1));
+                    return login("kakao", KAKAO);
                 }));
             }
             for (Future<PrincipalDetails> result : results) {
-                assertThat(adminStatus(tokenFor(result.get(30, TimeUnit.SECONDS)))).isEqualTo(200);
+                assertThat(isAdmin(tokenFor(result.get(30, TimeUnit.SECONDS)))).isTrue();
             }
         } finally {
             pool.shutdownNow();
         }
 
-        assertThat(roleOf(FIRST)).isEqualTo("ADMIN");
-        assertThat(roleOf(SECOND)).isEqualTo("ADMIN");
-        assertThat(trainerAccess.epoch(FIRST)).isEqualTo(1);
-        assertThat(trainerAccess.epoch(SECOND)).isEqualTo(1);
+        assertThat(trainerAccess.epoch(owner)).isEqualTo(1);
         assertThat(roleOf(removed)).isEqualTo("MEMBER");
         assertThat(trainerAccess.epoch(removed)).isEqualTo(1);
     }
 
     // ---------------------------------------------------------------- helpers
-
-    private void attachAll() {
-        attach(FIRST, "google", FIRST_GOOGLE);
-        attach(FIRST, "naver", FIRST_NAVER);
-        attach(SECOND, "google", SECOND_GOOGLE);
-    }
 
     private void attach(String userId, String provider, String subject) {
         jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, ?, ?)",
@@ -317,21 +321,24 @@ class MasterIdentitiesLoginTest {
     }
 
     private PrincipalDetails login(String provider, String subject) {
-        return login(provider, subject, newEmail(), new MockHttpSession());
+        return login(provider, subject, newEmail());
     }
 
-    private PrincipalDetails login(String provider, String subject, String email, MockHttpSession session) {
+    private PrincipalDetails login(String provider, String subject, String email) {
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.setSession(session);
+        request.setSession(new MockHttpSession());
         CustomOAuth2UserService service = new CustomOAuth2UserService(
             request, userRepository, socialAccountRepository, masterBootstrapService) {
             @Override
             protected OAuth2User fetchOAuth2User(OAuth2UserRequest userRequest) {
                 Map<String, Object> profile = Map.of("sub", subject, "id", subject, "email", email, "name", "synthetic");
                 List<SimpleGrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("ROLE_USER"));
-                return "naver".equals(provider)
-                    ? new DefaultOAuth2User(authorities, Map.of("response", profile), "response")
-                    : new DefaultOAuth2User(authorities, profile, "sub");
+                return switch (provider) {
+                    case "naver" -> new DefaultOAuth2User(authorities, Map.of("response", profile), "response");
+                    case "kakao" -> new DefaultOAuth2User(authorities, Map.of("id", subject,
+                        "kakao_account", Map.of("email", email), "properties", Map.of("nickname", "synthetic")), "id");
+                    default -> new DefaultOAuth2User(authorities, profile, "sub");
+                };
             }
         };
         return (PrincipalDetails) new TransactionTemplate(transactionManager)
@@ -357,11 +364,25 @@ class MasterIdentitiesLoginTest {
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()), null);
     }
 
-    private int adminStatus(String token) throws Exception {
-        return statusOf("/api/admin/audit-logs", token);
+    private boolean isAdmin(String token) throws Exception {
+        return status("/api/admin/audit-logs", token) == 200;
     }
 
-    private int statusOf(String path, String token) throws Exception {
+    /** 모든 관리자 경로는 403 이지만 일반 계정으로는 계속 쓸 수 있다. */
+    private void assertDeniedButSignedIn(String token) throws Exception {
+        assertThat(statuses(token)).containsOnly(403);
+        assertThat(status("/api/profile/me", token)).isEqualTo(200);
+    }
+
+    private List<Integer> statuses(String token) throws Exception {
+        List<Integer> statuses = new ArrayList<>();
+        for (String route : ADMIN_ROUTES) {
+            statuses.add(status(route, token));
+        }
+        return statuses;
+    }
+
+    private int status(String path, String token) throws Exception {
         return mockMvc.perform(get(path).header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + token))
             .andReturn().getResponse().getStatus();
     }
@@ -372,16 +393,6 @@ class MasterIdentitiesLoginTest {
 
     private String emailOf(String userId) {
         return jdbc.queryForObject("SELECT email FROM user_profiles WHERE user_id = ?", String.class, userId);
-    }
-
-    private String identityId(String subject) {
-        return jdbc.queryForObject("SELECT id FROM social_accounts WHERE provider_id = ?", String.class, subject);
-    }
-
-    private int identityCount(String userId) {
-        Integer count = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM social_accounts WHERE user_id = ?", Integer.class, userId);
-        return count == null ? 0 : count;
     }
 
     private static String newEmail() {

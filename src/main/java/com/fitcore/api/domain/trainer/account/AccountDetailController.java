@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.fitcore.api.global.common.util.SecurityUtils;
 
-/** 소유자 관리자 전용. SecurityConfig 의 /api/admin/accounts/** 규칙과 서비스의 requireAdmin 이 각각 확인한다. */
+/** 관리자 전용.SecurityConfig 의 /api/admin/accounts/** 규칙과 서비스의 requireAdmin 이 각각 확인한다. */
 @RestController
 @RequestMapping("/api/admin/accounts")
 @RequiredArgsConstructor

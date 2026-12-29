@@ -45,7 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
     "fit.trainer.cost.cycle.grant-usd=53", "fit.trainer.cost.cycle.external-usd=0",
     "fit.trainer.cost.cycle.qa-held-usd=15", "fit.trainer.cost.cycle.reserve-usd=5.30",
     "fit.trainer.cost.cycle.member-limit-usd=28.02", "fit.trainer.cost.cycle.trainer-limit-usd=4.67",
-    "ai.paid.account-per-day=100", "ai.paid.trainer-per-day=1000", "ai.paid.global-per-day=10000",
+    "ai.paid.account-per-day=100", "ai.paid.global-per-day=10000",
     "FITCORE_AI_INTERNAL_TOKEN=synthetic-test-only-transport-value-000000"})
 class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
     private static final String ROUTINE = """
@@ -131,70 +131,101 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
         return post(route).contentType(MediaType.APPLICATION_JSON).content(body);
     }
 
-    private void expectDenied(Actor actor) throws Exception {
-        var statuses = new ArrayList<Integer>();
-        int before = sent.size();
-        for (String route : ROUTES) {
-            statuses.add(actor.call(request(route)).andReturn().getResponse().getStatus());
+    private int settledCalls() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ai_budget_reservations"
+            + " WHERE status = 'SETTLED' AND charged_micro = 15 AND pool = 'MEMBER'", Integer.class);
+    }
+
+    private int used(Actor actor, String feature) throws Exception {
+        var usage = body(actor.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk()));
+        assertThat(usage.required("approved").asBoolean()).isTrue();
+        assertThat(usage.required("blockReason").isNull()).isTrue();
+        for (var limit : usage.required("limits")) {
+            if (feature.equals(limit.required("feature").asText())) {
+                return limit.required("used").asInt();
+            }
         }
-        assertThat(sent).as("No transport requests on rejection").hasSize(before);
-        assertThat(statuses).containsOnly(403);
+        throw new AssertionError("Unexpected feature");
+    }
+
+    private int countedFor(Actor actor) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(reserved_calls), 0) FROM ai_request_limits"
+            + " WHERE user_id = ? OR bucket_key LIKE ?", Integer.class, actor.id, "%" + actor.id);
     }
 
     @Test
-    void signedInMemberCannotReachAnyPaidRouteBeforeApprovalButCanStillUsePersonalRecords() throws Exception {
-        expectDenied(member);
+    void memberTrainerAndOwnerReachEveryPaidRouteWithoutAnyLinkAndPayTheSameWay() throws Exception {
+        for (Actor actor : List.of(member, trainer, owner)) {
+            int before = settledCalls();
+            sent.clear();
+            for (String route : ROUTES) {
+                actor.call(request(route)).andExpect(status().isOk());
+            }
+            assertThat(sent).containsExactly("/api/ai/generate-routine", "/api/ai/generate-routine",
+                "/api/ai/parse-diet", "/api/ai/parse-log", "/api/ai/supplement-chat", "/api/ai/stt");
+            assertThat(settledCalls() - before).isEqualTo(5);
+            for (String feature : List.of("ROUTINE", "DIET", "WORKOUT")) {
+                assertThat(used(actor, feature)).as(feature).isEqualTo(2);
+            }
+            assertThat(used(actor, "SUPPLEMENT")).isOne();
+            assertThat(used(actor, "IMAGE")).isZero();
+        }
         finishWorkout(member, playerPayload(member, saveRoutine(member)));
     }
 
     @Test
-    void sameSignedLoginLosesAllSixRoutesOnReleaseAndOnTrainerRevocation() throws Exception {
+    void aTrainerLinkIsNeitherNeededNorChargedAtAnyStage() throws Exception {
+        String diet = "/api/ai/parse-diet";
         String application = applyForMembership(trainer, member);
-        expectDenied(member);
+        member.call(request(diet)).andExpect(status().isOk());
         String link = approveLink(trainer, application);
-        for (String route : ROUTES) {
-            member.call(request(route)).andExpect(status().isOk());
-        }
-        assertThat(sent).containsExactly("/api/ai/generate-routine", "/api/ai/generate-routine",
-            "/api/ai/parse-diet", "/api/ai/parse-log", "/api/ai/supplement-chat", "/api/ai/stt");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_budget_reservations"
-            + " WHERE status = 'SETTLED' AND charged_micro = 15", Integer.class)).isEqualTo(5);
-        var usage = body(member.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk()));
-        assertThat(usage.required("approved").asBoolean()).isTrue();
-        for (var limit : usage.required("limits")) {
-            int expected = switch (limit.required("feature").asText()) {
-                case "ROUTINE", "DIET", "WORKOUT" -> 2;
-                case "SUPPLEMENT" -> 1;
-                case "IMAGE" -> 0;
-                default -> throw new AssertionError("Unexpected feature");
-            };
-            assertThat(limit.required("used").asInt()).isEqualTo(expected);
-        }
+        connect(otherTrainer, member);
+        member.call(request(diet)).andExpect(status().isOk());
+        assertThat(used(member, "DIET")).as("Two trainers do not add or double a charge").isEqualTo(2);
+
         trainer.call(delete(LINKS + "/{id}", link)).andExpect(status().isNoContent());
-        expectDenied(member);
-        assertThat(connect(trainer, member)).isNotEqualTo(link);
-        member.call(request("/api/ai/parse-log")).andExpect(status().isOk());
-        assertThat(sent).hasSize(7);
-        owner.call(submit("/api/admin/trainers/" + trainer.id + "/revoke",
+        member.call(request(diet)).andExpect(status().isOk());
+        for (Actor coach : List.of(trainer, otherTrainer)) {
+            assertThat(countedFor(coach)).as("The member's calls are never the trainer's").isZero();
+        }
+        owner.call(submit("/api/admin/trainers/" + otherTrainer.id + "/revoke",
             json.createObjectNode().put("reasonCode", "OWNER_REQUEST"))).andExpect(status().isOk());
-        expectDenied(member);
-        trainer.call(get(ME)).andExpect(status().isUnauthorized());
+        otherTrainer.call(get(ME)).andExpect(status().isUnauthorized());
+        member.call(request(diet)).andExpect(status().isOk());
+
+        assertThat(sent).hasSize(4);
+        assertThat(used(member, "DIET")).isEqualTo(4);
         member.call(get("/api/profile/me")).andExpect(status().isOk());
     }
 
+    /** The demo login is gone. Its old flag above must not bring it back. */
     @Test
-    void enabledDemoLoginCannotReachThePaidTransport() throws Exception {
+    void suspensionClosesEveryPaidRouteForMemberAndTrainer() throws Exception {
+        for (Actor actor : List.of(member, trainer)) {
+            owner.call(submit("/api/admin/accounts/" + actor.id + "/suspend",
+                json.createObjectNode().put("reasonCode", "OWNER_REQUEST"))).andExpect(status().isOk());
+            for (String route : ROUTES) {
+                // Suspension also ends every issued session, so the filter answers before the gate.
+                actor.call(request(route)).andExpect(status().isUnauthorized());
+            }
+            assertThat(countedFor(actor)).isZero();
+        }
+        assertThat(sent).isEmpty();
+    }
+
+    @Test
+    void oldDemoTokenIsNotALoginAndCannotReachThePaidTransport() throws Exception {
         String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
             "{\"demo\":true,\"sub\":\"interviewer.demo@fit-core.local\"}".getBytes(StandardCharsets.UTF_8));
         String authorization = "Bearer e30." + payload + ".demo";
         mvc.perform(get("/api/exercises/catalog").header(HttpHeaders.AUTHORIZATION, authorization))
-            .andExpect(status().isOk());
+            .andExpect(status().isUnauthorized());
         var statuses = new ArrayList<Integer>();
         for (String route : ROUTES) {
             statuses.add(mvc.perform(request(route).header(HttpHeaders.AUTHORIZATION, authorization))
                 .andReturn().getResponse().getStatus());
         }
         assertThat(sent).isEmpty();
-        assertThat(statuses).containsOnly(403);
+        assertThat(statuses).containsOnly(401);
     }
 }

@@ -1,5 +1,6 @@
 package com.fitcore.api.domain.trainer.account;
 
+import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -17,18 +18,17 @@ import org.springframework.web.bind.annotation.RestController;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminAccountSearchRequest;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminAccountSummary;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminActionResponse;
-import com.fitcore.api.domain.trainer.account.AccountViews.AdminApplicationResponse;
-import com.fitcore.api.domain.trainer.account.AccountViews.AdminApprovalRequest;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminAuditLogResponse;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminDecisionRequest;
 import com.fitcore.api.domain.trainer.account.AccountViews.AdminRestoreRequest;
+import com.fitcore.api.domain.trainer.account.AccountViews.AdminRoleRequest;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
-/** 소유자 관리자 전용. SecurityConfig 의 경로 규칙과 서비스의 requireAdmin 이 각각 확인한다. */
+/** 관리자 전용. SecurityConfig 의 경로 규칙과 서비스가 각각 확인한다. 역할을 바꾸는 요청은 서비스가 소유자만 허용한다. */
 @RestController
 @RequestMapping("/api/admin")
 @RequiredArgsConstructor
-@Tag(name = "Account Admin API", description = "계정·트레이너 신청 관리와 관리 이력")
+@Tag(name = "Account Admin API", description = "계정·역할 관리와 관리 이력")
 public class AccountAdminController {
     private final SecurityUtils securityUtils;
     private final AccountAdminService accountAdminService;
@@ -37,6 +37,16 @@ public class AccountAdminController {
     @PostMapping("/accounts/search")
     public ResponseEntity<Page<AdminAccountSummary>> search(@Valid @RequestBody AdminAccountSearchRequest request) {
         return ResponseEntity.ok(accountAdminService.search(actor(), request));
+    }
+
+    @PostMapping("/accounts/{accountId}/role")
+    @Operation(summary = "역할 변경",
+        description = "소유자만 활성 계정의 역할을 회원, 트레이너, 관리자 중 하나로 바꿉니다."
+            + " 바뀐 계정은 다시 로그인해야 하고 기존 연결과 공유는 끝납니다.")
+    public ResponseEntity<Void> changeRole(
+        @PathVariable String accountId, @Valid @RequestBody AdminRoleRequest request) {
+        accountAdminService.changeRole(actor(), accountId, AccountRole.valueOf(request.role()));
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/accounts/{accountId}/suspend")
@@ -56,26 +66,6 @@ public class AccountAdminController {
     public ResponseEntity<AdminActionResponse> revokeTrainer(
         @PathVariable String accountId, @Valid @RequestBody AdminDecisionRequest request) {
         return ResponseEntity.ok(accountAdminService.revokeTrainer(actor(), accountId, request.reasonCode()));
-    }
-
-    @GetMapping("/trainer-applications")
-    public ResponseEntity<Page<AdminApplicationResponse>> applications(
-        @RequestParam(defaultValue = "PENDING") TrainerApplicationStatus status,
-        @RequestParam(required = false) Integer page,
-        @RequestParam(required = false) Integer size) {
-        return ResponseEntity.ok(accountAdminService.listApplications(actor(), status, page, size));
-    }
-
-    @PostMapping("/trainer-applications/{applicationId}/approve")
-    public ResponseEntity<AdminActionResponse> approve(
-        @PathVariable long applicationId, @Valid @RequestBody AdminApprovalRequest request) {
-        return ResponseEntity.ok(accountAdminService.approve(actor(), applicationId, request));
-    }
-
-    @PostMapping("/trainer-applications/{applicationId}/reject")
-    public ResponseEntity<AdminActionResponse> reject(
-        @PathVariable long applicationId, @Valid @RequestBody AdminDecisionRequest request) {
-        return ResponseEntity.ok(accountAdminService.reject(actor(), applicationId, request.reasonCode()));
     }
 
     @GetMapping("/audit-logs")

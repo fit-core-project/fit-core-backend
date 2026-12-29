@@ -3,13 +3,13 @@ package com.fitcore.api.global.config;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -47,21 +47,27 @@ class SecurityConfigTest {
     @MockitoSpyBean
     private PaidAiGate paidAiGate;
 
+    /** 위의 예전 데모 설정을 켜 두어도 데모 토큰은 어디에서도 로그인으로 인정되지 않는다. */
     @Test
-    void demoCannotReadSharedWorkoutHistoryOrUseAccountLinking() throws Exception {
+    void demoTokenIsUnauthenticatedEverywhereEvenWithTheOldFlags() throws Exception {
         String bearer = "Bearer " + demoToken();
-        mockMvc.perform(get("/api/workouts/recent")
-                .header(HttpHeaders.AUTHORIZATION, bearer))
-            .andExpect(status().isForbidden());
+        for (String path : List.of("/api/workouts/recent", "/api/exercises/catalog", "/api/exercises/47/recent-record",
+            "/api/admin/exercises", "/api/admin/audit-logs", "/api/dev/logs")) {
+            mockMvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isUnauthorized());
+        }
         mockMvc.perform(post("/api/v1/auth/set-link-mode").header(HttpHeaders.AUTHORIZATION, bearer))
-            .andExpect(status().isForbidden());
+            .andExpect(status().isUnauthorized());
     }
 
     @Test
-    void ordinaryUserCannotReadDiagnosticLogs() throws Exception {
-        mockMvc.perform(get("/api/dev/logs")
-                .with(user("member")))
-            .andExpect(status().isForbidden());
+    void springAuthoritiesNeverOpenAdminOrDevRoutes() throws Exception {
+        for (String path : List.of("/api/dev/logs", "/api/dev/unmapped", "/api/admin/exercises",
+            "/api/admin/audit-logs", "/api/admin/unmapped")) {
+            mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mockMvc.perform(get(path).with(user("member"))).andExpect(status().isForbidden());
+            mockMvc.perform(get(path).with(user("legacy").roles("ADMIN", "MANAGER", "USER")))
+                .andExpect(status().isForbidden());
+        }
     }
 
     @Test
@@ -88,16 +94,6 @@ class SecurityConfigTest {
         mockMvc.perform(post("/api/routines/generate").with(user("large"))
                 .contentType(MediaType.APPLICATION_JSON).content(" ".repeat(131073)))
             .andExpect(status().is(413));
-    }
-
-    @Test
-    void legacyAdminFlagCannotGrantPrivilegesEvenInLocalDemo() throws Exception {
-        mockMvc.perform(get("/api/admin/exercises").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
-            .andExpect(status().isForbidden());
-        mockMvc.perform(get("/api/exercises/catalog").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
-            .andExpect(status().isOk());
-        mockMvc.perform(get("/api/exercises/47/recent-record").header(HttpHeaders.AUTHORIZATION, "Bearer " + demoToken()))
-            .andExpect(status().isNotFound());
     }
 
     private static String demoToken() throws Exception {
@@ -146,8 +142,7 @@ class SecurityConfigTest {
                       "userNote": "demo"
                     }
                     """.getBytes(StandardCharsets.UTF_8)))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("AI_APPROVAL_REQUIRED"));
+            .andExpect(status().isUnauthorized());
         org.mockito.Mockito.verifyNoInteractions(routineService);
     }
 }

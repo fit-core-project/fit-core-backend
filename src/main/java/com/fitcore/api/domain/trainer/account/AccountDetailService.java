@@ -38,13 +38,15 @@ public class AccountDetailService {
 
     public AccountDetailResponse detail(String actorId, String accountId) {
         trainerAccess.requireAdmin(actorId);
-        AdminAccountSummary account = accounts.findSummaries(List.of(accountId)).get(accountId);
+        AdminAccountSummary account = accounts.findSummaries(
+            List.of(accountId), trainerAccess.masterUserId().orElse(null)).get(accountId);
         if (account == null) {
             throw AccountAccessException.accountNotFound();
         }
         List<LinkDetail> links = activeLinks(accountId);
         return new AccountDetailResponse(account.accountId(), account.nickname(), account.maskedEmail(),
-            account.status(), account.role(), account.trainerStatus(), account.createdAt(), links.size(), links);
+            account.status(), account.role(), account.trainerStatus(), account.createdAt(), account.owner(),
+            links.size(), links);
     }
 
     /** 최신순. 조회하는 사이 끊긴 연결이나 탈퇴한 상대는 뺀다. */
@@ -54,7 +56,7 @@ public class AccountDetailService {
             .filter(link -> activeIds.contains(link.getId()))
             .toList();
         Map<String, AdminAccountSummary> counterparts = accounts.findSummaries(
-            links.stream().map(link -> counterpartId(link, accountId)).toList());
+            links.stream().map(link -> counterpartId(link, accountId)).toList(), null);
         return links.stream()
             .filter(link -> counterparts.containsKey(counterpartId(link, accountId)))
             .map(link -> toDetail(link, accountId, counterparts.get(counterpartId(link, accountId))))

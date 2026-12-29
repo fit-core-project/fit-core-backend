@@ -96,12 +96,20 @@ class AccountAccessStore {
             .stream().flatMap(Optional::stream).findFirst();
     }
 
+    /** 이 소셜 계정 행이 지금 이 사용자의 것인지. 위와 같은 이유로 id 는 Java 에서 정확히 비교한다. */
+    boolean hasSocialAccount(String userId, String socialAccountId) {
+        return jdbc.queryForList("SELECT id FROM social_accounts WHERE user_id = :userId",
+            new MapSqlParameterSource("userId", userId), String.class).contains(socialAccountId);
+    }
+
+    /** @param ownerId 소유자로 표시할 사용자. 모르면 null */
     List<AdminAccountSummary> search(
-        AccountQueryType queryType, String query, AccountRole role, UserStatus status, int limit, long offset) {
+        AccountQueryType queryType, String query, AccountRole role, UserStatus status, int limit, long offset,
+        String ownerId) {
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("limit", limit).addValue("offset", offset);
         String where = searchCondition(queryType, query, role, status, params);
         return jdbc.query(SUMMARY_COLUMNS + where + " ORDER BY created_at DESC, user_id LIMIT :limit OFFSET :offset",
-            params, (rs, row) -> toSummary(rs));
+            params, (rs, row) -> toSummary(rs, ownerId));
     }
 
     long countSearch(AccountQueryType queryType, String query, AccountRole role, UserStatus status) {
@@ -111,25 +119,14 @@ class AccountAccessStore {
         return count == null ? 0 : count;
     }
 
-    Map<String, AdminAccountSummary> findSummaries(Collection<String> userIds) {
+    /** @param ownerId 소유자로 표시할 사용자. 모르면 null */
+    Map<String, AdminAccountSummary> findSummaries(Collection<String> userIds, String ownerId) {
         if (userIds.isEmpty()) {
             return Map.of();
         }
         return jdbc.query(SUMMARY_COLUMNS + " WHERE is_deleted = 0 AND user_id IN (:userIds)",
-                new MapSqlParameterSource("userIds", userIds), (rs, row) -> toSummary(rs))
+                new MapSqlParameterSource("userIds", userIds), (rs, row) -> toSummary(rs, ownerId))
             .stream().collect(Collectors.toMap(AdminAccountSummary::accountId, Function.identity()));
-    }
-
-    /** 사용자별로 연결된 소셜 제공자 이름. 고유 식별자는 읽지 않는다. */
-    Map<String, List<String>> findLinkedProviders(Collection<String> userIds) {
-        if (userIds.isEmpty()) {
-            return Map.of();
-        }
-        return jdbc.query("SELECT user_id, provider FROM social_accounts WHERE user_id IN (:userIds) ORDER BY provider",
-                new MapSqlParameterSource("userIds", userIds),
-                (rs, row) -> Map.entry(rs.getString("user_id"), rs.getString("provider")))
-            .stream().collect(Collectors.groupingBy(Map.Entry::getKey,
-                Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
     }
 
     private Optional<AccountSnapshot> queryAccount(String sql, String userId) {
@@ -167,7 +164,7 @@ class AccountAccessStore {
         return where.toString();
     }
 
-    private static AdminAccountSummary toSummary(ResultSet rs) throws SQLException {
+    private static AdminAccountSummary toSummary(ResultSet rs, String ownerId) throws SQLException {
         String userId = rs.getString("user_id");
         AccountRole role = AccountRole.valueOf(rs.getString("account_role"));
         UserStatus status = toStatus(rs.getString("status"));
@@ -180,7 +177,8 @@ class AccountAccessStore {
             role,
             new AccountSnapshot(userId, role, status, 0, 0).trainerStatus(),
             // user_profiles.created_at 은 JPA 감사 기능이 서버 시간대로 저장한다.
-            toInstant(createdAt));
+            toInstant(createdAt),
+            userId.equals(ownerId));
     }
 
     private static Instant toInstant(LocalDateTime value) {

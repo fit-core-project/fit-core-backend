@@ -82,11 +82,14 @@ class AccountDetailIntegrationTest extends AccountDetailTestSupport {
     }
 
     @Test
-    void theMasterAccountThroughAnotherLoginIsNotTheMaster() throws Exception {
+    void theMasterAccountNeedsALoginThatIsStillLinkedToIt() throws Exception {
         Login member = newMember();
-        String otherIdentity = attachIdentity(master.userId(), "naver", uuid());
+        String linked = attachIdentity(master.userId(), "naver", uuid());
 
-        read(path(member.userId()), token(master, otherIdentity)).andExpect(status().isForbidden());
+        read(path(member.userId()), token(master, linked)).andExpect(status().isOk());
+        jdbc.update("DELETE FROM social_accounts WHERE id = ?", linked);
+        read(path(member.userId()), token(master, linked)).andExpect(status().isForbidden());
+        read(path(member.userId()), token(master, member.socialAccountId())).andExpect(status().isForbidden());
         read(path(member.userId()), token(master, null)).andExpect(status().isForbidden());
     }
 
@@ -214,6 +217,32 @@ class AccountDetailIntegrationTest extends AccountDetailTestSupport {
             .andExpect(status().isOk());
         assertThat(detail(suspended).get("status").asText()).isEqualTo("ACTIVE");
         assertNoLinks(suspended);
+        assertNoLinks(other);
+    }
+
+    /** 기록은 지우지 않고 끝난 것으로만 표시한다. 역할을 되돌려도 예전 연결과 공유는 다시 열리지 않는다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void changingEitherRoleEndsTheLinkAndItsSharesForGood(boolean changeTrainer) throws Exception {
+        Login trainer = newTrainer();
+        Login member = newMember();
+        String linkId = link(trainer, member);
+        allowSharing(member);
+        String shareId = share(member, linkId, diet(member));
+        Login changed = changeTrainer ? trainer : member;
+        Login other = changeTrainer ? member : trainer;
+        assertThat(shareCount(other)).isEqualTo(1);
+
+        changeRole(changed, changeTrainer ? "MEMBER" : "TRAINER");
+        assertNoLinks(changed);
+        assertNoLinks(other);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links WHERE link_id = ? AND revoked_at IS NOT NULL",
+            Integer.class, linkId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_shares WHERE share_id = ? AND ended_at IS NOT NULL",
+            Integer.class, shareId)).isEqualTo(1);
+
+        changeRole(changed, changeTrainer ? "TRAINER" : "MEMBER");
+        assertNoLinks(changed);
         assertNoLinks(other);
     }
 

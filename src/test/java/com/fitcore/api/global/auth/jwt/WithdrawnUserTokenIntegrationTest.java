@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.ActiveProfiles;
@@ -42,6 +44,8 @@ class WithdrawnUserTokenIntegrationTest {
     private TokenProvider tokenProvider;
     @Autowired
     private UserRepository userRepository;
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void withdrawnUsersStillValidTokenIsRejectedWith401OnProtectedWrite() throws Exception {
@@ -108,6 +112,29 @@ class WithdrawnUserTokenIntegrationTest {
             new PrincipalDetails(user), null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))), null);
         mockMvc.perform(get("/api/admin/exercises").header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + token))
             .andExpect(status().isForbidden());
+    }
+
+    /** 이 테스트의 프로필에는 소유자 설정이 없다. 일반 계정은 그대로 쓰고 관리자 경로는 누구에게도 열리지 않는다. */
+    @Test
+    void withoutAMasterSettingAccountsWorkAndNobodyIsAdmin() throws Exception {
+        UserProfileEntity user = userRepository.saveAndFlush(UserProfileEntity.builder()
+            .email(UUID.randomUUID() + "@fitcore.test").status(UserStatus.ACTIVE).build());
+        String socialAccountId = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
+            socialAccountId, user.getUserId(), UUID.randomUUID().toString());
+        // 예전 관리자였던 계정
+        jdbc.update("UPDATE user_profiles SET role = 'ROLE_ADMIN', account_role = 'ADMIN' WHERE user_id = ?",
+            user.getUserId());
+        PrincipalDetails login = new PrincipalDetails(
+            userRepository.findById(user.getUserId()).orElseThrow(), Map.of(), socialAccountId);
+        String bearer = "Bearer " + tokenProvider.createToken(
+            new UsernamePasswordAuthenticationToken(login, null, login.getAuthorities()), null);
+
+        mockMvc.perform(get("/api/profile/me").header(JwtFilter.AUTHORIZATION_HEADER, bearer))
+            .andExpect(status().isOk());
+        for (String path : List.of("/api/admin/exercises", "/api/admin/audit-logs", "/api/dev/logs")) {
+            mockMvc.perform(get(path).header(JwtFilter.AUTHORIZATION_HEADER, bearer)).andExpect(status().isForbidden());
+        }
     }
 
     @Test

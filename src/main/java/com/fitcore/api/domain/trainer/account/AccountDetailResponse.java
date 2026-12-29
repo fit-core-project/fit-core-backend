@@ -6,7 +6,7 @@ import java.util.List;
 import com.fitcore.api.domain.user.enums.UserStatus;
 
 /**
- * 관리자 계정 상세. createdAt 까지는 AdminAccountSummary 와 같은 필드다. 시각은 UTC 다.
+ * 관리자 계정 상세. owner 까지는 AdminAccountSummary 와 같은 필드다. 시각은 UTC 다.
  * 공유한 기록의 id·종류·내용과 동의 상태는 넣지 않는다.
  */
 public record AccountDetailResponse(
@@ -17,6 +17,7 @@ public record AccountDetailResponse(
     AccountRole role,
     TrainerStatus trainerStatus,
     Instant createdAt,
+    boolean owner,
     int activeLinkCount,
     List<LinkDetail> links) {
 

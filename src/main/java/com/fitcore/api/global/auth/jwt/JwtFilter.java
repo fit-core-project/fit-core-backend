@@ -10,26 +10,21 @@ import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
-import java.util.List;
 
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.GenericFilterBean;
 
 public class JwtFilter extends GenericFilterBean {
+    /** 없어진 데모 로그인의 사용자 id. 이 id 로는 로그인할 수 없고, 각 서비스의 거부 목록에만 쓴다. */
     public static final String DEMO_USER_ID = "demo-user-001";
     public static final String AUTHORIZATION_HEADER = "Authorization";
     private final TokenProvider tokenProvider;
-    private final boolean demoTokenEnabled;
 
-    public JwtFilter(TokenProvider tokenProvider, boolean demoTokenEnabled) {
+    public JwtFilter(TokenProvider tokenProvider) {
         this.tokenProvider = tokenProvider;
-        this.demoTokenEnabled = demoTokenEnabled;
     }
 
     @Override
@@ -39,19 +34,7 @@ public class JwtFilter extends GenericFilterBean {
         HttpServletResponse httpServletResponse = (HttpServletResponse) response;
         String jwt = resolveToken(httpServletRequest);
 
-        if (StringUtils.hasText(jwt) && isDemoToken(jwt)) {
-            if (!demoTokenEnabled) {
-                SecurityContextHolder.clearContext();
-                httpServletResponse.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Demo token authentication is disabled");
-                return;
-            }
-            Authentication authentication = new UsernamePasswordAuthenticationToken(
-                DEMO_USER_ID,
-                null,
-                List.of(new SimpleGrantedAuthority("ROLE_USER"))
-            );
-            SecurityContextHolder.getContext().setAuthentication(authentication);
-        } else if (StringUtils.hasText(jwt) && tokenProvider.validateToken(jwt)) {
+        if (StringUtils.hasText(jwt) && tokenProvider.validateToken(jwt)) {
             Authentication authentication;
             try {
                 authentication = tokenProvider.getAuthentication(jwt);
@@ -85,19 +68,5 @@ public class JwtFilter extends GenericFilterBean {
             return bearerToken.substring(7);
         }
         return null;
-    }
-
-    private boolean isDemoToken(String token) {
-        String[] parts = token.split("\\.");
-        if (parts.length < 2 || !"demo".equals(parts[parts.length - 1])) {
-            return false;
-        }
-
-        try {
-            String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
-            return payload.contains("\"demo\":true") && payload.contains("interviewer.demo@fit-core.local");
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
     }
 }

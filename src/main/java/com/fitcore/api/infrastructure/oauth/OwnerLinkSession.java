@@ -18,7 +18,7 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * 소유자 계정 통합 확인 모드의 세션 표시. 이 모드의 소셜 로그인은 본인 확인만 하고 로그인 토큰을 만들지 않는다.
+ * 소셜 로그인 연결 확인 모드의 세션 표시. 이 모드의 소셜 로그인은 본인 확인만 하고 로그인 토큰을 만들지 않는다.
  * 만료돼도 표시는 남아 있어야 한다. 표시가 사라지면 콜백이 일반 로그인으로 처리되어 토큰이 나간다.
  */
 public final class OwnerLinkSession {
@@ -48,7 +48,6 @@ public final class OwnerLinkSession {
     }
 
     public static void start(HttpSession session, String marker) {
-        OAuthLinkSession.consume(session); // 남아 있던 연동 모드와 섞이지 않게 한다.
         session.setAttribute(MARKER, marker);
         session.setAttribute(OPENED, true);
     }

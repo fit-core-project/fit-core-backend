@@ -1,29 +1,23 @@
 package com.fitcore.api.infrastructure.oauth.controller;
 
-import lombok.RequiredArgsConstructor;
-
-import jakarta.servlet.http.HttpServletRequest;
-
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.fitcore.api.domain.trainer.account.TrainerAccess;
-import com.fitcore.api.domain.user.components.UserComponent;
-import com.fitcore.api.domain.user.entity.UserProfileEntity;
-import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
+import com.fitcore.api.global.common.response.ErrorResponse;
 
 @RestController
-@RequiredArgsConstructor
 public class AuthController {
-    private final UserComponent userComponent;
-    private final TrainerAccess trainerAccess;
 
+    /** 세션만으로 다음 로그인을 연결하던 예전 방식. 이제 /api/v1/auth/owner-link 로만 연결한다. */
     @PostMapping("/api/v1/auth/set-link-mode")
-    public void setLinkMode(HttpServletRequest request) {
-        UserProfileEntity user = userComponent.findById()
-            .orElseThrow(() -> new RuntimeException("유저를 찾을 수 없습니다."));
-
-        // 연동을 마칠 때 epoch 가 달라졌으면(정지·권한 취소) 연동을 거부한다.
-        OAuthLinkSession.start(request.getSession(), user.getUserId(), trainerAccess.epoch(user.getUserId()));
+    public ResponseEntity<ErrorResponse> setLinkMode() {
+        return ResponseEntity.status(HttpStatus.GONE).body(ErrorResponse.builder()
+            .status(HttpStatus.GONE.value())
+            .error(HttpStatus.GONE.name())
+            .code("LINK_MODE_DISABLED")
+            .message("더 이상 지원하지 않는 연결 방식입니다. 앱을 새로고침한 뒤 다시 시도해 주세요.")
+            .build());
     }
 }

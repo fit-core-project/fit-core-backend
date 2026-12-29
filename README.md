@@ -51,7 +51,7 @@ ai.server.url=http://localhost:8000/api/ai
 
 Change these values in local configuration if your MariaDB port, database, or credentials differ.
 
-## AI traffic and demo access
+## AI traffic
 
 Set `AI_BASE_URL` to the FastAPI root. Only FastAPI needs the provider key.
 The backend appends `/api/ai` once, disables retries and redirects, and uses these timeouts.
@@ -76,10 +76,20 @@ History allows 12 user or assistant turns of up to 2000 characters each.
 The text endpoints do not accept image attachments. STT accepts an audio_file up to
 8 MiB within a 9 MiB multipart request.
 
-Production demos default off. For an intentional demo set `APP_AUTH_DEMO_TOKEN_ENABLED=true`
-alongside the frontend demo flag. Demos can generate ephemeral routines, use STT and
-read the exercise catalog. They have no shared private account history.
-Demo sessions never receive administrator privileges, including in the local profile.
+## Owner admin
+
+There is one admin and no demo or test login. Every `/api/admin/**` and `/api/dev/**` request is
+checked against the database; the legacy `user_profiles.role` column grants nothing.
+
+| Setting | Value |
+| --- | --- |
+| APP_TRAINER_MASTER_ENABLED | `true` to turn the admin on (default `false`) |
+| APP_TRAINER_MASTER_PROVIDER | `kakao`, the only accepted value |
+| APP_TRAINER_MASTER_SUBJECT | The exact Kakao user id |
+
+The account that signs up or logs in with that Kakao id becomes the admin, so the setting survives a
+data reset. Google and Naver logins linked to that account have the same access while they stay linked.
+With the setting off or invalid, ordinary accounts keep working and admin routes return 403.
 
 ## Build
 

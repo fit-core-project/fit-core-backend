@@ -57,14 +57,13 @@ import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 
 /**
- * 가짜 객체 없이 실제 보안 필터, 관리자 승인, 초대 수락, H2 스키마를 거쳐 일정 기능을 확인한다.
+ * 가짜 객체 없이 실제 보안 필터, 관리자의 트레이너 지정, 초대 수락, H2 스키마를 거쳐 일정 기능을 확인한다.
  * 트레이너 둘과 회원 둘이며 모두 합성 자료다.
  */
 @SpringBootTest(properties = {
     "fit.trainer.enabled=true",
-    "app.trainer.applications-enabled=true",
     "app.trainer.master.enabled=true",
-    "app.trainer.master.provider=google",
+    "app.trainer.master.provider=kakao",
     "app.trainer.master.subject=" + LinkAcceptedCopiesIntegrationTest.MASTER_SUBJECT
 })
 @AutoConfigureMockMvc
@@ -123,8 +122,8 @@ class LinkAcceptedCopiesIntegrationTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        jdbc.update("DELETE FROM social_accounts WHERE provider = 'google' AND provider_id = ?", MASTER_SUBJECT);
-        master = login("google", MASTER_SUBJECT);
+        jdbc.update("DELETE FROM social_accounts WHERE provider = 'kakao' AND provider_id = ?", MASTER_SUBJECT);
+        master = login("kakao", MASTER_SUBJECT);
         masterBootstrap.onVerifiedLogin(socialAccounts.findById(master.socialAccountId()).orElseThrow());
         trainerA = approvedTrainer();
         trainerB = approvedTrainer();
@@ -464,17 +463,13 @@ class LinkAcceptedCopiesIntegrationTest {
         return login("kakao", "k-" + uuid());
     }
 
-    /** 신청과 관리자 승인을 실제로 거친다. 역할 컬럼을 직접 바꾸면 승인 기록이 없는 트레이너가 된다. */
+    /** 소유자 관리자가 실제 API 로 지정한다. 역할 컬럼을 직접 바꾸면 정원과 이력이 없는 트레이너가 된다. */
     private Login approvedTrainer() throws Exception {
-        Login applicant = member();
-        body(call(applicant, post("/api/trainer-applications"),
-            "{\"displayName\":\"합성 코치\",\"noticeVersion\":\"t1\",\"confirmed\":true}"), 201);
-        Long applicationId = jdbc.queryForObject(
-            "SELECT MAX(application_id) FROM trainer_applications WHERE user_id = ?", Long.class, applicant.userId());
-        admin("/api/admin/trainer-applications/" + applicationId + "/approve",
-            "{\"reasonCode\":\"OTHER\",\"maxMembers\":10}");
-        assertThat(access.activeTrainer(applicant.userId())).isTrue();
-        return applicant;
+        Login trainer = member();
+        assertThat(call(master, post("/api/admin/accounts/{id}/role", trainer.userId()), "{\"role\":\"TRAINER\"}")
+            .getStatus()).isEqualTo(204);
+        assertThat(access.activeTrainer(trainer.userId())).isTrue();
+        return trainer;
     }
 
     private Login login(String provider, String subject) {

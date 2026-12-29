@@ -2,8 +2,10 @@ package com.fitcore.api.domain.trainer.account;
 
 import lombok.RequiredArgsConstructor;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -11,7 +13,7 @@ import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
 
-/** 계정 통합에 필요한 SQL. 옮기는 것은 social_accounts.user_id 하나뿐이고 다른 데이터는 읽기만 한다. */
+/** 소셜 로그인 연결에 필요한 SQL. 바꾸는 것은 social_accounts 행과 예전 계정의 epoch 뿐이고 다른 데이터는 읽기만 한다. */
 @Component
 @RequiredArgsConstructor
 class OwnerLinkStore {
@@ -48,9 +50,8 @@ class OwnerLinkStore {
 
     record Social(String id, String userId, String provider, String subject) {
         /** DB collation 이 대소문자를 구분하지 않을 수 있어 Java 에서 정확히 비교한다. */
-        boolean is(OwnerLinkIdentities.Identity identity) {
-            return identity.provider().equals(provider) && identity.subject().equals(subject)
-                && identity.userId().equals(userId);
+        boolean is(String otherProvider, String otherSubject) {
+            return otherProvider.equals(provider) && otherSubject.equals(subject);
         }
     }
 
@@ -68,6 +69,20 @@ class OwnerLinkStore {
         return USER_RECORDS.entrySet().stream().anyMatch(table -> table.getValue().stream().anyMatch(column ->
             !jdbc.queryForList("SELECT 1 FROM " + table.getKey() + " WHERE " + column + " = :userId LIMIT 1",
                 params, Integer.class).isEmpty()));
+    }
+
+    /** 아직 아무 계정에도 없는 소셜 로그인을 붙인다. 동시에 가입했으면 유일 제약에 걸려 DuplicateKeyException 이 난다. */
+    void attach(String userId, String provider, String subject) {
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id, created_at, updated_at)"
+                + " VALUES (:id, :userId, :provider, :subject, :now, :now)",
+            new MapSqlParameterSource().addValue("id", UUID.randomUUID().toString()).addValue("userId", userId)
+                .addValue("provider", provider).addValue("subject", subject)
+                .addValue("now", LocalDateTime.now())); // JPA 감사 기능과 같은 서버 시간대
+    }
+
+    void detach(Social social) {
+        jdbc.update("DELETE FROM social_accounts WHERE id = :id AND user_id = :userId",
+            new MapSqlParameterSource().addValue("id", social.id()).addValue("userId", social.userId()));
     }
 
     boolean move(Social social, String toUserId) {

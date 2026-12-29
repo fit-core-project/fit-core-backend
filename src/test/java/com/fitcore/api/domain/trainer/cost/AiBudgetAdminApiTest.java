@@ -46,12 +46,11 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 /**
  * 실제 보안 필터, Flyway, JPA 트랜잭션 관리자로 확인한다. 모든 식별자·금액·단가는 합성 값이다.
  *
- * <p>SecurityConfig 를 연결하기 전에도 통과하도록 소유자에게 기존 ROLE_ADMIN 을 함께 준다. 연결 뒤 추가할 테스트는
- * cost-ledger-wiring.md 에 있다.
+ * <p>기존 ROLE_ADMIN 은 권한에 쓰이지 않는다. 설정된 카카오 계정으로 로그인한 소유자만 볼 수 있다.
  */
 @SpringBootTest(properties = {
     "app.trainer.master.enabled=true",
-    "app.trainer.master.provider=google",
+    "app.trainer.master.provider=kakao",
     "app.trainer.master.subject=" + AiBudgetAdminApiTest.MASTER_SUBJECT
 })
 @AutoConfigureMockMvc
@@ -100,7 +99,7 @@ class AiBudgetAdminApiTest {
         call(HttpMethod.GET, null).andExpect(status().isUnauthorized());
         call(HttpMethod.GET, login("ROLE_USER", "MEMBER", UUID.randomUUID().toString()))
             .andExpect(status().isForbidden());
-        // 기존 ROLE_ADMIN 은 SecurityConfig 의 기존 규칙을 지나도 requireAdmin 에서 막힌다.
+        // 기존 ROLE_ADMIN 은 SecurityConfig 의 경로 규칙에서 막힌다.
         call(HttpMethod.GET, login("ROLE_ADMIN", "MEMBER", UUID.randomUUID().toString()))
             .andExpect(status().isForbidden());
         call(HttpMethod.GET, login("ROLE_ADMIN", "ADMIN", UUID.randomUUID().toString()))
@@ -175,7 +174,7 @@ class AiBudgetAdminApiTest {
     }
 
     private String owner() {
-        return login("ROLE_ADMIN", "ADMIN", MASTER_SUBJECT);
+        return login("ROLE_USER", "ADMIN", MASTER_SUBJECT);
     }
 
     private String login(String role, String accountRole, String subject) {
@@ -187,7 +186,7 @@ class AiBudgetAdminApiTest {
         userIds.add(userId);
         jdbc.update("UPDATE user_profiles SET role = ?, account_role = ? WHERE user_id = ?", role, accountRole, userId);
         String socialAccountId = UUID.randomUUID().toString();
-        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'google', ?)",
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
             socialAccountId, userId, subject);
         UserProfileEntity user = userRepository.findById(userId).orElseThrow();
         return tokenProvider.createToken(new UsernamePasswordAuthenticationToken(

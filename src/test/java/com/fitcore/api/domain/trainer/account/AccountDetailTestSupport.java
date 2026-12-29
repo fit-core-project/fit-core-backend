@@ -38,9 +38,8 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
     "app.trainer.master.enabled=true",
-    "app.trainer.master.provider=google",
-    "app.trainer.master.subject=" + AccountDetailTestSupport.MASTER_SUBJECT,
-    "app.trainer.applications-enabled=true"
+    "app.trainer.master.provider=kakao",
+    "app.trainer.master.subject=" + AccountDetailTestSupport.MASTER_SUBJECT
 })
 abstract class AccountDetailTestSupport {
     static final String MASTER_SUBJECT = "synthetic-master-account-detail";
@@ -75,8 +74,8 @@ abstract class AccountDetailTestSupport {
 
     @BeforeEach
     void signInMaster() {
-        jdbc.update("DELETE FROM social_accounts WHERE provider = 'google' AND provider_id = ?", MASTER_SUBJECT);
-        master = newLogin("google", MASTER_SUBJECT);
+        jdbc.update("DELETE FROM social_accounts WHERE provider = 'kakao' AND provider_id = ?", MASTER_SUBJECT);
+        master = newLogin("kakao", MASTER_SUBJECT);
         masterBootstrapService.onVerifiedLogin(
             socialAccountRepository.findById(master.socialAccountId()).orElseThrow());
         masterToken = token(master);
@@ -86,18 +85,17 @@ abstract class AccountDetailTestSupport {
         return newLogin("kakao", "k-" + UUID.randomUUID());
     }
 
-    /** 실제 신청과 승인을 거친다. */
+    /** 소유자 관리자가 실제 API 로 지정한다. */
     Login newTrainer() throws Exception {
-        Login applicant = newMember();
-        write("/api/trainer-applications",
-            "{\"displayName\":\"합성 코치\",\"noticeVersion\":\"t1\",\"confirmed\":true}", token(applicant))
-            .andExpect(status().isCreated());
-        Long applicationId = jdbc.queryForObject(
-            "SELECT MAX(application_id) FROM trainer_applications WHERE user_id = ?", Long.class, applicant.userId());
-        write("/api/admin/trainer-applications/" + applicationId + "/approve", "{\"reasonCode\":\"OTHER\",\"maxMembers\":10}", masterToken)
-            .andExpect(status().isOk());
-        assertThat(trainerAccess.activeTrainer(applicant.userId())).isTrue();
-        return applicant;
+        Login member = newMember();
+        changeRole(member, "TRAINER");
+        assertThat(trainerAccess.activeTrainer(member.userId())).isTrue();
+        return member;
+    }
+
+    void changeRole(Login account, String role) throws Exception {
+        write(path(account.userId()) + "/role", "{\"role\":\"" + role + "\"}", masterToken)
+            .andExpect(status().isNoContent());
     }
 
     /** 지금의 양쪽 epoch 로 연결한다. */

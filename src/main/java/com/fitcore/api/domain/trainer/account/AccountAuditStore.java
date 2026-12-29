@@ -38,6 +38,20 @@ class AccountAuditStore {
                 .addValue("now", LocalDateTime.now(ZoneOffset.UTC)));
     }
 
+    /**
+     * 이 계정의 가장 최근 이력이 actorUserId 가 지금의 epoch 로 준 ADMIN 인지. 관리자 위임의 유일한 근거다.
+     * 이력이 지워졌거나 부여한 사람을 알 수 없으면 false. collation 차이 때문에 값은 Java 에서 정확히 비교한다.
+     */
+    boolean lastChangeGrantedAdmin(String actorUserId, AccountSnapshot target) {
+        return jdbc.query("SELECT actor_user_id, audit_action, access_epoch FROM account_audit_logs"
+                    + " WHERE target_user_id = :target ORDER BY audit_id DESC LIMIT 1",
+                new MapSqlParameterSource("target", target.userId()),
+                (rs, row) -> AccountAuditAction.ADMIN_GRANTED.name().equals(rs.getString("audit_action"))
+                    && actorUserId.equals(rs.getString("actor_user_id"))
+                    && target.epoch() == rs.getLong("access_epoch") && !rs.wasNull())
+            .stream().findFirst().orElse(false);
+    }
+
     List<AdminAuditLogResponse> list(AccountAuditAction action, String targetId, int limit, long offset) {
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("limit", limit).addValue("offset", offset);
         String where = condition(action, targetId, params);

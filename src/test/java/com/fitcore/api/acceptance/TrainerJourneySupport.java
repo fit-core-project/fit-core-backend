@@ -76,7 +76,7 @@ abstract class TrainerJourneySupport {
         var user = users.saveAndFlush(UserProfileEntity.builder()
             .email(subject + "@fitcore.test").nickname(label + "-" + UUID.randomUUID().toString().substring(0, 8)).build());
         var account = socialAccounts.saveAndFlush(SocialAccountEntity.builder()
-            .user(user).provider("google").providerId(subject).build());
+            .user(user).provider("kakao").providerId(subject).build());
         return new Actor(user, account.getId());
     }
 

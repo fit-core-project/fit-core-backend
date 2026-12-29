@@ -3,6 +3,7 @@ package com.fitcore.api.domain.trainer.account;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -10,12 +11,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.fitcore.api.domain.trainer.account.OwnerLinkIdentities.Identity;
+import com.fitcore.api.domain.trainer.account.AccountAccessStore.SocialIdentity;
 import com.fitcore.api.domain.trainer.account.OwnerLinkStore.Social;
 import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -25,58 +27,59 @@ import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
 
 /**
- * 설정에 적힌 카카오 로그인만 예전에 따로 만들어진 본인의 빈 google/naver 계정에서 소셜 로그인을 옮겨 올 수 있다.
- * 역할이나 권한은 바꾸지 않으며, 이메일은 비교하지 않는다. 옮기고 남은 계정과 데이터는 그대로 둔다.
+ * 로그인한 본인이 다른 소셜 로그인을 자기 계정에 직접 연결하거나 해제한다.
+ *
+ * <p>연결할 소셜은 제공자가 방금 확인한 고유 ID로만 정하고 이메일은 비교하지 않는다. 역할·권한·기록은 옮기지 않는다.
+ * 이미 가입된 소셜은 그 계정이 비어 있을 때만 옮겨 오며, 남은 계정과 데이터는 그대로 둔다.
+ * 소유자 관리자 식별자(MasterBootstrapService)는 어느 방향으로도 옮기거나 해제하지 않는다.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class OwnerLinkService {
-    private final OwnerLinkIdentities identities;
+    /** 응답에 나가는 순서이기도 하다. */
+    private static final List<String> PROVIDERS = List.of("google", "kakao", "naver");
+
     private final OwnerLinkTickets tickets;
     private final OwnerLinkStore store;
     private final AccountAccessStore accounts;
-    private final MasterIdentity masterIdentity;
+    private final MasterBootstrapService master;
     private final UserRepository userRepository;
+
+    /**
+     * @param providers 아직 연결하지 않은 제공자
+     * @param currentProvider 이번 로그인에 쓴 제공자. 예전 토큰처럼 알 수 없으면 null
+     * @param linkedProviders 이미 연결한 제공자
+     */
+    public record Providers(List<String> providers, String currentProvider, List<String> linkedProviders) {
+    }
 
     /** @param marker 세션에 두는 값. 티켓으로는 쓸 수 없다. */
     public record Opened(String provider, String marker) {
     }
 
-    /** 지금 옮겨 올 수 있는 제공자. 설정에 적힌 카카오 로그인이 아니면 항상 비어 있다. */
     @Transactional(readOnly = true)
-    public List<String> providers(Authentication authentication) {
-        Identity owner = identities.owner().orElse(null);
-        PrincipalDetails login = login(authentication);
-        if (!namesOwner(owner, login) || !accounts.find(owner.userId()).filter(AccountSnapshot::active).isPresent()) {
-            return List.of();
-        }
-        List<Social> ownerSocials = store.findSocials(owner.userId());
-        if (!loggedInWith(ownerSocials, owner, login)) {
-            return List.of();
-        }
-        return OwnerLinkIdentities.CANDIDATE_PROVIDERS.stream()
-            .filter(provider -> identities.candidate(provider)
-                .filter(candidate -> movable(ownerSocials, candidate, accounts.find(candidate.userId()).orElse(null),
-                    store.findSocials(candidate.userId())))
-                .isPresent())
-            .toList();
+    public Providers providers(Authentication authentication) {
+        PrincipalDetails login = requireLogin(authentication);
+        List<Social> socials = store.findSocials(requireActive(login).userId());
+        return new Providers(
+            PROVIDERS.stream().filter(provider -> !linked(socials, provider)).toList(),
+            socials.stream().filter(social -> social.id().equals(login.getSocialAccountId()))
+                .map(Social::provider).findFirst().orElse(null),
+            PROVIDERS.stream().filter(provider -> linked(socials, provider)).toList());
     }
 
     @Transactional(readOnly = true)
     public String start(Authentication authentication, String provider) {
-        PrincipalDetails login = requireOwnerLogin(authentication);
-        String userId = login.getUser().getUserId();
-        identities.candidate(provider).orElseThrow(AccountAccessException::denied);
-        AccountSnapshot owner = accounts.find(userId).filter(AccountSnapshot::active)
-            .orElseThrow(AccountAccessException::denied);
-        if (!loggedInWith(store.findSocials(userId), identities.owner().orElseThrow(), login)) {
-            throw AccountAccessException.denied();
-        }
-        if (!providers(authentication).contains(provider)) {
+        PrincipalDetails login = requireFreshLogin(authentication);
+        requireSupported(provider);
+        AccountSnapshot account = requireActive(login);
+        List<Social> socials = store.findSocials(account.userId());
+        requireLinkedLogin(socials, login);
+        if (linked(socials, provider)) {
             throw AccountAccessException.invalidState();
         }
-        return tickets.issue(provider, userId, owner.epoch(), login.getSocialAccountId());
+        return tickets.issue(provider, account.userId(), account.epoch(), login.getSocialAccountId());
     }
 
     /** 티켓을 가진 브라우저가 소셜 로그인을 시작한다. 티켓은 다시 열 수 없다. */
@@ -85,77 +88,155 @@ public class OwnerLinkService {
         return new Opened(opened.provider(), opened.id());
     }
 
-    /** 소셜 제공자가 방금 확인한 계정이 설정에 적힌 계정과 정확히 같은지. 여기서는 아무것도 옮기지 않는다. */
+    /** 소셜 제공자가 방금 확인한 고유 ID를 티켓에 적어 둔다. 여기서는 아무것도 연결하지 않는다. */
     public boolean verify(String marker, String provider, String subject) {
-        boolean sameIdentity = identities.candidate(provider)
-            .filter(candidate -> candidate.subject().equals(subject)).isPresent();
-        return tickets.verify(marker, provider, sameIdentity);
+        return tickets.verify(marker, provider, subject);
     }
 
-    /** 확인이 끝난 소셜 로그인을 옮긴다. 조건은 두 계정을 잠근 뒤 처음부터 다시 확인한다. */
+    /** 확인이 끝난 소셜 로그인을 연결한다. 조건은 관련 계정을 잠근 뒤 처음부터 다시 확인한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void confirm(Authentication authentication, String provider, String rawTicket) {
-        PrincipalDetails login = requireOwnerLogin(authentication);
-        Identity owner = identities.owner().orElseThrow(AccountAccessException::denied);
-        Identity candidate = identities.candidate(provider).orElseThrow(AccountAccessException::denied);
-        OwnerLinkTickets.Ticket ticket =
-            tickets.take(rawTicket, provider, owner.userId(), login.getSocialAccountId());
+        PrincipalDetails login = requireFreshLogin(authentication);
+        requireSupported(provider);
+        String targetId = login.getUser().getUserId();
+        OwnerLinkTickets.Ticket ticket = tickets.take(rawTicket, provider, targetId, login.getSocialAccountId());
+        String subject = ticket.subject();
+        String sourceId = accounts.findSocialIdentity(provider, subject).map(SocialIdentity::userId).orElse(null);
 
         // 다른 모듈과 같은 순서(ID 순)로 사용자 행을 잠근 다음 소셜 행을 잠근다.
         Map<String, AccountSnapshot> locked = new HashMap<>();
-        Stream.of(owner.userId(), candidate.userId()).sorted().forEach(userId ->
+        Stream.of(targetId, sourceId).filter(Objects::nonNull).distinct().sorted().forEach(userId ->
             PtSessionLocks.acquire(() -> accounts.lock(userId)).ifPresent(account -> locked.put(userId, account)));
-        AccountSnapshot target = locked.get(owner.userId());
-        AccountSnapshot source = locked.get(candidate.userId());
-        List<Social> targetSocials = store.lockSocials(owner.userId());
-        List<Social> sourceSocials = store.lockSocials(candidate.userId());
+        AccountSnapshot target = locked.get(targetId);
+        List<Social> targetSocials = store.lockSocials(targetId);
 
-        if (target == null || !target.active() || target.epoch() != ticket.epoch()
-            || !loggedInWith(targetSocials, owner, login)
-            || !movable(targetSocials, candidate, source, sourceSocials)
-            || !store.move(sourceSocials.getFirst(), owner.userId())) {
+        if (target == null || !target.active() || target.epoch() != ticket.epoch()) {
             throw AccountAccessException.invalidState();
         }
-        // 로그인 수단이 없어진 예전 계정만 끝낸다. 카카오 계정은 권한이 그대로라 epoch 를 올리지 않는다.
-        // 올리면 epoch 로 묶인 트레이너 연결과 공유가 끊긴다.
-        store.invalidate(source);
-        log.info("event=owner_link_confirmed provider={}", provider);
+        requireLinkedLogin(targetSocials, login);
+        if (linked(targetSocials, provider)) {
+            throw AccountAccessException.invalidState();
+        }
+
+        if (sourceId == null) {
+            attach(targetId, provider, subject);
+        } else {
+            move(target, targetSocials, locked.get(sourceId), store.lockSocials(sourceId), provider, subject);
+        }
+        log.info("event=social_link_confirmed provider={} moved={}", provider, sourceId != null);
     }
 
-    private PrincipalDetails requireOwnerLogin(Authentication authentication) {
-        PrincipalDetails login = login(authentication);
-        if (!namesOwner(identities.owner().orElse(null), login)) {
+    /**
+     * 지금 로그인에 쓴 소셜은 해제할 수 없으므로 로그인 수단이 하나도 남지 않는 일은 없다.
+     * 권한이 바뀌는 것은 아니라 epoch 를 올리지 않는다. 해제한 로그인의 토큰은 소셜 계정 행이 없어진 것으로 구분한다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void unlink(Authentication authentication, String provider) {
+        PrincipalDetails login = requireFreshLogin(authentication);
+        requireSupported(provider);
+        String userId = login.getUser().getUserId();
+        PtSessionLocks.acquire(() -> accounts.lock(userId)).filter(AccountSnapshot::active)
+            .orElseThrow(AccountAccessException::denied);
+        List<Social> socials = store.lockSocials(userId);
+        requireLinkedLogin(socials, login);
+
+        List<Social> removed = socials.stream().filter(social -> provider.equals(social.provider())).toList();
+        if (removed.isEmpty()) {
+            throw AccountAccessException.invalidState();
+        }
+        if (removed.stream().anyMatch(social -> social.id().equals(login.getSocialAccountId()) || ownerAnchor(social))) {
+            throw OwnerLinkException.unlinkForbidden();
+        }
+        removed.forEach(store::detach);
+        log.info("event=social_link_removed provider={}", provider);
+    }
+
+    private void attach(String userId, String provider, String subject) {
+        // 로그인만 하면 관리자가 되는 식별자이므로 본인이 확인했더라도 다른 계정에 붙이지 않는다.
+        if (master.isMasterIdentity(provider, subject)) {
+            throw OwnerLinkException.conflict();
+        }
+        try {
+            store.attach(userId, provider, subject);
+        } catch (DataIntegrityViolationException e) {
+            throw OwnerLinkException.conflict(); // 확인하는 사이에 다른 계정에 먼저 등록됐다.
+        }
+    }
+
+    private void move(AccountSnapshot target, List<Social> targetSocials,
+        AccountSnapshot source, List<Social> sourceSocials, String provider, String subject) {
+        Social social = sourceSocials.stream().filter(each -> each.is(provider, subject)).findFirst()
+            .orElseThrow(AccountAccessException::invalidState); // 잠그기 전에 다른 계정으로 옮겨졌다.
+
+        boolean targetEmpty = empty(target, targetSocials);
+        boolean keepSource = !empty(source, sourceSocials)
+            || targetEmpty && createdAt(source).isBefore(createdAt(target));
+        if (keepSource) {
+            // 반대로 연결할 수 있을 때만 그 계정으로 로그인하라고 안내한다.
+            boolean reversible = targetEmpty && source != null && source.active()
+                && !linked(sourceSocials, targetSocials.getFirst().provider());
+            throw reversible ? OwnerLinkException.reverseRequired() : OwnerLinkException.conflict();
+        }
+        if (!store.move(social, target.userId())) {
+            throw AccountAccessException.invalidState();
+        }
+        // 로그인 수단이 없어진 예전 계정만 끝낸다. 유지하는 계정은 권한이 그대로라 epoch 를 올리지 않는다.
+        // 올리면 epoch 로 묶인 트레이너 연결과 공유가 끊긴다.
+        store.invalidate(source);
+    }
+
+    /** 로그인을 떼어 내도 잃을 것이 없는 일반 회원 계정인지. 로그인이 둘 이상이면 남는 쪽이 있으므로 비어 있다고 보지 않는다. */
+    private boolean empty(AccountSnapshot account, List<Social> socials) {
+        return account != null && account.active() && account.role() == AccountRole.MEMBER
+            && socials.size() == 1 && !ownerAnchor(socials.getFirst())
+            && userRepository.findById(account.userId()).filter(OwnerLinkService::untouched).isPresent()
+            && !store.hasRecords(account.userId());
+    }
+
+    private LocalDateTime createdAt(AccountSnapshot account) {
+        return userRepository.findById(account.userId()).orElseThrow(AccountAccessException::invalidState).getCreatedAt();
+    }
+
+    private boolean ownerAnchor(Social social) {
+        return master.isMasterIdentity(social.provider(), social.subject());
+    }
+
+    private static PrincipalDetails requireLogin(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()
+            || !(authentication.getPrincipal() instanceof PrincipalDetails login) || login.getUser() == null) {
             throw AccountAccessException.denied();
         }
         return login;
     }
 
-    private static PrincipalDetails login(Authentication authentication) {
-        return authentication != null && authentication.isAuthenticated()
-            && authentication.getPrincipal() instanceof PrincipalDetails details
-            && details.getUser() != null && details.getSocialAccountId() != null ? details : null;
+    private static PrincipalDetails requireFreshLogin(Authentication authentication) {
+        PrincipalDetails login = requireLogin(authentication);
+        if (login.getSocialAccountId() == null || !login.hasFreshLogin()) {
+            throw OwnerLinkException.reauthRequired();
+        }
+        return login;
     }
 
-    private static boolean namesOwner(Identity owner, PrincipalDetails login) {
-        return owner != null && login != null && owner.userId().equals(login.getUser().getUserId());
+    /** 해제되거나 옮겨진 소셜로 만든 토큰은 만료 전이라도 쓸 수 없다. */
+    private static void requireLinkedLogin(List<Social> socials, PrincipalDetails login) {
+        if (socials.stream().noneMatch(social -> social.id().equals(login.getSocialAccountId()))) {
+            throw OwnerLinkException.reauthRequired();
+        }
     }
 
-    /** 같은 사용자라도 설정에 적힌 카카오 계정으로 한 로그인이어야 한다. */
-    private static boolean loggedInWith(List<Social> socials, Identity owner, PrincipalDetails login) {
-        return socials.stream().anyMatch(social -> social.is(owner) && social.id().equals(login.getSocialAccountId()));
+    private static void requireSupported(String provider) {
+        if (!PROVIDERS.contains(provider)) {
+            throw AccountAccessException.denied();
+        }
     }
 
-    private boolean movable(
-        List<Social> ownerSocials, Identity candidate, AccountSnapshot source, List<Social> sourceSocials) {
-        // 사용자를 고정하지 않는 관리자 설정의 식별자를 옮기면 다음 로그인 때 다른 계정이 관리자가 된다.
-        boolean carriesAdmin = !masterIdentity.userBound()
-            && masterIdentity.matches(candidate.provider(), candidate.subject());
-        return !carriesAdmin
-            && ownerSocials.stream().noneMatch(social -> candidate.provider().equals(social.provider()))
-            && source != null && source.active() && source.role() == AccountRole.MEMBER
-            && sourceSocials.size() == 1 && sourceSocials.getFirst().is(candidate)
-            && userRepository.findById(candidate.userId()).filter(OwnerLinkService::untouched).isPresent()
-            && !store.hasRecords(candidate.userId());
+    private AccountSnapshot requireActive(PrincipalDetails login) {
+        return accounts.find(login.getUser().getUserId()).filter(AccountSnapshot::active)
+            .orElseThrow(AccountAccessException::denied);
+    }
+
+    private static boolean linked(List<Social> socials, String provider) {
+        return socials.stream().anyMatch(social -> provider.equals(social.provider()));
     }
 
     /** 가입할 때 들어가는 기본값 말고는 아무것도 입력하지 않은 프로필인지. */

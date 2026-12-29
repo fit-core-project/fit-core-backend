@@ -2,6 +2,8 @@ package com.fitcore.api.global.auth;
 
 import lombok.Getter;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
@@ -15,10 +17,12 @@ import com.fitcore.api.domain.user.entity.UserProfileEntity;
 
 @Getter
 public class PrincipalDetails implements UserDetails, OAuth2User {
+    private static final Duration FRESH_LOGIN = Duration.ofMinutes(5);
 
     private final UserProfileEntity user; // 우리가 만든 엔티티
     private final Map<String, Object> attributes; // 소셜에서 받은 속성값
     private final String socialAccountId; // 이번 로그인에 쓴 social_accounts.id. 모르면 null
+    private final Instant loginAt; // 서명을 확인한 로그인 토큰의 발급 시각(iat). 토큰 인증이 아니거나 iat 가 없으면 null
 
     // 일반 로그인용 생성자
     public PrincipalDetails(UserProfileEntity user) {
@@ -31,9 +35,22 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
     }
 
     public PrincipalDetails(UserProfileEntity user, Map<String, Object> attributes, String socialAccountId) {
+        this(user, attributes, socialAccountId, null);
+    }
+
+    /** @param loginAt 서명을 확인한 토큰의 iat. TokenProvider 만 넘긴다. */
+    public PrincipalDetails(
+        UserProfileEntity user, Map<String, Object> attributes, String socialAccountId, Instant loginAt) {
         this.user = user;
         this.attributes = attributes;
         this.socialAccountId = socialAccountId;
+        this.loginAt = loginAt;
+    }
+
+    /** 로그인한 지 5분이 지나지 않았는지. 발급 시각을 모르거나 미래면 false. */
+    public boolean hasFreshLogin() {
+        Instant now = Instant.now();
+        return loginAt != null && !loginAt.isAfter(now) && !loginAt.isBefore(now.minus(FRESH_LOGIN));
     }
 
     /**
@@ -51,12 +68,11 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
 
     /**
      * UserDetails 인터페이스 구현 (권한 설정)
+     * 기존 user_profiles.role 은 권한으로 쓰지 않는다. 관리자·트레이너 권한은 TrainerAccess 가 요청마다 판단한다.
      */
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        var role = user.getRole();
-        String authority = (role != null) ? role.name() : "ROLE_USER";
-        return Collections.singletonList(new SimpleGrantedAuthority(authority));
+        return Collections.singletonList(new SimpleGrantedAuthority("ROLE_USER"));
     }
 
     @Override

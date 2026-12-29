@@ -14,7 +14,6 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.web.context.NullSecurityContextRepository;
 import org.springframework.security.config.ObjectPostProcessor;
@@ -52,9 +51,6 @@ public class SecurityConfig {
     @Value("${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}")
     private String corsAllowedOriginsRaw;
 
-    @Value("${app.auth.demo-token-enabled:false}")
-    private boolean demoTokenEnabled;
-
     @Value("${app.frontend-url:http://localhost:3000}")
     private String frontendUrl;
 
@@ -76,14 +72,10 @@ public class SecurityConfig {
 
             // 경로별 권한 설정
             .authorizeHttpRequests(routes -> routes
-                .requestMatchers("/api/admin/accounts/**", "/api/admin/trainers/**",
-                    "/api/admin/trainer-applications/**", "/api/admin/audit-logs/**", "/api/admin/ai-budget")
+                // 기존 role 이나 토큰에 적힌 권한은 보지 않는다. 요청마다 DB 로 소유자인지 확인한다.
+                .requestMatchers("/api/admin/**", "/api/dev/**")
                 .access((authentication, context) ->
                     new AuthorizationDecision(trainerAccess.activeAdmin(authentication.get())))
-                .requestMatchers("/api/admin/**").hasRole("ADMIN")
-                .requestMatchers("/api/dev/**").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.GET, "/api/exercises/catalog", "/api/exercises/*/recent-record").authenticated()
-                .requestMatchers(HttpMethod.POST, "/api/routines/generate", "/api/ai/stt").authenticated()
                 // 최상위 폼 제출이라 토큰을 실을 수 없다. 한 번 쓰는 티켓을 컨트롤러가 확인한다.
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/owner-link/open").permitAll()
                 .requestMatchers("/",
@@ -96,12 +88,7 @@ public class SecurityConfig {
                     "/swagger-ui/**",
                     "/v3/api-docs/**",
                     "/swagger-ui.html").permitAll()
-                .anyRequest().access((authentication, context) -> {
-                    var auth = authentication.get();
-                    return new AuthorizationDecision(auth != null && auth.isAuthenticated()
-                        && !(auth instanceof AnonymousAuthenticationToken)
-                        && !JwtFilter.DEMO_USER_ID.equals(auth.getPrincipal()));
-                })
+                .anyRequest().authenticated()
             );
 
         // OAuth2 provider env가 하나라도 설정된 경우에만 oauth2Login 활성화
@@ -124,7 +111,7 @@ public class SecurityConfig {
 
         http
             // JWT 필터 추가
-            .addFilterBefore(new JwtFilter(tokenProvider, demoTokenEnabled), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(new JwtFilter(tokenProvider), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

@@ -20,7 +20,7 @@ class PaidAiRouteGuard implements HandlerInterceptor, WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        // AiRequestLimiter 보다 먼저 실행한다. 미승인 요청이 승인 회원과 나눠 쓰는 전역 예산을 소모하지 못한다.
+        // AiRequestLimiter 보다 먼저 실행한다. 데모나 정지된 계정의 요청이 모두가 나눠 쓰는 전역 한도를 소모하지 못한다.
         registry.addInterceptor(this).addPathPatterns("/api/ai/**", "/api/routines/generate")
             .order(Ordered.HIGHEST_PRECEDENCE);
     }
