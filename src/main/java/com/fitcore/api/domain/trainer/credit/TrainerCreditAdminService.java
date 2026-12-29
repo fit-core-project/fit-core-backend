@@ -25,6 +25,9 @@ import com.fitcore.api.domain.trainer.credit.TrainerCreditViews.CreditChangeResp
 /**
  * 소유자가 직접 하는 크레딧 지급과 회수. 잔액이 늘어나는 길은 여기뿐이다. 모든 메서드가 먼저 소유자인지 확인하며, 위임받은
  * 관리자는 거부한다.
+ *
+ * <p>소유자가 가르치는 회원도 정해진 잔액을 함께 쓰므로 소유자 본인에게도 지급할 수 있다. requireOwner 는 actorId 가
+ * TrainerAccess.masterUserId() 와 같을 때만 통과시키므로, 그 뒤의 actorId 를 소유자의 ID 로 쓴다.
  */
 @Service
 @RequiredArgsConstructor
@@ -48,19 +51,20 @@ class TrainerCreditAdminService {
     public Page<CreditAccount> accounts(String actorId, Integer pageNumber, Integer size) {
         trainerAccess.requireOwner(actorId);
         PageRequest page = page(pageNumber, size);
-        return new PageImpl<>(store.accounts(page.getPageSize(), page.getOffset()), page, store.countAccounts());
+        return new PageImpl<>(store.accounts(page.getPageSize(), page.getOffset(), actorId), page,
+            store.countAccounts(actorId));
     }
 
     @Transactional(readOnly = true)
     public CreditAccount account(String actorId, String trainerId) {
         trainerAccess.requireOwner(actorId);
-        return find(trainerId);
+        return find(trainerId, actorId);
     }
 
     @Transactional(readOnly = true)
     public Page<CreditAdjustment> history(String actorId, String trainerId, Integer pageNumber, Integer size) {
         trainerAccess.requireOwner(actorId);
-        String id = find(trainerId).trainerId();
+        String id = find(trainerId, actorId).trainerId();
         PageRequest page = page(pageNumber, size);
         return new PageImpl<>(store.history(id, page.getPageSize(), page.getOffset()), page, store.countHistory(id));
     }
@@ -75,7 +79,7 @@ class TrainerCreditAdminService {
         trainerAccess.requireOwner(actorId);
         Change change = new Change(requestId(request.requestId()), kind, amount(request.amount()),
             reason(request.reason()));
-        String id = find(trainerId).trainerId();
+        String id = find(trainerId, actorId).trainerId();
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
         store.lock(id, now);
         // 잠금을 기다리는 동안 권한을 잃었을 수 있다.
@@ -86,7 +90,7 @@ class TrainerCreditAdminService {
             if (!id.equals(earlier.trainerId()) || !change.sameAs(earlier.adjustment())) {
                 throw TrainerCreditException.requestConflict();
             }
-            return new CreditChangeResponse(false, earlier.adjustment(), find(id));
+            return new CreditChangeResponse(false, earlier.adjustment(), find(id, actorId));
         }
         if (kind == CreditChangeKind.GRANT) {
             if (!trainerAccess.activeTrainer(id)) {
@@ -97,12 +101,17 @@ class TrainerCreditAdminService {
             throw TrainerCreditException.insufficient();
         }
         store.record(change.requestId(), id, actorId, kind, change.amount(), change.reason(), now);
-        return new CreditChangeResponse(true, store.adjustment(change.requestId()).orElseThrow().adjustment(), find(id));
+        return new CreditChangeResponse(true, store.adjustment(change.requestId()).orElseThrow().adjustment(),
+            find(id, actorId));
     }
 
-    /** 저장된 ID 를 돌려준다. DB collation 에 따라 대소문자가 다른 ID 로도 찾을 수 있다. */
-    private CreditAccount find(String trainerId) {
-        return store.account(trainerId).orElseThrow(TrainerCreditException::trainerNotFound);
+    /**
+     * 저장된 ID 를 돌려준다. DB collation 에 따라 대소문자가 다른 ID 로도 찾을 수 있다.
+     *
+     * @param ownerId requireOwner 를 통과한 actorId
+     */
+    private CreditAccount find(String trainerId, String ownerId) {
+        return store.account(trainerId, ownerId).orElseThrow(TrainerCreditException::trainerNotFound);
     }
 
     private static String requestId(Object value) {

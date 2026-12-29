@@ -93,6 +93,10 @@ class TrainerCreditAdminTest {
         jdbc.update("UPDATE user_profiles SET account_role = 'MEMBER' WHERE account_role = 'TRAINER'"
             + " AND sandbox_owner_id IS NULL");
         jdbc.update("DELETE FROM social_accounts WHERE provider = 'kakao' AND provider_id = ?", MASTER_SUBJECT);
+        signInMaster();
+    }
+
+    private void signInMaster() {
         master = newLogin("owner", MASTER_SUBJECT);
         masterBootstrap.onVerifiedLogin(socialAccounts.findById(master.socialAccountId()).orElseThrow());
         masterToken = token(master);
@@ -144,8 +148,8 @@ class TrainerCreditAdminTest {
         newMember("c");
 
         JsonNode list = read(CREDITS);
-        assertThat(list.required("totalElements").asInt()).isEqualTo(2);
-        assertThat(list.required("content")).hasSize(2).allSatisfy(account -> {
+        assertThat(list.required("totalElements").asInt()).isEqualTo(3);
+        assertThat(list.required("content")).hasSize(3).allSatisfy(account -> {
             // 회원별 사용량이나 다른 값을 덧붙이지 않는다.
             assertThat(account.fieldNames()).toIterable()
                 .containsExactly("trainerId", "nickname", "active", "available", "held", "spent");
@@ -153,7 +157,8 @@ class TrainerCreditAdminTest {
             assertThat(account.required("available").asLong() + account.required("held").asLong()
                 + account.required("spent").asLong()).isZero();
         });
-        assertThat(list.required("content").get(0).required("trainerId").asText()).isEqualTo(first.userId());
+        assertThat(list.required("content").findValuesAsText("trainerId"))
+            .containsExactly(first.userId(), second.userId(), master.userId());
 
         String granted = id();
         change(first, "grant", granted, 15000, "  1월 운영분 ").andExpect(status().isOk())
@@ -265,7 +270,8 @@ class TrainerCreditAdminTest {
 
     @Test
     void aFormerOrSuspendedTrainerCanOnlyLoseCredits() throws Exception {
-        for (String change : List.of("account_role = 'MEMBER'", "status = 'BANNED'", "status = 'SLEEP'")) {
+        for (String change : List.of("account_role = 'MEMBER'", "account_role = 'ADMIN'", "status = 'BANNED'",
+            "status = 'SLEEP'")) {
             Login trainer = newTrainer("a");
             change(trainer, "grant", id(), 10, "합성 지급").andExpect(status().isOk());
             jdbc.update("UPDATE user_profiles SET " + change + " WHERE user_id = ?", trainer.userId());
@@ -286,16 +292,69 @@ class TrainerCreditAdminTest {
         Login deleted = newTrainer("a");
         change(deleted, "grant", id(), 10, "합성 지급").andExpect(status().isOk());
         jdbc.update("UPDATE user_profiles SET is_deleted = 1 WHERE user_id = ?", deleted.userId());
+        // 소유자가 아닌 ADMIN 은 직접 위임받았어도, 역할 값만 있어도 트레이너가 아니다.
+        Login delegatedAdmin = newMember("c");
+        as(masterToken, withBody(post("/api/admin/accounts/" + delegatedAdmin.userId() + "/role"),
+            "{\"role\":\"ADMIN\"}")).andExpect(status().isNoContent());
+        Login unverifiedAdmin = newMember("d");
+        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", unverifiedAdmin.userId());
 
-        for (Login account : List.of(sandbox, deleted, newMember("b"), master, new Login(id(), null))) {
+        for (Login account : List.of(sandbox, deleted, newMember("b"), delegatedAdmin, unverifiedAdmin,
+            new Login(id(), null))) {
             expectCode(as(masterToken, get(path(account))), 404, "CREDIT_TRAINER_NOT_FOUND");
             expectCode(as(masterToken, get(path(account) + "/history")), 404, "CREDIT_TRAINER_NOT_FOUND");
             for (String action : List.of("grant", "revoke")) {
                 expectCode(change(account, action, id(), 5, "합성"), 404, "CREDIT_TRAINER_NOT_FOUND");
             }
         }
-        assertThat(read(CREDITS).required("content")).isEmpty();
+        assertThat(read(CREDITS).required("content").findValuesAsText("trainerId")).containsExactly(master.userId());
         assertThat(rows("trainer_credit_accounts")).isOne();
+    }
+
+    /** 소유자 본인은 크레딧을 쓰지 않는다. 여기서 받은 잔액은 소유자가 가르치는 회원들이 함께 쓴다. */
+    @Test
+    void theVerifiedOwnerGrantsAFixedBalanceToTheirOwnTrainerAccount() throws Exception {
+        assertThat(read(path(master)).required("active").asBoolean()).isTrue();
+        assertThat(hold(id(), master)).as("Nothing is given automatically").isFalse();
+
+        String requestId = id();
+        change(master, "grant", requestId, 50, "합성 지급").andExpect(status().isOk())
+            .andExpect(jsonPath("$.changed").value(true))
+            .andExpect(jsonPath("$.adjustment.actorId").value(master.userId()))
+            .andExpect(jsonPath("$.account.trainerId").value(master.userId()))
+            .andExpect(jsonPath("$.account.active").value(true))
+            .andExpect(jsonPath("$.account.available").value(50));
+        change(master, "grant", requestId, 50, "합성 지급").andExpect(status().isOk())
+            .andExpect(jsonPath("$.changed").value(false))
+            .andExpect(jsonPath("$.account.available").value(50));
+
+        assertThat(hold(id(), master)).isTrue();
+        assertThat(hold(id(), master)).isTrue();
+        assertThat(hold(id(), master)).as("The balance is fixed").isFalse();
+        expectCode(change(master, "revoke", id(), 11, "합성 회수"), 409, "CREDIT_INSUFFICIENT");
+        change(master, "revoke", id(), 10, "합성 회수").andExpect(status().isOk());
+
+        assertThat(balance(master)).isEqualTo(new Balance(0, 40, 0));
+        assertThat(read(path(master) + "/history").required("content").findValuesAsText("kind"))
+            .containsExactly("REVOKE", "GRANT");
+        assertThat(jdbc.queryForObject("SELECT account_role FROM user_profiles WHERE user_id = ?", String.class,
+            master.userId())).isEqualTo("ADMIN");
+    }
+
+    /** 소유자의 카카오 계정이 다른 사용자로 옮겨 가면 전 소유자는 역할이 ADMIN 으로 남아 있어도 회수만 된다. */
+    @Test
+    void aFormerOwnerCanOnlyLoseCreditsEvenWithTheAdminRole() throws Exception {
+        Login former = master;
+        CreditFixture.fund(jdbc, former.userId(), 10);
+        jdbc.update("DELETE FROM social_accounts WHERE id = ?", former.socialAccountId());
+        signInMaster();
+        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", former.userId());
+
+        assertThat(read(path(former)).required("active").asBoolean()).isFalse();
+        assertThat(read(path(master)).required("active").asBoolean()).isTrue();
+        expectCode(change(former, "grant", id(), 10, "합성 지급"), 409, "CREDIT_TRAINER_INACTIVE");
+        change(former, "revoke", id(), 10, "합성 회수").andExpect(status().isOk());
+        assertThat(balance(former)).isEqualTo(Balance.of(0));
     }
 
     /** 보관 기간이 지나 지워져도 합계는 남고, 누구의 것이었는지만 사라진다. */

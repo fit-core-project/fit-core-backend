@@ -20,17 +20,22 @@ import com.fitcore.api.domain.trainer.credit.TrainerCreditViews.CreditChangeKind
  * 소유자 화면이 읽고 쓰는 V50 의 SQL. 이력은 추가만 한다.
  *
  * <p>계정과 조인해도 되는 이유: V50 의 FK 가 만들어졌다면 user_id 의 콜레이션이 서로 같다.
+ *
+ * <p>ownerId 는 언제나 지금 확인된 소유자의 ID 다. 역할만으로는 소유자인지 알 수 없으므로 부르는 쪽이 확인해서 넘긴다.
  */
 @Component
 @RequiredArgsConstructor
 class TrainerCreditStore {
+    /** 소유자는 역할이 ADMIN 인 채로 트레이너를 겸한다. 다른 ADMIN 은 트레이너가 아니다. 매개변수는 ownerId 하나다. */
+    private static final String IS_TRAINER = "(p.account_role = 'TRAINER' OR p.user_id = ?)";
     /** 소유자 샌드박스의 합성 계정은 크레딧을 쓰지 않으므로 없는 계정이다. 트레이너였던 계정은 잔액 행이 있으면 나온다. */
     private static final String FROM_ACCOUNTS = " FROM user_profiles p"
         + " LEFT JOIN trainer_credit_accounts c ON c.trainer_id = p.user_id"
         + " WHERE p.is_deleted = 0 AND p.sandbox_owner_id IS NULL"
-        + " AND (p.account_role = 'TRAINER' OR c.trainer_id IS NOT NULL)";
+        + " AND (" + IS_TRAINER + " OR c.trainer_id IS NOT NULL)";
+    /** 매개변수는 ownerId 두 번이다. */
     private static final String SELECT_ACCOUNTS = "SELECT p.user_id, p.nickname,"
-        + " CASE WHEN p.account_role = 'TRAINER' AND p.status = 'ACTIVE' THEN 1 ELSE 0 END AS active_trainer,"
+        + " CASE WHEN " + IS_TRAINER + " AND p.status = 'ACTIVE' THEN 1 ELSE 0 END AS active_trainer,"
         + " COALESCE(c.available, 0) AS available, COALESCE(c.held, 0) AS held, COALESCE(c.spent, 0) AS spent"
         + FROM_ACCOUNTS;
     private static final String SELECT_ADJUSTMENTS = "SELECT adjustment_id, request_id, trainer_id, kind, amount,"
@@ -42,17 +47,17 @@ class TrainerCreditStore {
     record StoredAdjustment(String trainerId, CreditAdjustment adjustment) {
     }
 
-    List<CreditAccount> accounts(int limit, long offset) {
+    List<CreditAccount> accounts(int limit, long offset, String ownerId) {
         return jdbc.query(SELECT_ACCOUNTS + " ORDER BY p.nickname, p.user_id LIMIT ? OFFSET ?",
-            (rs, row) -> account(rs), limit, offset);
+            (rs, row) -> account(rs), ownerId, ownerId, limit, offset);
     }
 
-    long countAccounts() {
-        return count("SELECT COUNT(*)" + FROM_ACCOUNTS);
+    long countAccounts(String ownerId) {
+        return count("SELECT COUNT(*)" + FROM_ACCOUNTS, ownerId);
     }
 
-    Optional<CreditAccount> account(String trainerId) {
-        return jdbc.query(SELECT_ACCOUNTS + " AND p.user_id = ?", (rs, row) -> account(rs), trainerId)
+    Optional<CreditAccount> account(String trainerId, String ownerId) {
+        return jdbc.query(SELECT_ACCOUNTS + " AND p.user_id = ?", (rs, row) -> account(rs), ownerId, ownerId, trainerId)
             .stream().findFirst();
     }
 

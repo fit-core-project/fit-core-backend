@@ -214,7 +214,8 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
         expectSpent(trainer, 100, 20);
         expectSpent(otherTrainer, 100, 0);
 
-        connect(otherTrainer, member);
+        // V38 blocks a new second trainer. Simulate two links that existed before migration.
+        ApprovedLinkFixture.earlierTrainer(jdbc, otherTrainer.id, member.id);
         expectNobodyPays(member);
 
         trainer.call(delete(LINKS + "/{id}", link)).andExpect(status().isNoContent());
