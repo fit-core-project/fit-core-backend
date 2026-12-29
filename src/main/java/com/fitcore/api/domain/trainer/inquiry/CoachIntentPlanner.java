@@ -1,0 +1,149 @@
+package com.fitcore.api.domain.trainer.inquiry;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.List;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
+import com.fitcore.api.global.auth.SandboxPrincipal;
+import com.fitcore.api.global.common.util.SecurityUtils;
+
+/**
+ * 어떤 도구로 답할지 모델에게 고르게 한다. 질문 원문, 대화, 이름, ID 는 받지도 보내지도 않고 아래 두 목록의 낱말만 보낸다.
+ * AI 서버와의 약속은 PLAN.md 에 있다.
+ *
+ * <p>횟수, 금액 예약, 정산은 aiRestClient 에 걸린 PaidAiInterceptor 가 맡는다. 다시 보내지 않으며, 조금이라도 확실하지
+ * 않으면 null 이다. 고른 도구의 권한은 그 도구가 따로 확인한다.
+ */
+@Slf4j
+@Service
+@ConditionalOnProperty(prefix = "fit.trainer", name = {"enabled", "help.enabled"}, havingValue = "true")
+public class CoachIntentPlanner {
+    private static final List<String> CONCEPTS = List.of("PT", "REMAINING", "SCHEDULE", "UNBOOKED", "WORKOUT",
+        "INACTIVE", "ATTENDANCE", "BENCH", "TREND", "PLATEAU", "ENERGY", "DEFICIT", "PROTEIN", "TARGET", "BODY",
+        "GUIDE");
+    /** 계약의 주제 중 하나지만 도구가 아니다. 받아도 보내지 않고, 고를 것이 없으면 null 로 답한다. */
+    private static final String NO_TOOL = "UNKNOWN";
+    private static final List<String> TOPICS = List.of("GUIDE", NO_TOOL, "PT_BALANCE", "PT_UNSCHEDULED", "INACTIVE",
+        "AGENDA", "ATTENDANCE", "WORKOUT_DATES", "BENCH_TREND", "PLATEAU", "CALORIE_DEFICIT", "PROTEIN_GOAL",
+        "BODY_TREND");
+
+    private static final int VERSION = 1;
+    private static final int MAX_BODY = 1024;
+    private static final ObjectReader JSON = JsonMapper.builder().build().reader()
+        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+
+    private final RestClient aiRestClient;
+    private final SecurityUtils securityUtils;
+    private final TrainerAccess access;
+    private final boolean enabled;
+
+    private record Plan(int version, List<String> concepts, List<String> candidates) {
+    }
+
+    /**
+     * @param enabled AI 서버에 이 경로가 생긴 뒤에만 켠다. 경로가 없으면(404) 부를 때마다 예약한 최대 금액이 그대로 차감된다.
+     */
+    CoachIntentPlanner(RestClient aiRestClient, SecurityUtils securityUtils, TrainerAccess access,
+                       @Value("${fit.trainer.help.planner-enabled:false}") boolean enabled) {
+        this.aiRestClient = aiRestClient;
+        this.securityUtils = securityUtils;
+        this.access = access;
+        this.enabled = enabled;
+    }
+
+    /**
+     * 트랜잭션 밖에서 부른다. 안에서 부르면 보내지 않고 null 이다.
+     *
+     * @param concepts   질문에서 찾은 개념. CONCEPTS 에 없는 값이 하나라도 있으면 보내지 않는다.
+     * @param candidates 고를 수 있는 주제. TOPICS 에 없는 값이 하나라도 있으면 보내지 않는다.
+     * @return 모델이 실제로 고른 candidates 중 하나. 고르지 않았거나, 거절됐거나, 확인하지 못했으면 null
+     */
+    public String select(List<String> concepts, List<String> candidates) {
+        if (!enabled) {
+            return null;
+        }
+        Plan plan = new Plan(VERSION, allowed(concepts, CONCEPTS),
+            allowed(candidates, TOPICS).stream().filter(topic -> !NO_TOOL.equals(topic)).toList());
+        if (plan.concepts().isEmpty() || plan.candidates().isEmpty()) {
+            return null;
+        }
+        try {
+            String trainerId = securityUtils.getCurrentUserId();
+            // epoch 를 먼저 읽어야 그 사이의 변경이 무효 쪽으로 처리된다 (TrainerAccess).
+            long epoch = access.epoch(trainerId);
+            access.requireTrainer(trainerId);
+            if (SandboxPrincipal.active()) {
+                return null;
+            }
+            String tool = ask(plan);
+            return access.sameEpoch(trainerId, epoch) ? tool : null;
+        } catch (RuntimeException e) {
+            // 예외 메시지에는 주소나 응답이 섞일 수 있어 종류만 남긴다.
+            return refused(e.getClass().getSimpleName());
+        }
+    }
+
+    /** 정해진 낱말을 정해진 순서로 다시 만든다. 받은 글자, 순서, 중복은 내보내지 않는다. */
+    private static List<String> allowed(List<String> values, List<String> known) {
+        if (values == null || !new HashSet<>(known).containsAll(values)) {
+            return List.of();
+        }
+        return known.stream().filter(values::contains).toList();
+    }
+
+    private String ask(Plan plan) {
+        return aiRestClient.post().uri("/coach-plan")
+            .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_JSON)
+            .body(plan)
+            .exchange((request, response) -> {
+                int status = response.getStatusCode().value();
+                if (status != HttpStatus.OK.value()) {
+                    return refused("STATUS_" + status);
+                }
+                if (!modelRan(request.getHeaders(), response.getHeaders())) {
+                    return refused("RECEIPT");
+                }
+                byte[] body = response.getBody().readNBytes(MAX_BODY + 1);
+                return body.length > MAX_BODY ? refused("SIZE") : chosen(JSON.readTree(body), plan.candidates());
+            });
+    }
+
+    /** 이번 예약으로 모델을 실제로 불렀다는 영수증이 있어야 AI 가 고른 것이다. 금액 정산은 인터셉터가 따로 한다. */
+    private static boolean modelRan(HttpHeaders sent, HttpHeaders received) {
+        List<String> reservation = sent.get(PaidAiInterceptor.RESERVATION_ID_HEADER);
+        return reservation != null && reservation.equals(received.get(PaidAiInterceptor.RESERVATION_ID_HEADER))
+            && List.of("SETTLED").equals(received.get("X-Fitcore-Usage"));
+    }
+
+    /** 후보 하나를 인자 없이 한 번 부른 응답과 정확히 같을 때만 받는다. 돌려주는 값도 받은 글자가 아니라 후보다. */
+    private static String chosen(JsonNode answer, List<String> candidates) throws IOException {
+        for (String tool : candidates) {
+            if (JSON.readTree("{\"version\":%d,\"toolCalls\":[{\"name\":\"%s\",\"arguments\":{}}]}"
+                .formatted(VERSION, tool)).equals(answer)) {
+                return tool;
+            }
+        }
+        return refused("NO_TOOL");
+    }
+
+    private static String refused(String reason) {
+        log.info("event=coach_plan_unavailable reason={}", reason);
+        return null;
+    }
+}
