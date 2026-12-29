@@ -71,7 +71,7 @@ public class SandboxFilter extends OncePerRequestFilter {
         SandboxPrincipal principal;
         try {
             String ownerId = sandbox.requireOwner(login);
-            if (ALLOWED.stream().noneMatch(route -> route.matches(request))) {
+            if (!allows(request)) {
                 throw SandboxException.routeBlocked();
             }
             persona = persona(request);
@@ -82,12 +82,21 @@ public class SandboxFilter extends OncePerRequestFilter {
             return;
         }
 
+        actAs(principal, persona, response);
+        chain.doFilter(request, response);
+    }
+
+    static boolean allows(HttpServletRequest request) {
+        return ALLOWED.stream().anyMatch(route -> route.matches(request));
+    }
+
+    /** 이 요청의 로그인을 합성 계정으로 바꾸고 응답에 알린다. */
+    static void actAs(SandboxPrincipal principal, SandboxPersona persona, HttpServletResponse response) {
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
         SecurityContextHolder.setContext(context);
         response.setHeader(HEADER, persona.name());
-        chain.doFilter(request, response);
     }
 
     /** JwtFilter 는 비동기 재디스패치에서도 소유자 로그인을 다시 넣으므로 이 필터도 다시 실행해야 한다. */
@@ -105,7 +114,7 @@ public class SandboxFilter extends OncePerRequestFilter {
     }
 
     /** 코드와 문구는 SandboxException 의 상수뿐이라 이스케이프할 글자가 없다. */
-    private static void refuse(HttpServletResponse response, SandboxException e) throws IOException {
+    static void refuse(HttpServletResponse response, SandboxException e) throws IOException {
         response.setStatus(e.getStatus().value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());

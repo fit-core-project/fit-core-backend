@@ -143,11 +143,7 @@ public class TokenProvider {
 
     // 3. 토큰을 받아 인증(Authentication) 객체 반환
     public Authentication getAuthentication(String token) {
-        Claims claims = Jwts.parserBuilder()
-            .setSigningKey(key)
-            .build()
-            .parseClaimsJws(token)
-            .getBody();
+        Claims claims = parse(token);
 
         // 1) 토큰에서 이메일 추출
         String email = claims.getSubject();
@@ -162,7 +158,25 @@ public class TokenProvider {
         if (!(tokenUserId instanceof String id) || !id.equals(user.getUserId())) {
             throw new UsernameNotFoundException("토큰의 사용자가 현재 계정과 다릅니다.");
         }
+        return authenticate(claims, user);
+    }
 
+    /** 서명과 만료만 확인한다. 로그인이 아직 유효한지는 보지 않는다. */
+    Claims parse(String token) {
+        return Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token).getBody();
+    }
+
+    /**
+     * 토큰 없이 그 토큰의 로그인이 지금도 유효한지 getAuthentication 과 같은 조건으로 확인한다.
+     * SandboxTokens 가 암호화해 둔 클레임으로만 부른다. 로그인 시각이 없으므로 방금 한 로그인으로 인정되지 않는다.
+     */
+    Authentication recheck(Claims login) {
+        UserProfileEntity user = userRepository.findById(login.get(USER_ID_CLAIM, String.class))
+            .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
+        return authenticate(login, user);
+    }
+
+    private Authentication authenticate(Claims claims, UserProfileEntity user) {
         // 클레임이 없는 기존 토큰은 0 으로 보므로 역할·상태가 바뀐 적 없는 사용자의 로그인은 유지된다.
         long tokenEpoch = claims.get(ACCESS_EPOCH_CLAIM) instanceof Number epoch ? epoch.longValue() : 0L;
         Object tokenSocialAccountId = claims.get(SOCIAL_ACCOUNT_CLAIM);
@@ -180,7 +194,7 @@ public class TokenProvider {
 
     /** 토큰 인증과 로그인 세션 갱신이 함께 쓰는 조건. JwtFilter 가 이 예외를 401 로 바꾼다. */
     private void requireValidLogin(UserProfileEntity user, long epoch, String socialAccountId) {
-        // 샌드박스의 합성 계정은 소유자의 로그인으로만 쓴다. 이 계정의 토큰은 만들지도 받지도 않는다.
+        // 샌드박스의 합성 계정은 소유자의 로그인으로만 쓴다. 보통 토큰은 받지 않는다. SandboxTokens 는 다른 키로 서명한다.
         if (user.getStatus() != UserStatus.ACTIVE || user.getSandboxOwnerId() != null) {
             throw new UsernameNotFoundException("사용자를 찾을 수 없습니다.");
         }

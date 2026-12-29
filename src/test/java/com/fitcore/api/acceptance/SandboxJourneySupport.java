@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -12,6 +13,7 @@ import com.fitcore.api.global.auth.SandboxFilter;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.ResultActions;
@@ -51,6 +53,39 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
         second = new Persona(SandboxPersona.MEMBER_2);
     }
 
+    /** Tokens from POST /enter, for the tests that switch account instead of sending the header. */
+    private final Map<SandboxPersona, String> entered = new ConcurrentHashMap<>();
+
+    /** Overridden to replay the same journeys with a persona's own token and no header. */
+    boolean switchesAccount() {
+        return false;
+    }
+
+    ResultActions enter(Actor actor, String persona) throws Exception {
+        return actor.call(post(SANDBOX + "/enter").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"persona\":\"" + persona + "\"}"));
+    }
+
+    /** Enters as the owner and returns the persona's token. */
+    String personaToken(SandboxPersona key) throws Exception {
+        return body(enter(owner, key.name()).andExpect(status().isOk())).required("accessToken").asText();
+    }
+
+    ResultActions withToken(String token, AbstractMockHttpServletRequestBuilder<?> request) throws Exception {
+        return mvc.perform(request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+            .accept(MediaType.APPLICATION_JSON));
+    }
+
+    /** One token for the whole test, as a screen would use it. */
+    private ResultActions switched(SandboxPersona key, AbstractMockHttpServletRequestBuilder<?> request) throws Exception {
+        String token = entered.get(key);
+        if (token == null) {
+            token = personaToken(key);
+            entered.put(key, token);
+        }
+        return withToken(token, request);
+    }
+
     /** Calls as the owner with the header, so every inherited journey helper also works for a persona. */
     final class Persona extends Actor {
         final SandboxPersona key;
@@ -62,7 +97,7 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
 
         @Override
         ResultActions call(AbstractMockHttpServletRequestBuilder<?> request) throws Exception {
-            return withHeader(owner, key.name(), request);
+            return switchesAccount() ? switched(key, request) : withHeader(owner, key.name(), request);
         }
 
         /** What a leaked or forged login of the synthetic account itself would do. */
@@ -80,7 +115,9 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
         return actor.call(request.header(SandboxFilter.HEADER, value));
     }
 
+    /** A reset ends every token, so the next call of a persona enters again. */
     ResultActions reset() throws Exception {
+        entered.clear();
         return owner.call(post(SANDBOX + "/reset").contentType(MediaType.APPLICATION_JSON)
             .content("{\"confirmed\":true}"));
     }

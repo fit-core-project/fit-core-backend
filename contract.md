@@ -8,7 +8,8 @@ without becoming any real person. Nobody else can see or use it.
 
 ## 1. How it works
 
-- The owner keeps their own login. The JWT never changes and no token is ever issued for a synthetic account.
+- The owner keeps their own login and JWT. The other way in, a short token for one persona without this header, is in
+  `sandbox-enter-contract.md`.
 - One request header selects who a single request acts as. **No header = the real owner.** Leaving the sandbox is
   therefore just "stop sending the header". There is nothing to undo on the server and it cannot fail.
 - The three accounts are ordinary rows with a permanent sandbox marker. They have no social login.
@@ -48,7 +49,7 @@ State:
 Before the first `POST`: `{"ready": false, "personas": []}`. The order is always TRAINER, MEMBER_1, MEMBER_2.
 `nickname` is the current one, so it changes if a persona edits its profile.
 
-There is no switch or exit endpoint. Switching is a different header value and exiting is no header.
+With the header there is no switch or exit endpoint. Switching is a different header value and exiting is no header.
 
 ## 3. The request header
 

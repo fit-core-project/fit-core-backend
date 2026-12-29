@@ -4,7 +4,7 @@ import lombok.Getter;
 
 import org.springframework.http.HttpStatus;
 
-/** 샌드박스 요청 거부. 401 은 쓰지 않는다. 화면이 소유자를 로그아웃시키면 안 된다. */
+/** 샌드박스 요청 거부. 401 은 샌드박스 토큰에만 쓴다. 화면이 소유자를 로그아웃시키면 안 된다. */
 @Getter
 public class SandboxException extends RuntimeException {
     private final HttpStatus status;
@@ -26,6 +26,15 @@ public class SandboxException extends RuntimeException {
 
     public static SandboxException invalidHeader() {
         return new SandboxException(HttpStatus.BAD_REQUEST, "SANDBOX_HEADER_INVALID", "샌드박스 계정을 다시 선택해 주세요.");
+    }
+
+    public static SandboxException headerMixed() {
+        return new SandboxException(HttpStatus.FORBIDDEN, "SANDBOX_HEADER_MIXED", "샌드박스 계정을 한 가지 방법으로만 선택해 주세요.");
+    }
+
+    /** 만료, 소유자의 로그아웃, 초기화 등 이유는 구분해 알리지 않는다. */
+    static SandboxException tokenInvalid() {
+        return new SandboxException(HttpStatus.UNAUTHORIZED, "SANDBOX_TOKEN_INVALID", "샌드박스에 다시 들어가 주세요.");
     }
 
     static SandboxException notReady() {

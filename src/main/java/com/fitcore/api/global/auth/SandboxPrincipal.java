@@ -8,7 +8,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 
 /**
- * 소유자가 샌드박스의 합성 계정으로 보낸 요청 하나의 로그인. SandboxFilter 만 만들고 토큰으로 바뀌지 않는다.
+ * 소유자가 샌드박스의 합성 계정으로 보낸 요청 하나의 로그인. SandboxFilter 와 SandboxTokenFilter 만 로그인으로 넣는다.
  *
  * <p>getUser() 는 합성 계정이라 기록과 역할 확인은 모두 그 계정을 따른다. 소셜 계정이 없으므로 관리자나 소유자 확인은
  * 통과하지 못한다. AI 요청 횟수와 한도도 합성 계정마다 따로다. 금액은 누가 쓰든 같은 원장에서 나간다.
