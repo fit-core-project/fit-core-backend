@@ -45,6 +45,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -191,6 +192,15 @@ class WeightPrescriptionIntegrationTest {
         assertThat(after.get("deloadPercent")).isNull();
         assertThat(after.get("fixed")).isEqualTo(true);
         assertThat(ok(mine(member))).containsExactly(saved);
+    }
+
+    @Test
+    void aPrescriptionLeftWithOnlyAnEndedDeloadIsEmpty() throws Exception {
+        ok(enable(member, null));
+        ok(save(SQUAT, "{\"deloadUntil\":\"2026-12-31\",\"deloadPercent\":10}"));
+        assertThat(as(member, () -> prescriptions.current(SQUAT))).hasSize(KEYS.length);
+        today("2027-01-01");
+        assertThat(as(member, () -> prescriptions.current(SQUAT))).isEmpty();
     }
 
     // ------------------------------------------------------------ 켜는 조건
@@ -365,6 +375,39 @@ class WeightPrescriptionIntegrationTest {
             + " weight_trainer_prescriptions p JOIN weight_trainer_permissions m ON m.permission_id = p.permission_id"
             + " WHERE m.member_id = ?", String.class, member);
         assertThat(left).isEqualTo(revocation == Revocation.TURNED_OFF ? List.of() : List.of("47 50"));
+    }
+
+    /** 부르는 쪽이 오래된 스냅샷을 쥐고 있어도 그 사이 커밋된 철회를 보고, 부르는 쪽 트랜잭션은 그대로 커밋된다. */
+    @ParameterizedTest
+    @EnumSource(value = Revocation.class, names = {"TURNED_OFF", "WORKOUT_SHARE_REVOKED", "SENSITIVE_WITHDRAWN", "DISCONNECTED"})
+    void anOldSnapshotOfTheCallerCannotHideARevocation(Revocation revocation) throws Exception {
+        ok(enable(member, null));
+        ok(save(SQUAT, FULL));
+        TransactionTemplate caller = new TransactionTemplate(transactionManager);
+        caller.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            caller.executeWithoutResult(status -> {
+                String open = "SELECT COUNT(*) FROM weight_trainer_permissions p JOIN trainer_links l ON l.link_id = p.link_id"
+                    + " JOIN trainer_shares s ON s.consent_id = p.share_consent_id AND s.ended_at IS NULL"
+                    + " WHERE l.revoked_at IS NULL AND p.member_id = ?";
+                assertThat(count(open, member)).isEqualTo(1);
+                try {
+                    pool.submit(() -> {
+                        revoke(revocation);
+                        return null;
+                    }).get(20, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                assertThat(count(open, member)).as("부르는 쪽에는 아직 옛 값이 보인다").isEqualTo(1);
+
+                assertThat(as(member, () -> prescriptions.current(SQUAT))).isEmpty();
+                assertThatThrownBy(() -> as(trainer, () -> {
+                    prescriptions.requireTrainerRead(member);
+                    return null;
+                })).isInstanceOf(ResponseStatusException.class);
+            });
+        }
     }
 
     /** 잠금을 끝내 얻지 못하면 500 이 아니라 다시 보낼 수 있는 409 이고, 저장된 것은 그대로다. */

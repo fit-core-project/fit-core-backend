@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.fitcore.api.domain.weight.trainer.WeightPrescriptionDtos.Prescription;
 import com.fitcore.api.domain.weight.trainer.WeightPrescriptionDtos.PrescriptionRequest;
@@ -33,12 +35,14 @@ public class WeightPrescriptionService {
     private final WeightPrescriptionStore store;
     private Clock clock = Clock.systemUTC();
 
-    // ---- 다른 모듈이 쓰는 창구 ----
+    // ---- 다른 모듈이 쓰는 창구. 부르는 쪽 트랜잭션을 잠시 벗어나 확인한다. 그 안에서 보면 오래된 스냅샷이 방금 커밋된 철회를
+    // 가릴 수 있고, 공유 확인이 실패했을 때 부르는 쪽의 저장까지 되돌아간다. ----
 
     /**
      * 로그인한 회원에게 지금 적용되는 처방. 키는 처방 응답과 같고, 정하지 않은 값은 null 이다. 켠 허락이 없거나 유효하지
      * 않거나 이 운동의 처방이 없으면 빈 Map 이다. 지난 디로드는 뺀다. 결과를 저장해 두고 쓰지 않는다.
      */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Map<String, Object> current(String exerciseId) {
         if (exerciseId == null) {
             return Map.of();
@@ -46,13 +50,14 @@ public class WeightPrescriptionService {
         LocalDate today = LocalDate.now(clock.withZone(KST));
         return permissions.own()
             .flatMap(permission -> store.prescription(permission.id(), exerciseId))
-            .map(prescription -> prescription.on(today).toMap())
+            .map(prescription -> prescription.on(today)).filter(Prescription::useful).map(Prescription::toMap)
             .orElse(Map.of());
     }
 
     /**
      * 로그인한 사람이 지금 이 회원의 중량 기록을 볼 수 있는 트레이너가 아니면 404 예외. 기록을 읽기 바로 전에 요청마다 부른다.
      */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void requireTrainerRead(String memberId) {
         permissions.requireTrainer(memberId);
     }

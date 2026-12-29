@@ -53,8 +53,9 @@ Errors use the existing `ErrorResponse`. Every response is `Cache-Control: no-st
 - `deloadPercent` is only stored here. The orchestrator reads 10 as "10% lighter". Without `deloadUntil` it has no end date and
   is returned until the trainer changes or deletes it.
 - `requireTrainerRead(memberId)` throws a 404 `ResponseStatusException`. Call it immediately before every read.
-- Call both outside a read-only or REPEATABLE READ transaction. The share check may record that a share ended, and an old
-  snapshot can hide a revocation that was just committed.
+- Both suspend the caller's transaction, so they see a revocation that was just committed and cannot roll back the caller's
+  work. They do not see the caller's own uncommitted changes. Inside an open transaction they need a second database
+  connection, so prefer to call them before opening one.
 
 Still to do centrally:
 
@@ -62,8 +63,13 @@ Still to do centrally:
       until then. The reset itself already removes both, through the foreign key from `trainer_links`.
 - [ ] `SandboxFilter.ALLOWED`: add `/api/weight/**`. Until then every sandbox request to these routes is blocked.
 - [ ] IDs for the frontend: see section 4.
+- [ ] Before trainers can read feedback: this permission also opens `pain`, `formIssue` and the free-text `reason`, but the
+      SENSITIVE and sharing notices tell members that pain and memos are not sent. Show a separate notice, or leave those
+      fields out of the trainer response.
+- [ ] Deletion cleanup: after a link ends or a consent is withdrawn, access is closed but the prescriptions and notes stay
+      stored until the member turns sharing off or on again, or the link or an account is deleted.
 - [ ] Release V30, V31 and V32 together. Flyway rejects a lower version that arrives after a higher one.
-- [ ] Run the lock tests on MariaDB. Only H2 was used here, and it does not reproduce InnoDB deadlocks.
+- [ ] Run V31 and the lock tests on MariaDB. Only H2 was used here, and it does not reproduce InnoDB deadlocks.
 
 ## 4. Open question: how clients get the IDs
 
