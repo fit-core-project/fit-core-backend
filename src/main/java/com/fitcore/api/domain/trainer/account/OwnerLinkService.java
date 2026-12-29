@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.springframework.dao.DataIntegrityViolationException;
@@ -39,6 +40,8 @@ import com.fitcore.api.global.auth.PrincipalDetails;
 public class OwnerLinkService {
     /** 응답에 나가는 순서이기도 하다. */
     private static final List<String> PROVIDERS = List.of("google", "kakao", "naver");
+    /** 이메일 로그인의 제공자 이름. 고유 ID 는 소문자로 바꾼 주소다. 메일로 확인하므로 소셜 티켓으로는 연결하지 않는다. */
+    public static final String EMAIL = "email";
 
     private final OwnerLinkTickets tickets;
     private final OwnerLinkStore store;
@@ -55,6 +58,10 @@ public class OwnerLinkService {
      */
     public record Providers(
         List<String> providers, String currentProvider, List<String> linkedProviders, boolean owner) {
+    }
+
+    /** 연결을 시작한 로그인. 확정할 때 같은 로그인인지, 그 사이 계정이 바뀌지 않았는지 확인하는 데 쓴다. */
+    public record Requester(String userId, String socialAccountId, long epoch) {
     }
 
     /** @param marker 세션에 두는 값. 티켓으로는 쓸 수 없다. */
@@ -77,13 +84,8 @@ public class OwnerLinkService {
     public String start(Authentication authentication, String provider) {
         PrincipalDetails login = requireFreshLogin(authentication);
         requireSupported(provider);
-        AccountSnapshot account = requireActive(login);
-        List<Social> socials = store.findSocials(account.userId());
-        requireLinkedLogin(socials, login);
-        if (linked(socials, provider)) {
-            throw AccountAccessException.invalidState();
-        }
-        return tickets.issue(provider, account.userId(), account.epoch(), login.getSocialAccountId());
+        Requester requester = requireLinkable(login, provider);
+        return tickets.issue(provider, requester.userId(), requester.epoch(), requester.socialAccountId());
     }
 
     /** 티켓을 가진 브라우저가 소셜 로그인을 시작한다. 티켓은 다시 열 수 없다. */
@@ -102,9 +104,48 @@ public class OwnerLinkService {
     public void confirm(Authentication authentication, String provider, String rawTicket) {
         PrincipalDetails login = requireFreshLogin(authentication);
         requireSupported(provider);
+        OwnerLinkTickets.Ticket ticket =
+            tickets.take(rawTicket, provider, login.getUser().getUserId(), login.getSocialAccountId());
+        link(login, provider, ticket.subject(), ticket.epoch());
+    }
+
+    /** 이 계정에 연결된 이메일 로그인의 주소. 없으면 비어 있다. */
+    @Transactional(readOnly = true)
+    public Optional<String> linkedEmail(Authentication authentication) {
+        return store.findSocials(requireActive(requireLogin(authentication)).userId()).stream()
+            .filter(social -> EMAIL.equals(social.provider())).map(Social::subject).findFirst();
+    }
+
+    /** 이메일 로그인을 연결할 수 있는 방금 한 로그인인지 확인한다. 이미 이메일 로그인이 있으면 거부한다. */
+    @Transactional(readOnly = true)
+    public Requester requireEmailLinkable(Authentication authentication) {
+        return requireLinkable(requireFreshLogin(authentication), EMAIL);
+    }
+
+    /**
+     * 메일함을 방금 확인한 주소를 소셜 로그인과 똑같은 조건으로 연결한다. 비밀번호는 부르는 쪽이 같은 트랜잭션에서 정한다.
+     *
+     * @param email 확인이 끝난 주소. 요청에서 받은 값을 그대로 넘기면 안 된다.
+     * @param epoch 연결을 시작할 때의 계정 epoch
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void linkVerifiedEmail(Authentication authentication, String email, long epoch) {
+        link(requireFreshLogin(authentication), EMAIL, email, epoch);
+    }
+
+    private Requester requireLinkable(PrincipalDetails login, String provider) {
+        AccountSnapshot account = requireActive(login);
+        List<Social> socials = store.findSocials(account.userId());
+        requireLinkedLogin(socials, login);
+        if (linked(socials, provider)) {
+            throw AccountAccessException.invalidState();
+        }
+        return new Requester(account.userId(), login.getSocialAccountId(), account.epoch());
+    }
+
+    /** 지금 로그인과 연결할 로그인의 확인이 모두 끝난 다음 부른다. */
+    private void link(PrincipalDetails login, String provider, String subject, long epoch) {
         String targetId = login.getUser().getUserId();
-        OwnerLinkTickets.Ticket ticket = tickets.take(rawTicket, provider, targetId, login.getSocialAccountId());
-        String subject = ticket.subject();
         String sourceId = accounts.findSocialIdentity(provider, subject).map(SocialIdentity::userId).orElse(null);
 
         // 다른 모듈과 같은 순서(ID 순)로 사용자 행을 잠근 다음 소셜 행을 잠근다.
@@ -114,7 +155,7 @@ public class OwnerLinkService {
         AccountSnapshot target = locked.get(targetId);
         List<Social> targetSocials = store.lockSocials(targetId);
 
-        if (target == null || !target.active() || target.epoch() != ticket.epoch()) {
+        if (target == null || !target.active() || target.epoch() != epoch) {
             throw AccountAccessException.invalidState();
         }
         requireLinkedLogin(targetSocials, login);
@@ -138,6 +179,16 @@ public class OwnerLinkService {
     public void unlink(Authentication authentication, String provider) {
         PrincipalDetails login = requireFreshLogin(authentication);
         requireSupported(provider);
+        unlink(login, provider);
+    }
+
+    /** 이메일 로그인을 해제한다. 조건은 소셜 로그인과 같고 비밀번호 해시도 함께 지워진다. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void unlinkEmail(Authentication authentication) {
+        unlink(requireFreshLogin(authentication), EMAIL);
+    }
+
+    private void unlink(PrincipalDetails login, String provider) {
         String userId = login.getUser().getUserId();
         PtSessionLocks.acquire(() -> accounts.lock(userId)).filter(AccountSnapshot::active)
             .orElseThrow(AccountAccessException::denied);

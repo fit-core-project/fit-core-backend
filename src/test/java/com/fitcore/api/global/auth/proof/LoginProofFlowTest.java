@@ -66,6 +66,7 @@ import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCo
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AccessTokenResponse;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
@@ -77,6 +78,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.email.SocialSignupSession;
+import com.fitcore.api.global.auth.email.SocialSignups;
 import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
 import com.fitcore.api.infrastructure.oauth.service.CustomOAuth2UserService;
 
@@ -106,6 +109,11 @@ class LoginProofFlowTest {
     private LoggingSystem logging;
     @Autowired
     private Exchange exchange;
+    @Autowired
+    private SocialSignups signups;
+    /** 이 테스트가 볼 것은 가입 다음 단계라 초대는 무엇이든 받아 준다. */
+    @TestBean(name = "signupInvitation")
+    private Object invitation;
     @LocalServerPort
     private int port;
     @Value("${jwt.secret}")
@@ -118,6 +126,15 @@ class LoginProofFlowTest {
         String jwt() {
             return authorization.substring("Bearer ".length());
         }
+    }
+
+    public static class AnyInvitation {
+        public void claim(String code, String userId) {
+        }
+    }
+
+    static Object invitation() {
+        return new AnyInvitation();
     }
 
     static class Exchange implements HttpRequestHandler {
@@ -363,6 +380,9 @@ class LoginProofFlowTest {
     /** 인증 요청 → 제공자 콜백 → 프론트로 돌려보내는 주소. */
     private String socialLogin(String mode) throws Exception {
         MockHttpSession session = new MockHttpSession();
+        // 매번 처음 온 사람이라 초대 가입으로 시작한다.
+        String ticket = signups.issue("kakao", "synthetic");
+        SocialSignupSession.start(session, signups.open(ticket).orElseThrow().marker());
         String authorization = mockMvc.perform(get("/oauth2/authorization/kakao").session(session))
             .andReturn().getResponse().getRedirectedUrl();
         String state = UriComponentsBuilder.fromUriString(authorization).build(true).getQueryParams().getFirst("state");

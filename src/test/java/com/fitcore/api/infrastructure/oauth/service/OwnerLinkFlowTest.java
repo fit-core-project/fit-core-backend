@@ -57,6 +57,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -99,6 +101,8 @@ class OwnerLinkFlowTest {
     private TokenProvider tokenProvider;
     @Autowired
     private ClientRegistrationRepository registrations;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private final ObjectMapper json = new ObjectMapper();
 
@@ -696,9 +700,11 @@ class OwnerLinkFlowTest {
             }
         };
         service.setOwnerLinks(ownerLinks);
+        InvitedLogin.prepare(service, provider, session);
         Instant now = Instant.now();
-        return service.loadUser(new OAuth2UserRequest(registrations.findByRegistrationId(provider),
-            new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "synthetic", now, now.plusSeconds(60))));
+        OAuth2UserRequest userRequest = new OAuth2UserRequest(registrations.findByRegistrationId(provider),
+            new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "synthetic", now, now.plusSeconds(60)));
+        return new TransactionTemplate(transactionManager).execute(status -> service.loadUser(userRequest));
     }
 
     private void setClock(Clock clock) {

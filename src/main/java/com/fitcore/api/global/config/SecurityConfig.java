@@ -35,6 +35,7 @@ import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxEntry;
 import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
 import com.fitcore.api.global.auth.SandboxFilter;
 import com.fitcore.api.global.auth.SandboxTokenFilter;
+import com.fitcore.api.global.auth.email.SocialSignupSession;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.OAuth2FailureHandler;
 import com.fitcore.api.global.auth.jwt.OAuth2SuccessHandler;
@@ -91,6 +92,13 @@ public class SecurityConfig {
                 // 액세스 토큰이 만료된 뒤에 부른다. 쿠키의 갱신 값과 Origin 을 컨트롤러가 확인한다.
                 .requestMatchers(HttpMethod.POST,
                     "/api/v1/auth/session/refresh", "/api/v1/auth/session/logout").permitAll()
+                // 가입·로그인·재설정은 로그인하기 전에 부른다. 메일 코드, 비밀번호, 티켓을 서비스가 확인한다. 연결은 로그인이 필요하다.
+                .requestMatchers(HttpMethod.POST,
+                    "/api/v1/auth/email/signup/start", "/api/v1/auth/email/signup/complete",
+                    "/api/v1/auth/email/login",
+                    "/api/v1/auth/email/password/forgot", "/api/v1/auth/email/password/reset",
+                    "/api/v1/auth/email/social-signup/{provider}/start",
+                    "/api/v1/auth/email/social-signup/open").permitAll()
                 .requestMatchers("/",
                     "/api/health",
                     "/api/ai/health",
@@ -120,6 +128,8 @@ public class SecurityConfig {
             );
             http.addFilterBefore(
                 new OwnerLinkSession.AuthorizationFilter(), OAuth2AuthorizationRequestRedirectFilter.class);
+            http.addFilterBefore(
+                new SocialSignupSession.AuthorizationFilter(), OAuth2AuthorizationRequestRedirectFilter.class);
         }
 
         http

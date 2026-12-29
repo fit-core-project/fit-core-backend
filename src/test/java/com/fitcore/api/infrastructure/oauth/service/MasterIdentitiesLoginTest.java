@@ -348,6 +348,7 @@ class MasterIdentitiesLoginTest {
                 };
             }
         };
+        InvitedLogin.prepare(service, provider, request.getSession());
         return (PrincipalDetails) new TransactionTemplate(transactionManager)
             .execute(status -> service.loadUser(userRequest(provider)));
     }
