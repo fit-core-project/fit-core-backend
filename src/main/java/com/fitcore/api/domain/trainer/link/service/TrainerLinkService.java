@@ -231,7 +231,7 @@ public class TrainerLinkService {
                 && !invite.getTrainerId().equals(memberId)
                 && trainerAccess.activeTrainer(invite.getTrainerId())
                 && trainerAccess.epoch(invite.getTrainerId()) == invite.getTrainerEpoch();
-        if (!acceptable) throw notFound();
+        if (!acceptable || trainerAccess.separatedBySandbox(invite.getTrainerId(), memberId)) throw notFound();
     }
 
     /** Holds the approved link until commit, so a disconnect happens either wholly before this accept or after it. */

@@ -25,6 +25,7 @@ import org.hibernate.type.SqlTypes;
 
 import com.fitcore.api.domain.routine.dto.Doms;
 import com.fitcore.api.domain.trainer.account.AccountRole;
+import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.dto.BodyComposition;
 import com.fitcore.api.domain.user.dto.PainAreas;
 import com.fitcore.api.domain.user.dto.StrengthBaseline;
@@ -152,6 +153,14 @@ public class UserProfileEntity extends BaseDeleteEntity {
     @Column(name = "min_token_epoch", nullable = false, insertable = false, updatable = false)
     private long minTokenEpoch;
 
+    // --- 소유자 샌드박스의 합성 계정 표시 (V28). 실제 계정은 둘 다 null 이고 읽기 전용이다. ---
+    @Column(name = "sandbox_owner_id", length = 36, columnDefinition = "CHAR(36)", insertable = false, updatable = false)
+    private String sandboxOwnerId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "sandbox_persona", length = 16, insertable = false, updatable = false)
+    private SandboxPersona sandboxPersona;
+
     @Builder
     public UserProfileEntity(
         String email, String name, String nickname, String profileImageUrl,
@@ -242,6 +251,27 @@ public class UserProfileEntity extends BaseDeleteEntity {
         this.markAsDeleted(ip);
         // 이메일은 unique 제약이 있어 같은 소셜 계정으로 재가입할 수 있도록 익명화한다.
         this.email = "withdrawn+" + this.userId + "@withdrawn.fitcore.invalid";
+        clearPersonalFields();
+    }
+
+    /** 샌드박스 합성 계정의 처음 상태. 만들 때와 초기화할 때 같이 쓴다. 지어낸 신체·건강 정보는 넣지 않는다. */
+    public void restoreSandboxProfile(String nickname) {
+        if (this.userId != null && this.sandboxOwnerId == null) {
+            throw new IllegalStateException("Only sandbox accounts can be restored.");
+        }
+        clearPersonalFields();
+        this.nickname = nickname;
+        this.goalType = null;
+        this.splitType = SplitType.fullBody;
+        this.splitLabel = null;
+        this.experienceLevel = ExperienceLevel.beginner;
+        this.trainingDaysPerWeek = null;
+        this.timeAvailable = null;
+        applyPreferenceDefaults();
+        this.profileVersion = 1;
+    }
+
+    private void clearPersonalFields() {
         this.name = null;
         this.nickname = null;
         this.profileImageUrl = null;

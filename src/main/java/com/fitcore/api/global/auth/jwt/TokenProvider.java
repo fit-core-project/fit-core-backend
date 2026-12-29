@@ -107,6 +107,8 @@ public class TokenProvider {
         // @SoftDelete로 탈퇴(삭제)한 사용자는 조회되지 않으므로, 만료 전 토큰이라도 여기서 거부된다.
         UserProfileEntity user = userRepository.findByEmail(email)
             .filter(account -> account.getStatus() == UserStatus.ACTIVE)
+            // 샌드박스의 합성 계정은 소유자의 로그인으로만 쓴다. 이 계정의 토큰은 만들지도 받지도 않는다.
+            .filter(account -> account.getSandboxOwnerId() == null)
             .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
 
         // 모든 토큰은 발급 당시의 회원 ID가 있어야 하고 현재 계정과 같아야 한다 (탈퇴 후 재가입한 새 계정으로 넘어가지 않게).

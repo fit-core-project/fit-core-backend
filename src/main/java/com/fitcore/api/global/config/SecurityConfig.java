@@ -31,6 +31,8 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
+import com.fitcore.api.global.auth.SandboxFilter;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.OAuth2FailureHandler;
 import com.fitcore.api.global.auth.jwt.OAuth2SuccessHandler;
@@ -46,6 +48,7 @@ public class SecurityConfig {
     private final OAuth2SuccessHandler oAuth2SuccessHandler;
     private final TokenProvider tokenProvider;
     private final TrainerAccess trainerAccess;
+    private final OwnerSandboxService ownerSandboxService;
     private final ObjectProvider<ClientRegistrationRepository> clientRegistrationRepositoryProvider;
 
     @Value("${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}")
@@ -76,6 +79,10 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**", "/api/dev/**")
                 .access((authentication, context) ->
                     new AuthorizationDecision(trainerAccess.activeAdmin(authentication.get())))
+                // 위임받은 관리자도 들어올 수 없다.
+                .requestMatchers("/api/v1/admin/**")
+                .access((authentication, context) ->
+                    new AuthorizationDecision(trainerAccess.activeOwner(authentication.get())))
                 // 최상위 폼 제출이라 토큰을 실을 수 없다. 한 번 쓰는 티켓을 컨트롤러가 확인한다.
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/owner-link/open").permitAll()
                 .requestMatchers("/",
@@ -111,7 +118,9 @@ public class SecurityConfig {
 
         http
             // JWT 필터 추가
-            .addFilterBefore(new JwtFilter(tokenProvider), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(new JwtFilter(tokenProvider), UsernamePasswordAuthenticationFilter.class)
+            // 실제 로그인을 확인한 뒤에만 합성 계정으로 바꾼다. 경로별 권한은 바뀐 계정으로 확인한다.
+            .addFilterAfter(new SandboxFilter(ownerSandboxService), JwtFilter.class);
 
         return http.build();
     }
@@ -126,9 +135,10 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
-        configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "Set-Cookie"));
+        configuration.setAllowedHeaders(Arrays.asList(
+            "Authorization", "Content-Type", "Set-Cookie", SandboxFilter.HEADER));
         configuration.setAllowCredentials(true);
-        configuration.setExposedHeaders(List.of("Retry-After"));
+        configuration.setExposedHeaders(List.of("Retry-After", SandboxFilter.HEADER));
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

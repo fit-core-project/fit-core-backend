@@ -35,11 +35,14 @@ class MembershipStore {
         + " JOIN user_profiles t ON t.user_id = m.trainer_id"
         + " JOIN user_profiles u ON u.user_id = m.member_id"
         + " LEFT JOIN trainer_links l ON l.link_id = m.link_id";
+    /** 둘 다 실제 계정이거나 같은 소유자의 샌드박스 계정이다. */
+    private static final String SAME_SANDBOX = "(t.sandbox_owner_id = u.sandbox_owner_id"
+        + " OR (t.sandbox_owner_id IS NULL AND u.sandbox_owner_id IS NULL))";
     /** 신청 이후 어느 쪽도 역할·상태가 바뀌지 않았다. */
     private static final String ACCOUNTS_VALID =
         "t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER' AND t.access_epoch = m.trainer_epoch"
             + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER'"
-            + " AND u.access_epoch = m.member_epoch"
+            + " AND u.access_epoch = m.member_epoch AND " + SAME_SANDBOX
             + " AND EXISTS (SELECT 1 FROM trainer_privacy_consents pc WHERE pc.user_id = m.member_id"
             + " AND pc.purpose = 'SERVICE' AND pc.granted = 1 AND pc.access_epoch = m.member_epoch"
             + " AND pc.notice_version = '" + ConsentPurpose.SERVICE.version() + "')";
@@ -139,10 +142,15 @@ class MembershipStore {
 
     // ---- 참여 코드 ----
 
-    /** 이 코드를 쓸 수 있는 트레이너, 또는 이 회원이 이미 이 코드로 신청한 트레이너 */
+    /**
+     * 이 코드를 쓸 수 있는 트레이너, 또는 이 회원이 이미 이 코드로 신청한 트레이너.
+     * 샌드박스와 실제 계정 사이의 코드는 없는 코드와 똑같이 처리한다.
+     */
     Optional<String> trainerOfCode(String codeHash, String memberId) {
         MapSqlParameterSource params = new MapSqlParameterSource("hash", codeHash).addValue("memberId", memberId);
-        return jdbc.queryForList("SELECT trainer_id FROM trainer_member_codes WHERE code_hash = :hash",
+        return jdbc.queryForList("SELECT c.trainer_id FROM trainer_member_codes c"
+                    + " JOIN user_profiles t ON t.user_id = c.trainer_id JOIN user_profiles u ON u.user_id = :memberId"
+                    + " WHERE c.code_hash = :hash AND " + SAME_SANDBOX,
                 params, String.class).stream().findFirst()
             .or(() -> jdbc.queryForList("SELECT trainer_id FROM trainer_memberships"
                 + " WHERE code_hash = :hash AND member_id = :memberId", params, String.class).stream().findFirst());

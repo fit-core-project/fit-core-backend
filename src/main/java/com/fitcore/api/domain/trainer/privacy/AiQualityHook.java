@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.routine.dto.RoutineBlock;
+import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
@@ -84,7 +85,9 @@ public class AiQualityHook implements DisposableBean {
         }
         LocalDate day = LocalDate.now(PrivacyPolicy.KST);
         StatusReasonCode reason = code == null ? StatusReasonCode.unknown_ai_error : code;
-        submit(() -> saveCall(userId, feature, outcome, reason, LatencyBucket.of(latencyMs), day));
+        // 샌드박스의 합성 계정들은 소유자 한 사람이다. 따로 세면 최소 집단 기준이 실제보다 많은 사람으로 채워진다.
+        String person = SandboxPrincipal.payer(userId);
+        submit(() -> saveCall(person, feature, outcome, reason, LatencyBucket.of(latencyMs), day));
     }
 
     /**
@@ -107,7 +110,8 @@ public class AiQualityHook implements DisposableBean {
     }
 
     private void capture(String userId, AiFeature feature, Supplier<Set<CorrectionType>> classify) {
-        if (skip(userId) || feature == null) return;
+        // 합성 계정의 수정은 실제 회원의 수정 유형에 섞지 않는다.
+        if (skip(userId) || feature == null || SandboxPrincipal.active()) return;
         try {
             Instant occurredAt = Instant.now();
             String subject = currentSubject(userId);

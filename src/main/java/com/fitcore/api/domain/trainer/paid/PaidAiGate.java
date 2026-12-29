@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
@@ -107,9 +108,10 @@ public class PaidAiGate {
         return ledger.configured() && USABLE_TOKEN.matcher(internalToken).matches();
     }
 
+    /** 샌드박스의 합성 계정으로 쓴 AI 도 실제 소유자의 사용량이다. 계정을 바꾸거나 초기화해도 한도가 늘지 않는다. */
     private String currentUserId() {
         try {
-            return securityUtils.getCurrentUserId();
+            return SandboxPrincipal.payer(securityUtils.getCurrentUserId());
         } catch (IllegalStateException e) {
             return null; // 로그인 정보가 없는 스레드
         }

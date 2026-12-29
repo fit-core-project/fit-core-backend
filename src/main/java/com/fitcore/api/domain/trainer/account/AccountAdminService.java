@@ -2,6 +2,8 @@ package com.fitcore.api.domain.trainer.account;
 
 import lombok.RequiredArgsConstructor;
 
+import java.util.Optional;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -101,7 +103,7 @@ public class AccountAdminService {
     @Transactional(readOnly = true)
     public Capacity capacity(String actorId, String accountId) {
         trainerAccess.requireAdmin(actorId);
-        AccountSnapshot account = accounts.find(accountId).orElseThrow(AccountAccessException::accountNotFound);
+        AccountSnapshot account = realAccount(accounts.find(accountId));
         if (account.role() != AccountRole.TRAINER) {
             throw AccountAccessException.invalidState();
         }
@@ -192,7 +194,7 @@ public class AccountAdminService {
         if (actorId.equals(accountId)) {
             throw AccountAccessException.selfAction();
         }
-        AccountSnapshot target = accounts.lock(accountId).orElseThrow(AccountAccessException::accountNotFound);
+        AccountSnapshot target = realAccount(accounts.lock(accountId));
         accounts.lock(actorId);
         trainerAccess.requireAdmin(actorId);
         // DB collation 에 따라 대소문자가 다른 ID 로도 본인 행이 잠길 수 있다.
@@ -207,6 +209,12 @@ public class AccountAdminService {
             throw AccountAccessException.invalidState();
         }
         return target;
+    }
+
+    /** 소유자 샌드박스의 합성 계정은 샌드박스에서만 다룬다. 여기서는 없는 계정이다. */
+    private AccountSnapshot realAccount(Optional<AccountSnapshot> account) {
+        return account.filter(found -> accounts.sandboxOwner(found.userId()).isEmpty())
+            .orElseThrow(AccountAccessException::accountNotFound);
     }
 
     private AdminActionResponse change(

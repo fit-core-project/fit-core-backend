@@ -1,0 +1,58 @@
+package com.fitcore.api.domain.trainer.sandbox;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+
+import com.fitcore.api.domain.user.purge.WithdrawnUserDataPurger;
+
+/** 새 표가 생기면 초기화가 지울지 남길지 정해야 한다. 정하지 않으면 여기서 실패한다. */
+@SpringBootTest
+@ActiveProfiles("test")
+class SandboxResetCoverageTest {
+    /** 지워지는 표의 FK 로 함께 지워진다. */
+    private static final Set<String> CHILDREN = Set.of(
+        "trainer_shares", "trainer_privacy_corrections", "trainer_coaching_schedule_days");
+    /** 초기화가 절대 지우지 않는다. */
+    private static final Set<String> KEPT = Set.of(
+        // 계정과 로그인, 관리 이력
+        "user_profiles", "social_accounts", "account_audit_logs",
+        // 실제 AI 사용량과 금액
+        "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
+        // 사용자를 가리키지 않는 집계와 기준 자료
+        "trainer_privacy_ai_daily", "trainer_privacy_ai_contributors", "trainer_privacy_reports",
+        "exercise_tier", "flyway_schema_history");
+
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private WithdrawnUserDataPurger purger;
+
+    @Test
+    void everyTableIsEitherResetOrKnowinglyKept() {
+        Set<String> cleared = new HashSet<>(purger.deleteRecords(UUID.randomUUID().toString()).keySet());
+        cleared.addAll(OwnerSandboxStore.CASCADING_RECORDS.stream().map(Map.Entry::getKey).toList());
+        cleared.addAll(CHILDREN);
+        assertThat(cleared).doesNotContainAnyElementsOf(KEPT);
+
+        Set<String> known = new HashSet<>(cleared);
+        known.addAll(KEPT);
+        List<String> tables = jdbc.queryForList("SELECT LOWER(table_name) FROM information_schema.tables"
+            + " WHERE table_schema = 'PUBLIC' AND table_type = 'BASE TABLE'", String.class);
+        assertThat(tables).containsExactlyInAnyOrderElementsOf(known);
+        assertThat(jdbc.queryForList("SELECT DISTINCT LOWER(child.table_name)"
+            + " FROM information_schema.referential_constraints r"
+            + " JOIN information_schema.table_constraints child ON child.constraint_name = r.constraint_name"
+            + " WHERE r.delete_rule = 'CASCADE'", String.class)).containsAll(CHILDREN);
+    }
+}
