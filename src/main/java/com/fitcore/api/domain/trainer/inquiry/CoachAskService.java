@@ -259,7 +259,7 @@ public class CoachAskService {
         }
         var terms = CoachLexemes.read(dated);
         if (firstEnabled && terms.isEmpty()) {
-            terms = CoachFirstPlanner.project(dated, last != null);
+            terms = CoachFirstPlanner.terms(dated, last != null);
             dated = String.join(" ", terms);
         }
         final var grounded = terms;

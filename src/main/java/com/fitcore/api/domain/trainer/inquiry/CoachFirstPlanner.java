@@ -115,7 +115,7 @@ class CoachFirstPlanner {
             Turn now = last != null ? turn(last, period == null ? last.usual() : period)
                 : before.isEmpty() ? NOTHING_BEFORE : before.getLast();
             List<String> exact = CoachLexemes.read(dated);
-            List<String> terms = exact.isEmpty() ? project(dated, !Topic.UNKNOWN.name().equals(now.topic())) : exact;
+            List<String> terms = terms(dated, !Topic.UNKNOWN.name().equals(now.topic()));
             if (terms.isEmpty() || terms.size() > MAX_TERMS) return done("UNREADABLE", null, 0, turns);
             sent = terms.size();
 
@@ -133,6 +133,19 @@ class CoachFirstPlanner {
             // 예외에는 주소, 응답, 받은 값이 섞일 수 있어 남기지 않는다.
             return done("UNAVAILABLE", null, sent, turns);
         }
+    }
+
+    /**
+     * 이 질문으로 보내는 낱말. 받은 도구가 질문에 근거가 있는지 볼 때도 같은 낱말을 써야 한다. continues 는 앞에서 답한 주제가
+     * 있는지다.
+     */
+    static List<String> terms(String dated, boolean continues) {
+        List<String> exact = CoachLexemes.read(dated);
+        if (!exact.isEmpty()) return exact;
+        var projected = project(dated, continues);
+        if (!projected.isEmpty()) return projected;
+        var spoken = CoachSpeech.parse(dated, continues);
+        return !spoken.isEmpty() && spoken.size() <= MAX_TERMS && VOCABULARY.containsAll(spoken) ? spoken : List.of();
     }
 
     /** 정해진 갈래 이름과 개수만 남긴다. */
@@ -230,13 +243,14 @@ class CoachFirstPlanner {
     /** 받침이 ㅆ 인 글자. 지난 일을 말하는 어미다. */
     private static final String PAST = IntStream.rangeClosed('가', '힣').filter(each -> (each - '가') % 28 == 20)
         .mapToObj(Character::toString).collect(Collectors.joining("", "[", "]"));
+    private static final Pattern HEARSAY = Pattern.compile("(" + PAST + "|없)다(?:는데|던데)");
 
     /** 뒤에 할 말이 더 있는 어절. 문장에서 이 앞은 묻는 것이 아니라 사정이다. */
     private static final Pattern LINKED = Pattern.compile("(?:(?:[는은인운한던]데(?:도|요)?|니까|[아어해돼여워와려져라]서|느라고?|지만|길래|더니|"
         + PAST + "고)|때문에|덕분에|탓에)$");
     /** 다음 말을 꾸미지 않고 끝나거나 이어지는 용언. 꾸미는 꼴은 회원을 거르는 조건일 수 있어 넣지 않는다. */
     private static final Pattern PREDICATE = Pattern.compile(LINKED.pattern() + "|" + PAST + "(?!던)|(?:려고|려면|으면|하면|되면|다면|하고|되고|한다"
-        + "|된다|니다|세요|[어아해돼네군까]요|나요|[는은인한된던]가요?|거든|더라고?|면서|도록|[는을할될]지|[을할될]까|하지|하게|해야|돼야)$");
+        + "|된다|니다|세요|[어아해돼네군까]요|나요|[는은인한된던]가요?|거든|더라고?|면서|도록|[는을할될]지|[을할될]까|하지|(?<!에)게|해야|돼야)$");
 
     private static final String JOSA = "(?:들)?(?:이나|나|이랑|랑|이라|이고|이야|야|인지|인|에서|에는|에|으로|로|하고|과|와|이|가|은|는|을|를|의|도|만)?"
         + "(?:보다|부터|까지)?(?:는|도|요)?";
@@ -246,7 +260,7 @@ class CoachFirstPlanner {
 
     /** 빼도 묻는 것이 달라지지 않는 말. CoachLexemes 가 적을 낱말이 없다고 읽는 말도 여기에 있어야 한다. */
     private static final Pattern FILLER = Pattern.compile("(?:그런데|근데|그래서|그래도|하지만|그러니까|그니까|아무튼|암튼|어쨌든|진짜로?|정말로?|그냥|걍"
-        + "|일단|우선|혹시나?|안녕(?:하세요)?|부탁[가-힣]*|감사[가-힣]*|고마[가-힣]*|저기요?|음+|흠+|아+|어+|네+|넵|응|조금|조금씩|약간|살짝|너무|되게|엄청"
+        + "|일단|우선|먼저|혹시나?|안녕(?:하세요)?|부탁[가-힣]*|감사[가-힣]*|고마[가-힣]*|저기요?|음+|흠+|아+|어+|네+|넵|응|조금|조금씩|약간|살짝|너무|되게|엄청"
         + "|무척|꽤|제법|대충|대략|자세히|자세하게|간단히|간단하게|깔끔하게|한눈에|한꺼번에|빨리|얼른|제발|사실|솔직히|아마도?|거의|별로|자꾸|항상|맨날"
         + "|벌써|이미|드디어|결국|역시|특히|주로|원래|갑자기|천천히|따로|직접|바로|이렇게|그렇게|저렇게|이런|그런|이거|그거|이게|그게|거|것|게|건|걸"
         + "|거야|거지|건지|건가요?|수|때문에|덕분에|탓에|대해서?|관해서?|관련해서?|대한|관한|같아서?|같아요?|같은데|싶어서?|싶은데|싶어요?|이제|지금"
@@ -296,12 +310,15 @@ class CoachFirstPlanner {
         고객|고객님|손님|수강생|멤버|분들=회원
         리포트|보고서|브리핑=요약
         이유=왜
+        날=날짜
+        중=중
         제|나의|저의=내
         외에|이외에|이외=제외
         """);
     private static final Map<Pattern, List<String>> VERBS = meanings("[가-힣]*", """
         챙[기겨긴길겼]|지[키켜켰킨킬]|맞[추춰췄춘출]=채우다
         드[시셨신]=먹다
+        자주|잦[은아았다]|빈번=많다
         좋아[지졌진질져]|나아[지졌진질져]|향상|발전|성장|진전=개선
         안좋|나빠|나쁘|나쁜|악화=부진
         높아|올라[가간갔갈오]|커[지졌진]|세[졌진]|강해=오르다
@@ -350,6 +367,11 @@ class CoachFirstPlanner {
         String text = Normalizer.normalize(question.replaceAll("[ㅋㅎㅠㅜ]+", " "), Normalizer.Form.NFKC)
             .toLowerCase(Locale.ROOT).replaceAll("\\p{Cf}+", "").replace("%", "퍼센트").replace('。', '.');
         if (RANGE.matcher(text).find()) return List.of();
+        // "쉬었다는데"의 는데를 CoachTerms 가 "늘다"로 읽는다. 전해 들었다는 뜻만 있는 어미라 빼도 된다.
+        text = HEARSAY.matcher(text).replaceAll("$1는데").replaceAll("한다(?:는데|던데)", "하는데")
+            .replaceAll("된다(?:는데|던데)", "되는데").replaceAll("는다(?:는데|던데)", "는데");
+        // "그 다음에"는 순서이고 "다음 주"의 다음이 아니다.
+        text = text.replaceAll("(?<![가-힣])그 ?다음(?:에는?|엔|으로는?)(?![가-힣])", "그리고");
 
         List<String[]> sentences = new ArrayList<>();
         List<String> stops = new ArrayList<>();
@@ -388,11 +410,23 @@ class CoachFirstPlanner {
         List<String> all = new ArrayList<>();
         int previous = 0;       // 바로 앞 말을 적기 시작한 자리
         boolean dropped = true; // 바로 앞 말을 뺐는지
+        boolean aside = false;  // 뺀 이름씨를 설명하는 중인지. "기분이 안 좋아서"의 "안 좋아서"를 운동 이야기로 적지 않는다.
         for (int at = 0; at < words.length;) {
             int end = Math.min(words.length, at + SPAN);
+            for (int i = at; aside && i < end; i++) {
+                if (LINKED.matcher(words[i]).find()) end = i + 1;
+            }
             List<String> read = List.of();
             while (end > at && (read = known(words, at, end)).isEmpty()) end--;
             if (!read.isEmpty()) {
+                if (aside && read.stream().noneMatch(term -> SUBJECTS.contains(term) || PERIODS.contains(term)
+                    || PEOPLE.contains(term))) {
+                    aside = !LINKED.matcher(words[end - 1]).find();
+                    dropped = true;
+                    at = end;
+                    continue;
+                }
+                aside = false;
                 previous = all.size();
                 all.addAll(read);
                 dropped = false;
@@ -408,14 +442,23 @@ class CoachFirstPlanner {
             }
             Matcher denies = DENIES_BEFORE.matcher(word);
             if (at > 0 && words[at - 1].matches(".*지[는를도가]?") && denies.matches()) {
-                all.add(dropped ? all.size() : previous, denies.group(1).equals("않") ? "안" : "못");
-                if (dropped) all.add("하다");
-                dropped = false;
+                if (!aside) {
+                    all.add(dropped ? all.size() : previous, denies.group(1).equals("않") ? "안" : "못");
+                    if (dropped) all.add("하다");
+                    dropped = false;
+                } else if (LINKED.matcher(word).find()) {
+                    aside = false;
+                }
                 at++;
                 continue;
             }
             List<String> meant = unknown(word, all, more ? known(words, at + 1, at + 2) : List.of(), at < asked);
             if (meant == null) return null;
+            boolean linked = LINKED.matcher(word).find();
+            if (aside && !about(meant)) meant = List.of();
+            else if (!meant.isEmpty()) aside = false;
+            if (meant.isEmpty() && at < asked && !FILLER.matcher(word).matches() && !PREDICATE.matcher(word).find()) aside = true;
+            if (linked) aside = false;
             previous = all.size();
             all.addAll(meant);
             dropped = meant.isEmpty();
@@ -431,7 +474,10 @@ class CoachFirstPlanner {
     /** CoachLexemes 가 읽지 못한 어절 하나. 적을 낱말이 없고 빼도 되면 비어 있고, 뺄 수 없으면 null. next 는 다음 어절의 낱말이다. */
     private static List<String> unknown(String word, List<String> before, List<String> next, boolean background) {
         if (FILLER.matcher(word).matches()) return List.of();
-        if (LOSING.matcher(word).matches() && !before.isEmpty() && WEIGHED.contains(before.getLast())) return List.of("감량");
+        if (word.equals("다")) return List.of("모두");
+        // "체중 빼고 있어"는 감량이고 "체중 빼고 알려줘"는 제외다.
+        if (LOSING.matcher(word).matches() && !before.isEmpty() && WEIGHED.contains(before.getLast())
+            && (!word.matches("빼[고면]") || next.contains("있다"))) return List.of("감량");
         List<String> meant = meaning(word);
         if (meant != null) return meant;
         // 숫자와 로마자는 전화번호, 주소, 측정값, 날짜일 수 있고, 빼면 "3회 이상" 같은 조건도 사라진다.
