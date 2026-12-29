@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.NavigableSet;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 
 /**
  * Recommends the weight of the next set from logged sets only. Pure and stateless: no clock, no I/O.
@@ -514,9 +515,12 @@ public final class WeightEngine {
             if (isTooSoonAfterPain(fixed, afterPain)) {
                 return painBeforeTrainer();
             }
-            hold("TRAINER_FIXED", "트레이너가 정한 무게예요.");
             SetLog last = lastWorkSet();
             BigDecimal from = last != null ? kg(last.kg()) : reference != null ? reference : fixed;
+            if (trainerConflict(from, fixed)) {
+                return conflictBeforeTrainer();
+            }
+            hold("TRAINER_FIXED", "트레이너가 정한 무게예요.");
             return weight(from, fixed);
         }
 
@@ -533,6 +537,9 @@ public final class WeightEngine {
                 target = allowed.notEasierThan(wanted);
                 if (isTooSoonAfterPain(target, afterPain)) {
                     return painBeforeTrainer();
+                }
+                if (trainerConflict(from, target)) {
+                    return conflictBeforeTrainer();
                 }
                 hold("TRAINER_LIMIT", "트레이너가 정한 범위에 맞췄어요.");
             } else if (harder(wanted, target)) {
@@ -552,6 +559,36 @@ public final class WeightEngine {
 
         private Recommendation painBeforeTrainer() {
             return stop("PAIN_BEFORE_TRAINER_LIMIT", "최근 통증이 있어 트레이너가 정한 무게를 권하지 않아요. 트레이너와 확인하세요.");
+        }
+
+        /**
+         * Whether the trainer's own weight would make the exercise harder although the trainer allows no increase, or
+         * although a work set failed or lost its form today.
+         */
+        private boolean trainerConflict(BigDecimal from, BigDecimal target) {
+            return harder(target, from)
+                    && (limits.noIncrease() || workedToday(SetLog::failure) || workedToday(SetLog::poorForm));
+        }
+
+        private Recommendation conflictBeforeTrainer() {
+            String cause = "";
+            if (limits.noIncrease()) {
+                reasons.add("TRAINER_NO_INCREASE");
+                cause = "트레이너가 증량을 막아 두었는데, ";
+            }
+            if (workedToday(SetLog::poorForm)) {
+                reasons.add("POOR_FORM");
+                cause = "오늘 자세가 흔들렸는데, ";
+            }
+            if (workedToday(SetLog::failure)) {
+                reasons.add("TODAY_FAILURE");
+                cause = "오늘 실패한 세트가 있는데, ";
+            }
+            return stop("TRAINER_CONFLICT", cause + "트레이너가 정한 무게는 지금 기준보다 더 어려워요. 트레이너와 확인하세요.");
+        }
+
+        private boolean workedToday(Predicate<SetLog> problem) {
+            return request.today().stream().filter(set -> !set.warmup()).anyMatch(problem);
         }
 
         /** The limit that keeps the trainer's range from getting easier, or null if there is none. */
