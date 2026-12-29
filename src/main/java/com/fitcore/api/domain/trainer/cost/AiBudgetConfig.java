@@ -17,14 +17,19 @@ import java.util.stream.Stream;
  * {@link BudgetCycle#prepaid} 만 쓰고 cycle.* 와 무료 지급용 확인 값은 읽지 않는다. 금액은 prepaid.available-usd 로 반드시
  * 적어야 하며 기본값이 없다. 적힌 금액이 그대로 상한이고, 0.01 ~ 44.08 을 벗어나면 줄여 쓰지 않고 닫힌다.
  *
+ * <p>prepaid.external-test-reservation-usd 는 이 원장 밖에서 하는 시험에 떼어 둘 몫이다. 속성이 없으면 떼지 않고, 있으면
+ * 0.01 ~ 5.00 이어야 한다. cycle 에는 넣지 않으며, 원장에 적는 일은 {@link AiBudgetService#reserveExternalTest} 만 한다.
+ *
  * @param prepaid 선불 방식을 골랐는지. 확인이 빠져 닫혀 있어도 true
  * @param problem 예약을 막는 이유. 없으면 null
  * @param cycle   확인됐고 올바른 주기. 아니면 null
+ * @param externalTest 선불에서 외부 시험에 떼어 둘 몫. 없으면 0
  */
-record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, BudgetCycle cycle,
+record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, BudgetCycle cycle, long externalTest,
                       List<FeaturePlan> plans) {
     static final String PREFIX = "fit.trainer.cost.";
     static final String PREPAID = "PREPAID";
+    static final String EXTERNAL_TEST = "prepaid.external-test-reservation-usd";
 
     private static final List<String> EVIDENCE =
         List.of("evidence.cycle", "evidence.usage", "evidence.prices", "evidence.paid-disabled");
@@ -35,6 +40,7 @@ record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, Bud
     private static final Duration MAX_PERIOD = Duration.ofDays(366);
     private static final long MAX_GRANT = BudgetMoney.cents("100");
     private static final long MIN_QA_HELD = BudgetMoney.cents("15");
+    private static final long MAX_EXTERNAL_TEST = BudgetMoney.cents("5.00");
 
     static AiBudgetConfig read(UnaryOperator<String> properties) {
         UnaryOperator<String> values = key -> {
@@ -59,8 +65,10 @@ record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, Bud
         try {
             BudgetCycle cycle = prepaid
                 ? BudgetCycle.prepaid(BudgetMoney.cents(values.apply("prepaid.available-usd"))) : readCycle(values);
+            long externalTest = prepaid ? readExternalTest(properties) : 0;
             List<FeaturePlan> plans = readPlans(values);
-            return new AiBudgetConfig(enabled, prepaid, enabled ? null : BudgetBlock.DISABLED, cycle, plans);
+            return new AiBudgetConfig(enabled, prepaid, enabled ? null : BudgetBlock.DISABLED, cycle, externalTest,
+                plans);
         } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
             return closed(enabled, prepaid, BudgetBlock.CONFIG_INVALID);
         }
@@ -87,7 +95,7 @@ record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, Bud
     }
 
     private static AiBudgetConfig closed(boolean enabled, boolean prepaid, BudgetBlock problem) {
-        return new AiBudgetConfig(enabled, prepaid, enabled ? problem : BudgetBlock.DISABLED, null, List.of());
+        return new AiBudgetConfig(enabled, prepaid, enabled ? problem : BudgetBlock.DISABLED, null, 0, List.of());
     }
 
     /** 속성이 아예 없을 때만 null 이다. 비어 있거나 채워지지 않은 값은 무료 지급 방식으로 넘기지 않고 모르는 방식으로 본다. */
@@ -97,6 +105,17 @@ record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, Bud
         } catch (IllegalArgumentException e) {
             return "";
         }
+    }
+
+    /** 속성이 아예 없을 때만 0 이다. 비어 있거나 채워지지 않은 값은 떼지 않은 것으로 넘기지 않고 예외로 닫는다. */
+    private static long readExternalTest(UnaryOperator<String> properties) {
+        String text = properties.apply(PREFIX + EXTERNAL_TEST);
+        if (text == null) {
+            return 0;
+        }
+        long amount = BudgetMoney.cents(text);
+        require(amount > 0 && amount <= MAX_EXTERNAL_TEST);
+        return amount;
     }
 
     private static BudgetCycle readCycle(UnaryOperator<String> values) {

@@ -34,7 +34,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.ClientHttpRequestExecution;
@@ -62,6 +64,7 @@ import com.fitcore.api.global.common.util.SecurityUtils;
 class AiBudgetPrepaidLedgerTest {
     private static final String CYCLE_ID = "fitcore-prepaid-20261229";
     private static final String AMOUNT = "prepaid.available-usd";
+    private static final String TEST_AMOUNT = "prepaid.external-test-reservation-usd";
     /** WORKOUT 한 번을 0.08달러로 낮춘다. 44.08 을 1달러 44번과 0.08달러 한 번으로 정확히 채울 수 있다. */
     private static final String[] EIGHT_CENT_WORKOUT =
         {"features.workout.max-input", "80", "features.workout.max-output", "80"};
@@ -380,6 +383,275 @@ class AiBudgetPrepaidLedgerTest {
         assertThat(prepaid().adminView().state()).isEqualTo(State.OFF);
     }
 
+    // ---------------------------------------------------------------- 외부 시험 몫
+
+    @Test
+    void startupReservesTheExternalTestOnTheStoredCycleOnly() throws Exception {
+        reserve(prepaid(), "MEMBER", "DIET");
+        Map<String, Object> terms = termsWithoutExternal();
+        List<Map<String, Object>> holds = jdbc.queryForList("SELECT * FROM ai_budget_reservations");
+
+        AiBudgetService service = started(TEST_AMOUNT, "5.00");
+
+        assertThat(externalMicro()).isEqualTo(5_000_000);
+        assertThat(termsWithoutExternal()).isEqualTo(terms);
+        assertThat(jdbc.queryForList("SELECT * FROM ai_budget_reservations")).isEqualTo(holds);
+        admin(service).perform(get("/api/admin/ai-budget")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.externalTestReservationUsd").value("5.00"))
+            .andExpect(jsonPath("$.externalUsd").value("5.00"))
+            .andExpect(jsonPath("$.grantUsd").value("44.08"))
+            .andExpect(jsonPath("$.committedUsd").value("0.00"))
+            .andExpect(jsonPath("$.heldUsd").value("1.00"))
+            .andExpect(jsonPath("$.remainingUsd").value("38.08"))
+            .andExpect(jsonPath("$.pools[0].remainingUsd").value("38.08"))
+            .andExpect(jsonPath("$.pools[1].remainingUsd").value("38.08"))
+            .andExpect(jsonPath("$.state").value("OK"));
+
+        for (int i = 0; i < 38; i++) {
+            reserve(service, i % 2 == 0 ? "MEMBER" : "TRAINER", "DIET");
+        }
+        for (String pool : List.of("MEMBER", "TRAINER")) {
+            assertBlocked(BudgetBlock.CYCLE_STOP, () -> reserve(service, pool, "DIET"));
+        }
+    }
+
+    /** 속성이 없으면 기동할 때 원장을 건드리지 않고 응답에도 필드가 없다. */
+    @Test
+    void withoutThePropertyNothingChanges() throws Exception {
+        AiBudgetService service = started();
+        assertThat(rows("ai_budget_cycles")).isZero();
+        reserve(service, "MEMBER", "DIET");
+        started();
+
+        assertThat(externalMicro()).isZero();
+        admin(service).perform(get("/api/admin/ai-budget"))
+            .andExpect(jsonPath("$.remainingUsd").value("43.08"))
+            .andExpect(jsonPath("$.externalTestReservationUsd").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.length()").value(15));
+    }
+
+    /**
+     * HELD·UNKNOWN 은 예약액 전체, SETTLED 는 정산액을 두 풀 모두에서 빼고 UNUSED 는 빼지 않는다. 여기서는 4.0325 가 묶여
+     * 9.0325 가 필요하다.
+     */
+    @ParameterizedTest
+    @CsvSource({"9.04, true", "9.03, false"})
+    void theReservationMustFitWhatEveryPoolLeaves(String amount, boolean fits) {
+        AiBudgetService before = prepaid(AMOUNT, amount);
+        BudgetHold held = null;
+        for (String pool : List.of("MEMBER", "TRAINER")) {
+            before.settle(reserve(before, pool, "DIET").reservationId(), "UNUSED", null, null);
+            before.settle(reserve(before, pool, "DIET").reservationId(), "UNKNOWN", null, null);
+            held = reserve(before, pool, "DIET");
+        }
+        before.settle(reserve(before, "TRAINER", "DIET").reservationId(), "SETTLED", 100, 10); // 0.0325
+        List<Map<String, Object>> reservations = jdbc.queryForList("SELECT * FROM ai_budget_reservations");
+
+        AiBudgetService service = started(AMOUNT, amount, TEST_AMOUNT, "5.00");
+
+        assertThat(jdbc.queryForList("SELECT * FROM ai_budget_reservations")).isEqualTo(reservations);
+        assertThat(externalMicro()).isEqualTo(fits ? 5_000_000 : 0);
+        AdminAiBudget view = service.adminView();
+        if (fits) {
+            assertThat(view.remainingUsd()).isEqualTo("0.0075");
+            assertThat(view.externalTestReservationUsd()).isEqualTo("5.00");
+            return;
+        }
+        assertClosedWithoutReservation(service, BudgetBlock.CYCLE_CONFLICT);
+        // 닫혀 있어도 정산은 되고, 자리가 생긴 뒤 다시 기동해야 적힌다.
+        service.settle(held.reservationId(), "UNUSED", null, null);
+        assertClosedWithoutReservation(service, BudgetBlock.CYCLE_CONFLICT);
+        assertThat(started(AMOUNT, amount, TEST_AMOUNT, "5.00").adminView().externalTestReservationUsd())
+            .isEqualTo("5.00");
+    }
+
+    @Test
+    void aReservationLargerThanTheApprovedAmountIsRefused() {
+        reserve(prepaid(AMOUNT, "3"), "MEMBER", "DIET");
+
+        assertClosedWithoutReservation(started(AMOUNT, "3", TEST_AMOUNT, "5.00"), BudgetBlock.CYCLE_CONFLICT);
+    }
+
+    /** 이미 적힌 뒤에는 남은 금액을 다 써도 재시작이 충돌로 보이지 않고, 낮추거나 지워도 적힌 금액은 그대로다. */
+    @Test
+    void restartsNeitherRepeatNorReduceTheReservation() {
+        reserve(prepaid(), "MEMBER", "DIET");
+        AiBudgetService first = started(TEST_AMOUNT, "5.00");
+        for (int i = 0; i < 38; i++) {
+            reserve(first, "MEMBER", "DIET");
+        }
+
+        for (AiBudgetService restarted : List.of(started(TEST_AMOUNT, "5.00"), started(TEST_AMOUNT, "5"),
+            started(TEST_AMOUNT, "0.01"), started())) {
+            AdminAiBudget view = restarted.adminView();
+            assertThat(externalMicro()).isEqualTo(5_000_000);
+            assertThat(view.externalTestReservationUsd()).isEqualTo("5.00");
+            assertThat(view.remainingUsd()).isEqualTo("0.08");
+            assertThat(view.blockReason()).isEqualTo(BudgetBlock.CYCLE_STOP);
+            assertBlocked(BudgetBlock.CYCLE_STOP, () -> reserve(restarted, "MEMBER", "DIET"));
+        }
+        assertThat(rows("ai_budget_cycles")).isEqualTo(1);
+    }
+
+    /** 늘릴 때는 늘어나는 만큼만 남은 금액과 비교한다. */
+    @Test
+    void raisingTheReservationNeedsRoomForTheDifferenceOnly() {
+        reserve(prepaid(AMOUNT, "6"), "MEMBER", "DIET");
+        started(AMOUNT, "6", TEST_AMOUNT, "4.00");
+        assertThat(externalMicro()).isEqualTo(4_000_000);
+
+        started(AMOUNT, "6", TEST_AMOUNT, "5.00");
+        assertThat(externalMicro()).isEqualTo(5_000_000);
+    }
+
+    /** 등록된 주기가 없으면 새로 만들지 않는다. 외부 시험 몫이 원장에 없는 채로 예약을 받지도 않는다. */
+    @Test
+    void aMissingCycleIsNeverCreatedForTheReservation() {
+        AiBudgetService service = started(TEST_AMOUNT, "5.00");
+
+        assertBlocked(BudgetBlock.CYCLE_CONFLICT, () -> reserve(service, "MEMBER", "DIET"));
+        assertThat(service.adminView().state()).isEqualTo(State.OFF);
+        assertThat(service.adminView().externalTestReservationUsd()).isNull();
+        assertThat(rows("ai_budget_cycles")).isZero();
+    }
+
+    @Test
+    void reservationsStayClosedUntilTheStartupStepHasRun() {
+        reserve(prepaid(), "MEMBER", "DIET");
+        AiBudgetService service = prepaid(TEST_AMOUNT, "5.00");
+        assertClosedWithoutReservation(service, BudgetBlock.CYCLE_CONFLICT);
+
+        service.reserveExternalTest();
+        reserve(service, "MEMBER", "DIET");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"enabled, false, DISABLED", "evidence.prepaid-approved, false, UNVERIFIED",
+        "evidence.usage, '', UNVERIFIED", "prepaid.available-usd, 44.09, CONFIG_INVALID",
+        "prepaid.available-usd, 23, CYCLE_CONFLICT", "prepaid.external-test-reservation-usd, 5.01, CONFIG_INVALID"})
+    void aClosedOrMismatchedSettingWritesNothing(String key, String value, BudgetBlock reason) {
+        reserve(prepaid(), "MEMBER", "DIET");
+
+        Map<String, String> settings = BudgetFixture.prepaidSettings(TEST_AMOUNT, "5.00", key, value);
+        AiBudgetService service = service(AiBudgetConfig.read(name ->
+            settings.get(name.substring(AiBudgetConfig.PREFIX.length()))));
+        service.reserveExternalTest();
+
+        assertClosedWithoutReservation(service, reason);
+    }
+
+    @Test
+    void nothingIsReservedOutsideTheApprovedPeriod() {
+        reserve(prepaid(), "MEMBER", "DIET");
+
+        clock.set(Instant.parse("2026-12-28T23:59:59Z"));
+        assertClosedWithoutReservation(started(TEST_AMOUNT, "5.00"), BudgetBlock.CYCLE_NOT_STARTED);
+        clock.set(DEADLINE);
+        assertClosedWithoutReservation(started(TEST_AMOUNT, "5.00"), BudgetBlock.CYCLE_EXPIRED);
+    }
+
+    @Test
+    void anOverlappingCycleNextToTheMatchingOneBlocksTheReservation() {
+        reserve(prepaid(), "MEMBER", "DIET");
+        jdbc.update("INSERT INTO ai_budget_cycles SELECT 'synthetic-overlap', starts_at, expires_at, grant_micro,"
+            + " external_micro, qa_held_micro, reserve_micro, member_limit_micro, trainer_limit_micro, created_at"
+            + " FROM ai_budget_cycles");
+
+        assertClosedWithoutReservation(started(TEST_AMOUNT, "5.00"), BudgetBlock.CYCLE_CONFLICT);
+        assertThat(jdbc.queryForObject("SELECT MAX(external_micro) FROM ai_budget_cycles", Long.class)).isZero();
+    }
+
+    /** 저장 중에 실패하면 되돌려지고, 기동은 계속되며, 예약은 막힌다. */
+    @Test
+    void aFailedStartupRollsBackAndKeepsReservationsClosed() {
+        reserve(prepaid(), "MEMBER", "DIET");
+        AiBudgetStore failing = new AiBudgetStore(jdbc) {
+            @Override
+            void raiseExternal(BudgetCycle cycle) {
+                super.raiseExternal(cycle);
+                throw new DataAccessResourceFailureException("synthetic");
+            }
+        };
+        AiBudgetService service = new AiBudgetService(BudgetFixture.prepaid(TEST_AMOUNT, "5.00"), failing,
+            new DataSourceTransactionManager(dataSource), clock);
+        service.reserveExternalTest();
+        assertClosedWithoutReservation(service, BudgetBlock.CYCLE_CONFLICT);
+
+        jdbc.update("DELETE FROM ai_budget_lock");
+        AiBudgetService unlocked = started(TEST_AMOUNT, "5.00");
+        assertThat(externalMicro()).isZero();
+        assertBlocked(BudgetBlock.LEDGER_UNAVAILABLE, () -> reserve(unlocked, "MEMBER", "DIET"));
+    }
+
+    /** 잠금을 기다리는 사이 다른 서버가 남은 자리를 쓰면, 기다리기 전의 합계로 통과하지 않는다. */
+    @Test
+    void startupReadsTheLedgerAfterWaitingForTheLock() throws Exception {
+        reserve(prepaid(AMOUNT, "6"), "MEMBER", "DIET"); // 정확히 5.00 이 남는다
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (Connection blocker = dataSource.getConnection(); Statement statement = blocker.createStatement()) {
+            blocker.setAutoCommit(false);
+            statement.executeQuery("SELECT lock_id FROM ai_budget_lock WHERE lock_id = 1 FOR UPDATE").next();
+            Future<AiBudgetService> waiting =
+                executor.submit(() -> started(AMOUNT, "6", TEST_AMOUNT, "5.00"));
+            Thread.sleep(300);
+            assertThat(waiting.isDone()).isFalse();
+
+            statement.executeUpdate("INSERT INTO ai_budget_reservations (reservation_id, request_id, cycle_id, pool,"
+                + " feature, model, max_input, max_output, input_price_micro, output_price_micro, reserved_micro,"
+                + " status, created_at) SELECT '" + UUID.randomUUID() + "', '" + UUID.randomUUID() + "', cycle_id,"
+                + " 'TRAINER', feature, model, max_input, max_output, input_price_micro, output_price_micro, 10000,"
+                + " 'HELD', created_at FROM ai_budget_reservations");
+            blocker.commit();
+
+            assertClosedWithoutReservation(waiting.get(20, TimeUnit.SECONDS), BudgetBlock.CYCLE_CONFLICT);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** 새 서버 두 대가 기동하는 동안 옛 설정의 서버가 예약을 채워도 합계는 승인 금액을 넘지 않고 몫은 한 번만 적힌다. */
+    @Test
+    void concurrentStartupsAndReservationsStayInsideTheApprovedAmount() throws Exception {
+        reserve(prepaid(AMOUNT, "20"), "MEMBER", "DIET");
+        int threads = 32;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<Object>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                boolean starts = i % 16 == 7;
+                String pool = i % 3 == 0 ? "TRAINER" : "MEMBER";
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    return starts ? started(AMOUNT, "20", TEST_AMOUNT, "5.00")
+                        : attempt(prepaid(AMOUNT, "20"), pool, "WORKOUT");
+                }));
+            }
+            start.countDown();
+            for (Future<Object> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        // 예약이 15건을 넘긴 뒤에 기동했으면 적지 못한다. 어느 순서든 합계는 정확히 승인 금액에서 멈춘다.
+        assertThat(externalMicro()).isIn(0L, 5_000_000L);
+        assertThat(externalMicro() + heldMicro()).isEqualTo(20_000_000);
+        assertThat(rows("ai_budget_cycles")).isEqualTo(1);
+    }
+
+    @Test
+    void theContainerRunsTheStartupStep() {
+        reserve(prepaid(), "MEMBER", "DIET");
+
+        new ApplicationContextRunner()
+            .withBean(AiBudgetService.class, () -> prepaid(TEST_AMOUNT, "5.00"))
+            .run(context -> assertThat(context).hasNotFailed());
+
+        assertThat(externalMicro()).isEqualTo(5_000_000);
+    }
+
     // ---------------------------------------------------------------- 취소와 불확실한 결과
 
     @Test
@@ -552,6 +824,13 @@ class AiBudgetPrepaidLedgerTest {
         return service(BudgetFixture.prepaid(overrides));
     }
 
+    /** 컨테이너가 기동할 때처럼 외부 시험 몫까지 처리한 서버 */
+    private AiBudgetService started(String... overrides) {
+        AiBudgetService service = prepaid(overrides);
+        service.reserveExternalTest();
+        return service;
+    }
+
     private AiBudgetService service(AiBudgetConfig config) {
         return new AiBudgetService(config, new AiBudgetStore(jdbc), new DataSourceTransactionManager(dataSource), clock);
     }
@@ -597,6 +876,31 @@ class AiBudgetPrepaidLedgerTest {
         AiBudgetException thrown = catchThrowableOfType(AiBudgetException.class, call);
         assertThat(thrown).isNotNull();
         assertThat(thrown.getReason()).isEqualTo(reason);
+    }
+
+    /** 원장의 external 은 0 그대로이고, 예약과 화면은 같은 이유로 닫혀 있다. */
+    private void assertClosedWithoutReservation(AiBudgetService service, BudgetBlock reason) {
+        int before = rows("ai_budget_reservations");
+        assertBlocked(reason, () -> reserve(service, "MEMBER", "DIET"));
+        assertThat(rows("ai_budget_reservations")).isEqualTo(before);
+        assertThat(externalMicro()).isZero();
+        AdminAiBudget view = service.adminView();
+        assertThat(view.state()).isEqualTo(State.OFF);
+        assertThat(view.blockReason()).isEqualTo(reason);
+        assertThat(view.remainingUsd()).isEqualTo("0.00");
+        assertThat(view.externalTestReservationUsd()).isNull();
+    }
+
+    private long externalMicro() {
+        Long external = jdbc.queryForObject("SELECT external_micro FROM ai_budget_cycles WHERE cycle_id = ?",
+            Long.class, CYCLE_ID);
+        return external == null ? 0 : external;
+    }
+
+    private Map<String, Object> termsWithoutExternal() {
+        Map<String, Object> row = jdbc.queryForMap("SELECT * FROM ai_budget_cycles");
+        row.remove("external_micro");
+        return row;
     }
 
     private String statusOf(BudgetHold hold) {

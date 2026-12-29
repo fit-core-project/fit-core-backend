@@ -91,6 +91,68 @@ class AiBudgetPrepaidConfigTest {
         }
     }
 
+    // ---------------------------------------------------------------- 외부 시험 몫
+
+    @Test
+    void theExternalTestReservationIsAbsentByDefaultAndNeverChangesTheCycle() {
+        assertThat(BudgetFixture.prepaid().externalTest()).isZero();
+
+        for (String amount : List.of("0.01", "4.99", "5", "5.0", "5.00")) {
+            AiBudgetConfig config = BudgetFixture.prepaid(AiBudgetConfig.EXTERNAL_TEST, amount);
+
+            assertThat(config.problem()).as(amount).isNull();
+            assertThat(config.externalTest()).as(amount).isEqualTo(BudgetMoney.cents(amount));
+            assertThat(config.cycle()).as(amount).isEqualTo(BudgetCycle.prepaid(44_080_000));
+        }
+    }
+
+    /** 적혀 있지만 읽을 수 없거나 5.00 을 넘으면, 떼지 않은 것으로 보고 계속 쓰지 않고 닫는다. */
+    @Test
+    void anInvalidExternalTestReservationCloses() {
+        for (String amount : new String[] {"", " ", "0", "0.00", "5.01", "5.001", "5.000", "6", "44.08", "-1", "-5.00",
+            "+5", " 5.00", "5.00 ", "5,00", "$5.00", "5e0", "5.", ".5", "NaN", "true", "\uFF15"}) {
+            AiBudgetConfig config = BudgetFixture.prepaid(AiBudgetConfig.EXTERNAL_TEST, amount);
+
+            assertThat(config.problem()).as("%s", amount).isEqualTo(BudgetBlock.CONFIG_INVALID);
+            assertThat(config.cycle()).as("%s", amount).isNull();
+            assertThat(config.externalTest()).as("%s", amount).isZero();
+        }
+    }
+
+    @Test
+    void anUnresolvedExternalTestPlaceholderCloses() {
+        Map<String, String> values = BudgetFixture.prepaidSettings();
+        AiBudgetConfig config = AiBudgetConfig.read(name -> {
+            if (name.equals("fit.trainer.cost.prepaid.external-test-reservation-usd")) {
+                throw new IllegalArgumentException("Could not resolve placeholder");
+            }
+            return values.get(name.substring(AiBudgetConfig.PREFIX.length()));
+        });
+
+        assertThat(config.problem()).isEqualTo(BudgetBlock.CONFIG_INVALID);
+    }
+
+    @Test
+    void theGrantModeIgnoresTheExternalTestReservation() {
+        for (String amount : List.of("5.00", "100", "garbage")) {
+            assertThat(BudgetFixture.config(AiBudgetConfig.EXTERNAL_TEST, amount)).isEqualTo(BudgetFixture.config());
+        }
+    }
+
+    @Test
+    void theExternalTestEnvironmentVariableReachesTheProperty() {
+        Map<String, Object> variables = new HashMap<>();
+        BudgetFixture.prepaidSettings().forEach((key, value) -> variables.put(AiBudgetConfig.PREFIX + key, value));
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new SystemEnvironmentPropertySource("synthetic", variables));
+        assertThat(AiBudgetConfig.read(environment::getProperty).externalTest()).isZero();
+
+        variables.put("FIT_TRAINER_COST_PREPAID_EXTERNAL_TEST_RESERVATION_USD", "5.00");
+        assertThat(AiBudgetConfig.read(environment::getProperty).externalTest()).isEqualTo(5_000_000);
+    }
+
+    // ---------------------------------------------------------------- 확인과 방식
+
     @ParameterizedTest
     @ValueSource(strings = {
         "evidence.prepaid-approved", "evidence.autoreload-disabled", "evidence.usage", "evidence.prices"})

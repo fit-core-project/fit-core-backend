@@ -10,7 +10,7 @@ public enum BudgetBlock {
     CONFIG_INVALID,
     CYCLE_NOT_STARTED,
     CYCLE_EXPIRED,
-    /** 이미 등록된 주기와 조건이 다르거나 기간이 겹침 */
+    /** 이미 등록된 주기와 조건이 다르거나 기간이 겹침. 선불이면 설정한 외부 시험 몫을 원장에 적지 못한 때도 */
     CYCLE_CONFLICT,
     POOL_LIMIT,
     /** 이번 예약을 더하면 95% 에 닿음. 선불이면 승인 금액을 넘음 */

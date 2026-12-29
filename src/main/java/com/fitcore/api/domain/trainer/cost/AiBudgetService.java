@@ -1,5 +1,6 @@
 package com.fitcore.api.domain.trainer.cost;
 
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Clock;
@@ -61,6 +62,23 @@ public class AiBudgetService {
     }
 
     /**
+     * 승인된 외부 시험 몫을 요청을 받기 전에 원장에 적는다. 이미 등록된 선불 주기의 external 만 올리고, 주기를 새로 만들거나
+     * 줄이지 않는다. 적지 못해도 기동은 되고 {@link #externalTestProblem} 이 예약을 모두 막는다.
+     */
+    @PostConstruct
+    void reserveExternalTest() {
+        if (config.problem() != null || config.externalTest() == 0) {
+            return;
+        }
+        try {
+            inLedger(this::raiseExternalTest);
+            log.info("event=ai_budget_external_test_reserved");
+        } catch (AiBudgetException e) {
+            log.warn("event=ai_budget_external_test_closed reason={}", e.getReason());
+        }
+    }
+
+    /**
      * 호출 한 번의 최대 비용을 예약한다. 재시도는 새 requestId 로 다시 예약해야 한다.
      *
      * @param requestId 서버가 만든 소문자 UUID. 한 번 쓴 값은 주기가 바뀌어도 거절한다.
@@ -105,12 +123,34 @@ public class AiBudgetService {
             List<BudgetCycle> stored = store.cycles();
             Optional<BudgetBlock> closed = Optional.ofNullable(config.problem())
                 .or(() -> store.lockable() ? Optional.empty() : Optional.of(BudgetBlock.LEDGER_UNAVAILABLE))
-                .or(() -> cycleProblem(stored, clock.instant()));
+                .or(() -> cycleProblem(stored, clock.instant()))
+                .or(() -> externalTestProblem(stored));
             return AdminAiBudget.of(config,
                 new BudgetPosition(currentCycle(stored), store.uses(configured.id())), closed);
         } catch (DataAccessException | TransactionException e) {
             throw unavailable(e);
         }
+    }
+
+    /** 늘어나는 만큼이 두 풀의 정산액과 풀리지 않은 예약을 모두 뺀 남은 금액 안에 들 때만 올린다. */
+    private Optional<BudgetBlock> raiseExternalTest() {
+        store.lock();
+        List<BudgetCycle> stored = store.cycles();
+        Optional<BudgetBlock> problem = cycleProblem(stored, clock.instant());
+        if (problem.isPresent()) {
+            return problem;
+        }
+        Optional<BudgetCycle> row = find(stored, config.cycle().id());
+        if (row.isEmpty()) {
+            return Optional.of(BudgetBlock.CYCLE_CONFLICT);
+        }
+        BudgetCycle cycle = row.get();
+        long added = config.externalTest() - cycle.external();
+        if (added > AiBudgetConfig.prepaidRoom(new BudgetPosition(cycle, store.uses(cycle.id())))) {
+            return Optional.of(BudgetBlock.CYCLE_CONFLICT);
+        }
+        store.raiseExternal(cycle.withExternal(config.externalTest()));
+        return Optional.empty();
     }
 
     /** 거절도 값으로 돌려준다. 예외로 되돌리면 방금 올린 외부 사용분이나 등록한 주기까지 사라진다. */
@@ -119,7 +159,7 @@ public class AiBudgetService {
         // 시각, 주기, 중복, 합계는 모두 잠금을 얻은 뒤의 값으로 판단한다.
         Instant now = clock.instant();
         List<BudgetCycle> stored = store.cycles();
-        Optional<BudgetBlock> problem = cycleProblem(stored, now);
+        Optional<BudgetBlock> problem = cycleProblem(stored, now).or(() -> externalTestProblem(stored));
         if (problem.isPresent()) {
             return problem;
         }
@@ -176,6 +216,12 @@ public class AiBudgetService {
         boolean conflict = stored.stream().anyMatch(row -> row.id().equals(configured.id())
             ? !row.sameTerms(configured) : row.expiresAt().isAfter(configured.startsAt()));
         return conflict ? Optional.of(BudgetBlock.CYCLE_CONFLICT) : Optional.empty();
+    }
+
+    /** 설정한 외부 시험 몫이 원장에 아직 없으면 막는다. 기동 때의 기억이 아니라 저장된 값으로 판단한다. */
+    private Optional<BudgetBlock> externalTestProblem(List<BudgetCycle> stored) {
+        long reserved = find(stored, config.cycle().id()).map(BudgetCycle::external).orElse(0L);
+        return reserved < config.externalTest() ? Optional.of(BudgetBlock.CYCLE_CONFLICT) : Optional.empty();
     }
 
     /** 이미 등록된 주기가 우선이고, 외부 사용분은 저장값과 설정값 중 큰 쪽을 쓴다. */
