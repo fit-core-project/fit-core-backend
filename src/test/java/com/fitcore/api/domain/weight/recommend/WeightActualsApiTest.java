@@ -126,6 +126,19 @@ class WeightActualsApiTest {
     }
 
     @Test
+    void onlyResultsOnTheSameKnownMachineCanSupplyPerHandLoads() throws Exception {
+        jdbc.update("UPDATE weight_equipment SET unit = 'PER_HAND_KG' WHERE equipment_id = ?", machine);
+        for (int daysAgo : List.of(9, 6, 3)) {
+            actual(member, machine, daysAgo, 15.0, 10, null);
+        }
+        JsonNode result = recommend(member, machine, null);
+        assertThat(result.required("unit").asText()).isEqualTo("PER_HAND_KG");
+        assertThat(result.required("weightKg").asDouble()).isEqualTo(15);
+        assertThat(result.required("recent")).hasSize(3);
+        assertThat(recommend(member, otherMachine, null).required("weightKg").isNull()).isTrue();
+        assertThat(recommend(member, null, null).required("weightKg").isNull()).isTrue();
+    }
+    @Test
     void anotherMembersActualsAreNeverRead() throws Exception {
         Member stranger = newMember();
         actual(stranger, null, 3, 60.0, 10, null);
@@ -379,7 +392,7 @@ class WeightActualsApiTest {
         String id = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         jdbc.update("INSERT INTO weight_equipment (equipment_id, user_id, gym_name, machine_alias, exercise_id,"
-            + " unit_kg, weights_kg, created_at, updated_at) VALUES (?, ?, 'gym', 'bench', ?, 2.5, '', ?, ?)",
+            + " unit_kg, weights_kg, unit, created_at, updated_at) VALUES (?, ?, 'gym', 'bench', ?, 2.5, '', 'KG', ?, ?)",
             id, who.id(), BENCH, now, now);
         return id;
     }
