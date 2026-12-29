@@ -59,7 +59,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         Actor unnamedOwnerLogin = new Actor(users.findById(owner.id).orElseThrow(), null);
         unnamedOwnerLogin.call(get(PROFILE)).andExpect(status().isOk());
 
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         for (Actor other : List.of(member, trainer, delegate, unnamedOwnerLogin)) {
             for (MockHttpServletRequestBuilder control : controls()) {
                 other.call(control).andExpect(status().isForbidden());
@@ -79,7 +79,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
             mvc.perform(control).andExpect(status().isUnauthorized());
         }
         mvc.perform(get(PROFILE).header(SandboxFilter.HEADER, "MEMBER_1")).andExpect(status().isUnauthorized());
-        assertThat(rows(List.of("none"), false)).isEqualTo(before);
+        assertThat(allRows()).isEqualTo(before);
     }
 
     @Test
@@ -113,7 +113,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
 
     @Test
     void creatingMakesOneTrainerAndTwoConnectedMembersExactlyOnce() throws Exception {
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         var created = owner.call(post(SANDBOX)).andExpect(status().isOk());
         var read = owner.call(get(SANDBOX)).andExpect(status().isOk());
         for (var answer : List.of(created, read)) {
@@ -124,7 +124,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
                   {"key":"MEMBER_2","role":"MEMBER","nickname":"샌드박스 회원 2"}]}
                 """));
         }
-        assertThat(rows(List.of("none"), false)).as("Creating again changes nothing").isEqualTo(before);
+        assertThat(allRows()).as("Creating again changes nothing").isEqualTo(before);
 
         for (String id : personaIds()) {
             var account = users.findById(id).orElseThrow();
@@ -195,7 +195,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
 
     @Test
     void aHeaderThatIsNotExactlyOneKeyIsRefusedAndNeverActsAsTheOwner() throws Exception {
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         for (String value : List.of("", " ", "trainer", "Member_1", " TRAINER", "TRAINER ", "TRAINER,MEMBER_1", "ADMIN",
             "OWNER", "null", "0", "MEMBER_3", member.id, first.id, owner.id)) {
             withHeader(owner, value, put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(nickname("leak")))
@@ -205,7 +205,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         owner.call(put(PROFILE).header(SandboxFilter.HEADER, "MEMBER_1", "MEMBER_1")
                 .contentType(MediaType.APPLICATION_JSON).content(nickname("leak")))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SANDBOX_HEADER_INVALID"));
-        assertThat(rows(List.of("none"), false)).isEqualTo(before);
+        assertThat(allRows()).isEqualTo(before);
     }
 
     @ParameterizedTest
@@ -217,12 +217,12 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         "GET, /api/profile/me/", "GET, /api/some-later-feature", "GET, /swagger-ui.html", "GET, /"
     })
     void everythingOutsideTheListedRoutesIsClosedInsideTheSandbox(String method, String path) throws Exception {
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         for (Persona persona : List.of(coach, first)) {
             persona.call(request(HttpMethod.valueOf(method), path)).andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("SANDBOX_ROUTE_BLOCKED"));
         }
-        assertThat(rows(List.of("none"), false)).isEqualTo(before);
+        assertThat(allRows()).isEqualTo(before);
         owner.call(get(PROFILE)).andExpect(status().isOk());
     }
 
@@ -305,7 +305,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
 
     @Test
     void administrationTreatsTheSyntheticAccountsAsMissing() throws Exception {
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         String reason = "{\"reasonCode\":\"OTHER\"}";
         for (Persona persona : List.of(coach, first, second)) {
             String account = "/api/admin/accounts/" + persona.id;
@@ -333,7 +333,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
             + " AND sandbox_owner_id IS NULL", Integer.class);
         owner.call(post("/api/admin/accounts/search").contentType(MediaType.APPLICATION_JSON).content("{}"))
             .andExpect(jsonPath("$.totalElements").value(real));
-        assertThat(rows(List.of("none"), false)).isEqualTo(before);
+        assertThat(allRows()).isEqualTo(before);
     }
 
     @Test
@@ -378,13 +378,13 @@ class OwnerSandboxTest extends SandboxJourneySupport {
     @Test
     void resetNeedsAnExplicitConfirmation() throws Exception {
         logDiet(first, "keep-me");
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         for (String content : List.of("{}", "{\"confirmed\":false}", "{\"confirmed\":null}")) {
             owner.call(post(SANDBOX + "/reset").contentType(MediaType.APPLICATION_JSON).content(content))
                 .andExpect(status().isBadRequest());
         }
         owner.call(post(SANDBOX + "/reset")).andExpect(status().is4xxClientError());
-        assertThat(rows(List.of("none"), false)).isEqualTo(before);
+        assertThat(allRows()).isEqualTo(before);
     }
 
     /** Consent has a daily limit of its own. Resetting must not run into it, nor use up another account's. */
@@ -412,7 +412,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
     @Test
     void aCollisionChangesNothingAndCanBeRetried() throws Exception {
         logDiet(first, "keep-me");
-        var before = rows(List.of("none"), false);
+        var before = allRows();
         try (var pool = Executors.newSingleThreadExecutor()) {
             var answer = transaction.execute(status -> {
                 lockOwnerRow();
@@ -425,7 +425,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
             assertThat(answer.getStatus()).isEqualTo(409);
             assertThat(answer.getContentAsString()).contains("SANDBOX_BUSY");
         }
-        assertThat(rows(List.of("none"), false)).isEqualTo(before);
+        assertThat(allRows()).isEqualTo(before);
         reset().andExpect(status().isOk());
     }
 

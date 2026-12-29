@@ -110,6 +110,10 @@ abstract class SandboxJourneySupport extends TrainerApprovalSupport {
         return rows;
     }
 
+    Map<String, List<String>> allRows() {
+        return rows(List.of(), false);
+    }
+
     private List<String> tables() {
         return jdbc.queryForList("SELECT table_name FROM information_schema.tables"
             + " WHERE table_schema = 'PUBLIC' AND table_type = 'BASE TABLE' ORDER BY table_name", String.class);

@@ -1,6 +1,7 @@
 # Owner role sandbox: backend contract
 
-Status: **PLANNED** (written before the code; the last section records what changed while building).
+Status: **IMPLEMENTED** on `feature/owner-sandbox-1229`. Written before the code; section 8 records what changed while
+building. No path, header, field or error code in the plan changed.
 
 The owner can use the app as one synthetic trainer or one of two synthetic members, without signing out and
 without becoming any real person. Nobody else can see or use it.
@@ -70,8 +71,9 @@ Works with the header (everything else is refused):
 - `/api/trainer/**`, `GET|DELETE /api/trainer-applications/me`
 
 Refused with the header: `DELETE /api/profile/me` (withdrawal), `/api/admin/**`, `/api/dev/**`, `/api/v1/auth/**`
-(social linking, sign-up agreements) and any path not listed above. Ask for sign-up agreements as the owner, without
-the header.
+(social linking, sign-up agreements) and every other path not listed above, so a new API stays closed until it is
+listed. Ask for sign-up agreements as the owner, without the header. The public login start (`/oauth2/**`) is a page
+navigation, not an API call, and never reads the header.
 
 With the header, `GET /api/trainer/me` returns the persona's role and `owner: false`. Decide whether to show sandbox
 controls from the owner's own answer (no header), not from this one.
@@ -107,6 +109,9 @@ AI calls made as a persona are real calls and are charged to the real owner:
 Deletes only what belongs to the three synthetic accounts: records, routines, programs, profile edits, connections,
 codes, shares, consents, coaching, PT schedule and sessions, challenge entries. Then it restores the starting state.
 
+A request that was already running as a persona can still finish and save its result just after the reset. Wait for open
+persona requests before resetting; resetting again also clears it.
+
 It never deletes an account, so the accounts stay the same ones. It never touches AI counts, the budget ledger,
 dispatch records, admin audit logs, the owner's own data or any other person's data.
 
@@ -120,3 +125,13 @@ dispatch records, admin audit logs, the owner's own data or any other person's d
 6. Trainer features still need their existing server flags. With `fit.trainer.enabled` off, trainer screens answer 404
    in the sandbox too.
 7. The challenge ranking needs three members, so with two it stays `SUPPRESSED`.
+
+## 8. What changed while building
+
+- Section 3: the blocked list is worded more exactly, and the `/oauth2/**` note is new. Behaviour is as planned.
+- Section 6: the note about requests still running during a reset is new.
+- A persona cannot take a nickname that a real account uses (409 `U006`, as for everyone). A persona's nickname never
+  blocks a real account.
+- Applying with the synthetic trainer's code while already connected returns the existing connection (200), as it does
+  for real members. To try the approval flow, disconnect first, then issue a code and apply.
+- If the owner withdraws, the ordinary retention job removes the synthetic accounts after the owner's own data.

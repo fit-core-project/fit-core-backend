@@ -17,6 +17,7 @@ import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.membership.SandboxMemberships;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
+import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.purge.WithdrawnUserDataPurger;
 import com.fitcore.api.domain.user.repository.UserRepository;
@@ -92,8 +93,12 @@ public class OwnerSandboxService {
         if (ids.size() != SandboxPersona.values().length) {
             throw SandboxException.notReady();
         }
-        ids.values().forEach(records::deleteRecords);
-        store.deleteCascadingRecords(ids.values());
+        // 진행 중이던 샌드박스 요청이 기록을 잠그고 있을 수 있다. 여기서 시간이 초과돼도 다시 시도할 수 있는 실패로 알린다.
+        PtSessionLocks.acquire(() -> {
+            ids.values().forEach(records::deleteRecords);
+            store.deleteCascadingRecords(ids.values());
+            return null;
+        });
         ids.forEach((persona, userId) -> {
             UserProfileEntity account = users.findById(userId).orElseThrow(SandboxException::notReady);
             account.restoreSandboxProfile(persona.getNickname());
