@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -179,7 +181,8 @@ class PaidRoutesAcceptanceTest extends TrainerApprovalSupport {
         String application = applyForMembership(trainer, member);
         member.call(request(diet)).andExpect(status().isOk());
         String link = approveLink(trainer, application);
-        connect(otherTrainer, member);
+        // Two trainers are only possible for a member who had both before V38.
+        ApprovedLinkFixture.earlierTrainer(jdbc, otherTrainer.id, member.id);
         member.call(request(diet)).andExpect(status().isOk());
         assertThat(used(member, "DIET")).as("Two trainers do not add or double a charge").isEqualTo(2);
 

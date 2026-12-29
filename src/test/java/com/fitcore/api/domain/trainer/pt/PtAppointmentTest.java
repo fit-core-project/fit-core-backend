@@ -53,6 +53,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.link.service.TrainerLinkService;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
@@ -120,8 +121,9 @@ class PtAppointmentTest {
         memberB = user("MEMBER");
         linkAA = connect(trainerA, memberA);
         linkAB = connect(trainerA, memberB);
-        linkBA = connect(trainerB, memberA);
-        linkBB = connect(trainerB, memberB);
+        // 회원마다 트레이너 한 명이라는 규칙(V38) 전에 만들어진 둘째 연결. 예전 자료는 그대로 쓸 수 있어야 한다.
+        linkBA = ApprovedLinkFixture.earlierTrainer(jdbc, trainerB, memberA);
+        linkBB = ApprovedLinkFixture.earlierTrainer(jdbc, trainerB, memberB);
     }
 
     // ---------------------------------------------------------------- 상태와 응답 모양
@@ -606,6 +608,8 @@ class PtAppointmentTest {
         // 복구나 재동의만으로는 열리지 않는다.
         assertClosed(linkAA, confirmed, pending, false);
 
+        // 새로 승인받으려면 다른 트레이너와의 연결을 먼저 끝내야 한다.
+        signedIn(memberA, () -> linkService.disconnect(linkBA));
         String fresh = connect(trainerA, memberA);
         assertThat(fresh).isNotEqualTo(linkAA);
         assertClosed(linkAA, confirmed, pending, false);

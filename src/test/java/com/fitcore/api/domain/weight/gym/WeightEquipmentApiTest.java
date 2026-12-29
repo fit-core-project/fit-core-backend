@@ -48,6 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.link.service.TrainerLinkService;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
@@ -363,7 +364,7 @@ class WeightEquipmentApiTest {
 
         String link = connect(trainer, member);
         connect(trainer, other);
-        connect(rival, member);
+        ApprovedLinkFixture.earlierTrainer(jdbc, rival, member);
         assertDenied(trainer, member);
 
         // 다른 종류의 공유로는 열리지 않는다.

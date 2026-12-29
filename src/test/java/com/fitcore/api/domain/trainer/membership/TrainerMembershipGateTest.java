@@ -38,6 +38,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
 @ActiveProfiles("test")
 class TrainerMembershipGateTest {
     private static final String BASE = "/api/trainer/members";
+    private static final String RELATIONSHIPS = "/api/trainer/relationships";
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 28, 0, 0);
 
     @Autowired
@@ -66,11 +67,13 @@ class TrainerMembershipGateTest {
         String token = "Bearer " + tokenProvider.createToken(new UsernamePasswordAuthenticationToken(
             new PrincipalDetails(users.findById(user("TRAINER")).orElseThrow()), null, List.of()), null);
 
-        for (String path : List.of(BASE, BASE + "/capacity", BASE + "/applications")) {
+        for (String path : List.of(BASE, BASE + "/capacity", BASE + "/applications", RELATIONSHIPS)) {
             mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
             mockMvc.perform(get(path).header(JwtFilter.AUTHORIZATION_HEADER, token)).andExpect(status().isNotFound());
         }
-        for (String path : List.of(BASE + "/code", BASE + "/applications", BASE + "/x/approve", BASE + "/x/reject")) {
+        for (String path : List.of(BASE + "/code", BASE + "/applications", BASE + "/x/approve", BASE + "/x/reject",
+            RELATIONSHIPS + "/x/pause", RELATIONSHIPS + "/x/resume", RELATIONSHIPS + "/x/end", RELATIONSHIPS + "/transfers")) {
+            mockMvc.perform(post(path)).andExpect(status().isUnauthorized());
             mockMvc.perform(post(path).header(JwtFilter.AUTHORIZATION_HEADER, token)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"x\"}")).andExpect(status().isNotFound());
         }

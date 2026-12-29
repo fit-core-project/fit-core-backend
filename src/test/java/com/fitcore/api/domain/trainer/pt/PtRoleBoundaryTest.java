@@ -2,6 +2,7 @@ package com.fitcore.api.domain.trainer.pt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -43,6 +44,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
 import com.fitcore.api.domain.trainer.pt.PtAppointmentRequests.CreateRequest;
@@ -122,8 +124,15 @@ class PtRoleBoundaryTest {
         memberB = user("MEMBER");
         linkAA = connect(trainerA, memberA);
         linkAB = connect(trainerA, memberB);
-        linkBA = connect(trainerB, memberA);
-        linkBB = connect(trainerB, memberB);
+        // 회원마다 트레이너 한 명이라는 규칙(V38) 전에 만들어진 둘째 연결. 예전 자료는 그대로 쓸 수 있어야 한다.
+        linkBA = ApprovedLinkFixture.earlierTrainer(jdbc, trainerB, memberA);
+        linkBB = ApprovedLinkFixture.earlierTrainer(jdbc, trainerB, memberB);
+    }
+
+    /** 새로 승인받으려면 다른 트레이너와의 연결을 먼저 끝내야 한다. */
+    private String reconnectAfterLeavingTheOtherTrainer() throws Exception {
+        assertThat(send(token(memberA), delete("/api/trainer/links/{id}", linkBA), "").getStatus()).isEqualTo(204);
+        return connect(trainerA, memberA);
     }
 
     // ---------------------------------------------------------------- 역할과 계정 상태
@@ -182,7 +191,7 @@ class PtRoleBoundaryTest {
             privacy.grant(memberA, ConsentPurpose.SERVICE, ConsentPurpose.SERVICE.version());
             assertClosed(linkAA, confirmed, pending);
         }
-        String fresh = connect(trainerA, memberA);
+        String fresh = reconnectAfterLeavingTheOtherTrainer();
         assertThat(fresh).isNotEqualTo(linkAA);
         assertClosed(linkAA, confirmed, pending);
         for (JsonNode old : List.of(confirmed, pending)) {
@@ -275,7 +284,7 @@ class PtRoleBoundaryTest {
             assertRefused(act(token(party), asMember, attended, "cancel"), 404);
         }
         // 회원으로 확정했던 시간도 끝난 연결의 것이라 두 사람 모두 다시 쓸 수 있다.
-        body(create(token(trainerA), connect(trainerA, memberA), "10:00", "11:00"), 201);
+        body(create(token(trainerA), reconnectAfterLeavingTheOtherTrainer(), "10:00", "11:00"), 201);
         body(create(token(trainerB), linkBB, "10:00", "11:00"), 201);
         assertUnchanged(taught);
         assertUnchanged(attended);

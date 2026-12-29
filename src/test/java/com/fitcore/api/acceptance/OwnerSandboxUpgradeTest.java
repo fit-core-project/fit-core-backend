@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,8 +38,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * A used sandbox of the release with two members, taken through V36 and POST /api/v1/admin/sandbox to ten members.
  *
  * <p>The application starts on the V35 schema and the test applies V36 itself. That happens once for each database, so
- * this class holds one journey.
+ * this class holds one journey. The current code also reads the two empty columns of V38. They are added before any
+ * account exists, so every comparison below still sees only what V36 and the upgrade do.
  */
+@Sql("/db/migration/V38__trainer_relationships.sql")
 @TestPropertySource(properties = {"spring.flyway.target=35", "fit.trainer.pt.enabled=true",
     "fit.trainer.pt.sessions.enabled=true"})
 class OwnerSandboxUpgradeTest extends SandboxPaidSupport {

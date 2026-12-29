@@ -48,6 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.inquiry.CoachMetricGrants.Grant;
 import com.fitcore.api.domain.trainer.link.TrainerLinks;
@@ -277,7 +278,7 @@ class CoachMetricGrantsTest {
     void theLookupAnswersOnlyTheTrainerOfThatLink() throws Exception {
         ok(member, save(link, true, true));
         String otherTrainer = trainer();
-        String otherLink = connect(otherTrainer, member);
+        String otherLink = ApprovedLinkFixture.earlierTrainer(jdbc, otherTrainer, member);
         String otherMember = connect(trainer, member());
 
         for (String caller : new String[] {otherTrainer, member, null, "", JwtFilter.DEMO_USER_ID, trainer.toUpperCase()}) {

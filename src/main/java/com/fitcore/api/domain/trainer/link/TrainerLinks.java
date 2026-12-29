@@ -18,8 +18,9 @@ import com.fitcore.api.global.error.exception.BusinessException;
 /**
  * Active trainer-member links for the other trainer modules. Every call re-reads the link and checks that both
  * accounts still hold their role in the epoch the link was made in, and that the trainer approved this membership.
- * A link from before approvals existed has no such evidence and stays inactive. The bean always exists so dependents
- * can be wired, but while fit.trainer.enabled is off no link is active.
+ * A link from before approvals existed has no such evidence and stays inactive, and so does a paused link until the
+ * member resumes it. The bean always exists so dependents can be wired, but while fit.trainer.enabled is off no link is
+ * active.
  *
  * <p>This proves the connection only. It is not consent to read any member record.
  *
@@ -72,7 +73,8 @@ public class TrainerLinks {
 
     private boolean isActive(TrainerLinkEntity link) {
         TrainerAccess access = trainerAccess.getIfAvailable();
-        return access != null && link.getRevokedAt() == null
+        // approved() re-reads the pause as well, because Hibernate may still hold this row from before it.
+        return access != null && link.getRevokedAt() == null && link.getPausedAt() == null
             && access.activeTrainer(link.getTrainerId())
             && access.activeMember(link.getMemberId())
             && access.epoch(link.getTrainerId()) == link.getTrainerEpoch()

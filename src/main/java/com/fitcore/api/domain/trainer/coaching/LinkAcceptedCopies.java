@@ -22,13 +22,13 @@ import com.fitcore.api.domain.trainer.link.TrainerLinks;
 @ConditionalOnProperty(name = "fit.trainer.enabled", havingValue = "true")
 @RequiredArgsConstructor
 public class LinkAcceptedCopies implements AcceptedCopies {
-    // 같은 트랜잭션에서는 JPA 가 먼저 읽은 연결을 다시 쓰므로, 그 뒤에 커밋된 해제는 여기의 revoked_at 으로 막는다.
+    // 같은 트랜잭션에서는 JPA 가 먼저 읽은 연결을 다시 쓰므로, 그 뒤에 커밋된 해제와 중지는 여기의 revoked_at 과 paused_at 으로 막는다.
     // routine_finals.user_id 는 다른 컬럼과 조인하지 않고 값으로 비교한다(운영 collation 이 다를 수 있다).
     private static final String ACCEPTED = "SELECT i.copied_final_id, i.routine_final_id FROM trainer_links l"
         + " JOIN trainer_invites i ON i.link_id = l.link_id AND i.trainer_epoch = l.trainer_epoch"
         + " JOIN routine_finals c ON c.routine_final_id = i.copied_final_id"
         + " JOIN routine_finals s ON s.routine_final_id = i.routine_final_id"
-        + " WHERE l.link_id = :linkId AND l.revoked_at IS NULL"
+        + " WHERE l.link_id = :linkId AND l.revoked_at IS NULL AND l.paused_at IS NULL"
         + " AND l.trainer_id = :trainerId AND l.member_id = :memberId"
         + " AND i.trainer_id = :trainerId AND i.member_id = :memberId"
         + " AND i.used_at IS NOT NULL AND i.revoked_at IS NULL"
