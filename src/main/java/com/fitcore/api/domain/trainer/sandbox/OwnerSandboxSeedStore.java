@@ -40,7 +40,7 @@ class OwnerSandboxSeedStore {
         Map.entry("diet_logs", OF_MEMBERS),
         Map.entry("nutrition_targets", OF_MEMBERS),
         Map.entry("trainer_pt_appointments", OF_EITHER),
-        Map.entry("trainer_pt_session_events", OF_EITHER),
+        // 기존 두 합성 회원의 등록만 있는 원장은 CoachPtFixture가 당사자와 버전까지 확인하고 보존한다.
         // 처음 상태에는 회원의 SERVICE 동의만 있다. 철회한 동의를 대신 되살리지 않는다.
         Map.entry("trainer_privacy_consents", "user_id IN (:ids) AND purpose <> 'SERVICE'"),
         Map.entry("trainer_share_consents", OF_EITHER),
