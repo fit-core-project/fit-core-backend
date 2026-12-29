@@ -136,7 +136,13 @@ public class CoachAskService {
             return clarify("회원에게 허용받은 기록, PT 일정과 횟수, 앱 사용법만 안내할 수 있어요.",
                 List.of(Topic.PT_BALANCE, Topic.AGENDA, Topic.GUIDE));
         }
-        String dated = relativeDay(question, LocalDate.now(ZoneId.of("Asia/Seoul")));
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        String calendar = CoachCalendarLanguage.resolve(question, today);
+        if (calendar == null) {
+            return clarify("이번 주와 다음 주의 PT 일정만 조회할 수 있어요. 날짜 한 개를 지정해 주세요.",
+                List.of(Topic.AGENDA));
+        }
+        String dated = relativeDay(calendar, today);
         CoachIntent intent = CoachIntent.read(dated, linkId != null, last, lastPeriod);
 
         if (intent.block() != null) {
