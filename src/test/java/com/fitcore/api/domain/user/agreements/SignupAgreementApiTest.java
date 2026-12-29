@@ -67,7 +67,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
 })
 class SignupAgreementApiTest {
     private static final String API = "/api/v1/auth/agreements";
-    private static final String VERSION = "2026-12-29.1";
+    private static final String VERSION = "2026-12-30.1";
     private static final String AGREE = body(VERSION, VERSION, "true");
     private static final String AGREED = AGREE;
     private static final String NOT_AGREED = body(VERSION, VERSION, "false");
@@ -131,14 +131,14 @@ class SignupAgreementApiTest {
         "[]",
         "{}",
         "{\"termsVersion\":",
-        "{\"termsVersion\":\"2026-12-29.1\",\"privacyVersion\":\"2026-12-29.1\"}",
-        "{\"termsVersion\":\"2026-12-29.1\",\"privacyVersion\":\"2026-12-29.1\",\"accepted\":false}",
-        "{\"termsVersion\":\"2026-12-29.1\",\"privacyVersion\":\"2026-12-29.1\",\"accepted\":null}",
-        "{\"termsVersion\":\"2026-12-29.1\",\"privacyVersion\":\"2026-12-29.1\",\"accepted\":\"true\"}",
-        "{\"termsVersion\":\"2026-12-29.1\",\"privacyVersion\":\"2026-12-29.1\",\"accepted\":1}",
-        "{\"termsVersion\":\"2026-12-29.1\",\"privacyVersion\":\"2026-12-29.1\",\"accepted\":[true]}",
-        "{\"termsVersion\":\"2026-12-29.1\",\"accepted\":true}",
-        "{\"privacyVersion\":\"2026-12-29.1\",\"accepted\":true}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"privacyVersion\":\"2026-12-30.1\"}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"privacyVersion\":\"2026-12-30.1\",\"accepted\":false}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"privacyVersion\":\"2026-12-30.1\",\"accepted\":null}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"privacyVersion\":\"2026-12-30.1\",\"accepted\":\"true\"}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"privacyVersion\":\"2026-12-30.1\",\"accepted\":1}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"privacyVersion\":\"2026-12-30.1\",\"accepted\":[true]}",
+        "{\"termsVersion\":\"2026-12-30.1\",\"accepted\":true}",
+        "{\"privacyVersion\":\"2026-12-30.1\",\"accepted\":true}",
         "{\"accepted\":true}"
     })
     void anythingButExplicitTrueWithBothVersionsIsBadRequest(String body) throws Exception {
@@ -153,11 +153,11 @@ class SignupAgreementApiTest {
 
     @ParameterizedTest
     @CsvSource({
-        "2026-12-28.1, 2026-12-29.1",
-        "2026-12-29.1, 2026-12-28.1",
-        "2026-12-29.2, 2026-12-29.2",
+        "2026-12-29.1, 2026-12-30.1",
+        "2026-12-30.1, 2026-12-29.1",
+        "2026-12-30.2, 2026-12-30.2",
         "'', ''",
-        "' 2026-12-29.1', 2026-12-29.1"
+        "' 2026-12-30.1', 2026-12-30.1"
     })
     void otherVersionsConflict(String terms, String privacy) throws Exception {
         Login login = newLogin();
@@ -177,6 +177,19 @@ class SignupAgreementApiTest {
             .andExpect(status().isUnsupportedMediaType());
 
         assertThat(receipts(login.userId())).isZero();
+    }
+
+    @Test
+    void socialOnlyReceiptRequiresNewAcceptanceAndStaysInHistory() throws Exception {
+        Login login = newLogin();
+        jdbc.update("INSERT INTO signup_agreements VALUES (?, '2026-12-29.1', '2026-12-29.1', '2026-12-29 01:00:00')",
+            login.userId());
+        read(login.token()).andExpect(jsonPath("$.accepted").value(false));
+        accept(login.token(), body("2026-12-29.1", "2026-12-29.1", "true")).andExpect(status().isConflict());
+        assertThat(receipts(login.userId())).isEqualTo(1);
+        accept(login.token(), AGREE).andExpect(status().isOk());
+        read(login.token()).andExpect(jsonPath("$.accepted").value(true));
+        assertThat(receipts(login.userId())).isEqualTo(2);
     }
 
     @Test
