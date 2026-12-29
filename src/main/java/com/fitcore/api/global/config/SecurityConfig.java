@@ -31,8 +31,10 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxEntry;
 import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
 import com.fitcore.api.global.auth.SandboxFilter;
+import com.fitcore.api.global.auth.SandboxTokenFilter;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.auth.jwt.OAuth2FailureHandler;
 import com.fitcore.api.global.auth.jwt.OAuth2SuccessHandler;
@@ -49,6 +51,7 @@ public class SecurityConfig {
     private final TokenProvider tokenProvider;
     private final TrainerAccess trainerAccess;
     private final OwnerSandboxService ownerSandboxService;
+    private final OwnerSandboxEntry ownerSandboxEntry;
     private final ObjectProvider<ClientRegistrationRepository> clientRegistrationRepositoryProvider;
 
     @Value("${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}")
@@ -123,7 +126,8 @@ public class SecurityConfig {
             // JWT 필터 추가
             .addFilterBefore(new JwtFilter(tokenProvider), UsernamePasswordAuthenticationFilter.class)
             // 실제 로그인을 확인한 뒤에만 합성 계정으로 바꾼다. 경로별 권한은 바뀐 계정으로 확인한다.
-            .addFilterAfter(new SandboxFilter(ownerSandboxService), JwtFilter.class);
+            .addFilterAfter(new SandboxTokenFilter(ownerSandboxEntry), JwtFilter.class)
+            .addFilterAfter(new SandboxFilter(ownerSandboxService), SandboxTokenFilter.class);
 
         return http.build();
     }

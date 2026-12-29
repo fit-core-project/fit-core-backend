@@ -32,7 +32,7 @@ public class JwtFilter extends GenericFilterBean {
         throws IOException, ServletException {
         HttpServletRequest httpServletRequest = (HttpServletRequest) request;
         HttpServletResponse httpServletResponse = (HttpServletResponse) response;
-        String jwt = resolveToken(httpServletRequest);
+        String jwt = bearerToken(httpServletRequest);
 
         if (StringUtils.hasText(jwt) && tokenProvider.validateToken(jwt)) {
             Authentication authentication;
@@ -62,7 +62,8 @@ public class JwtFilter extends GenericFilterBean {
         );
     }
 
-    private String resolveToken(HttpServletRequest request) {
+    /** @return Authorization 의 Bearer 값. 없으면 null */
+    public static String bearerToken(HttpServletRequest request) {
         String bearerToken = request.getHeader(AUTHORIZATION_HEADER);
         if (StringUtils.hasText(bearerToken) && bearerToken.startsWith("Bearer ")) {
             return bearerToken.substring(7);

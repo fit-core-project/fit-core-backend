@@ -2,13 +2,16 @@ package com.fitcore.api.domain.trainer.sandbox;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -18,17 +21,26 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.response.ErrorResponse;
 
-/** 소유자 본인만. SecurityConfig 의 경로 규칙과 서비스가 각각 확인한다. 계정 전환은 요청 헤더로 하므로 여기에 없다. */
+/**
+ * 소유자 본인의 보통 로그인으로만. SecurityConfig 의 경로 규칙과 서비스가 각각 확인한다.
+ * 요청 헤더로 고르는 방식에는 전환 API 가 필요 없다. 나가기는 어느 방식이든 헤더나 토큰을 버리는 것이다.
+ */
 @RestController
 @RequestMapping("/api/v1/admin/sandbox")
 @RequiredArgsConstructor
 @Tag(name = "Owner Sandbox API", description = "소유자가 합성 트레이너·회원으로 앱을 써 보는 샌드박스")
 public class OwnerSandboxController {
     private final OwnerSandboxService sandbox;
+    private final OwnerSandboxEntry entry;
 
     public record ResetRequest(@NotNull @AssertTrue Boolean confirmed) {
+    }
+
+    /** enum 으로 받으면 숫자(순서)도 통하므로 글자로 받아 이름과 정확히 비교한다. */
+    public record EnterRequest(@NotNull @Pattern(regexp = "TRAINER|MEMBER_1|MEMBER_2") String persona) {
     }
 
     @GetMapping
@@ -47,6 +59,15 @@ public class OwnerSandboxController {
         description = "합성 계정의 기록만 지우고 처음 상태로 되돌립니다. AI 사용량과 금액은 되돌리지 않습니다.")
     public SandboxState reset(Authentication login, @Valid @RequestBody ResetRequest request) {
         return sandbox.reset(login);
+    }
+
+    @PostMapping("/enter")
+    @Operation(summary = "합성 계정으로 전환",
+        description = "최대 15분짜리 토큰을 줍니다. 갱신할 수 없고, 버리면 소유자로 돌아옵니다. 초기화하면 바로 끝납니다.")
+    public ResponseEntity<OwnerSandboxEntry.Entered> enter(
+        Authentication login, HttpServletRequest http, @Valid @RequestBody EnterRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+            entry.enter(login, JwtFilter.bearerToken(http), SandboxPersona.valueOf(request.persona())));
     }
 
     @ExceptionHandler(SandboxException.class)
