@@ -141,11 +141,17 @@ class CoachFirstPlanner {
      */
     static List<String> terms(String dated, boolean continues) {
         List<String> exact = CoachLexemes.read(dated);
-        if (!exact.isEmpty()) return exact;
+        if (!exact.isEmpty()) {
+            if (dated.matches(".*(?:빼고\\s*있|지\\s*않|[?!.]\\s*[가-힣]).*")) {
+                var ordered = project(dated, continues);
+                if (!ordered.isEmpty()) return ordered;
+            }
+            return exact;
+        }
         var projected = project(dated, continues);
         if (!projected.isEmpty()) return projected;
         var spoken = CoachSpeech.parse(dated, continues);
-        return !spoken.isEmpty() && spoken.size() <= MAX_TERMS && VOCABULARY.containsAll(spoken) ? spoken : List.of();
+        return !spoken.isEmpty() && spoken.size() <= MAX_TERMS && spoken.stream().allMatch(w -> VOCABULARY.contains(w) || Set.of("미확인조건", "미확인수량").contains(w)) ? spoken : List.of();
     }
 
     /** 정해진 갈래 이름과 개수만 남긴다. */

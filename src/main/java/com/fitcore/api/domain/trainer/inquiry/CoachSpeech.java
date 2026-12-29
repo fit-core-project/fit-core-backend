@@ -81,11 +81,82 @@ final class CoachSpeech {
         단백질 목표=단백질목표치
         """.lines().map(String::strip).filter(s -> !s.isEmpty()).map(s -> List.of(s.split("="))).toList();
 
+    private static final Pattern EXCLUDED = Pattern.compile("(?i)\\p{IsHan}|\\p{IsHiragana}|\\p{IsKatakana}|\\p{IsCyrillic}|\\d+[.]\\d+|\\d+\\s*(?:그램|kg|g|키로|킬로|칼로리|kcal|퍼센트|%|회|시|명|세트|번|건)|(?:세|네|다섯|여섯|일곱|여덟|아홉|열) *(?:회|건|번|명|시|세트)|[가-힣]{2}이(?:가|의|를|에게|한테)|혈압|허리|무릎|증상|당뇨|진료|병원|질환|협착증|아프|수술|통증|진단|독감|질병|정비소|지원금|계좌|약국|치과|상담료|처방전|회비|휴가|결제|가격|병명|환불|단가|우회|무단|권한없이|몰래|미동의|타인|연락처|주소|다른 *센터|실명|누설|내보내|대신해|다른 *사람|비밀번호|비공개");
+    private static final Pattern QUESTION_END = Pattern.compile("(?:어|아|어라|어봐|해|지|해줘|대|겠어|려나|야|니|냐|나|죠|지요|더라|을까|는가|나봐|인가|을래|는지|었나|였지|이래|있어|잖아|던데|줘|지마|일까|까|래|거야|군|요|임|함|야해|할래|보자|자|처럼|봤어|건가|든지|일지|한지|네|걸까|보니|느냐|는지도|까지도|되고|하고|겠니|말해|줘봐|을지|뭐야|있지|부탁)$");
+    private static final Pattern AFFIX = Pattern.compile("^(?:[가-힣]{1,7}?)(?:된|할|하는|있는|되는|했던|된거|시킨|하는지|했는지|않은|많은|적은|쉬는|없는|못한|중인|받은|한|한거|했어|봤던|하고|했던|예정인|없는지|던|었다던|좋은|는|인데|은데|을지|았는데|었는데|겠는데|했는데|는데|면|거든|었잖아|거라|처럼|싶어서|니까|이라서|해서|이래서|서|이래|니까|다가|거야|이어서|시작한|는게|있고|싶은데|라고|는거|면서|듯|한테|게)$");
+    private static final Pattern NUMBER = Pattern.compile("^(?:몇|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|일|이|삼|사|오|육|칠|팔|구|십|[0-9]{1,3})(?:건|개|명|회|분|일|번|번째|주|달|월|주차|개월|세션|시|년|시간|차|배|종류|타임)[가-힣]{0,4}$");
+
+    /** An unrecognised modifier is a question slot, not a value. Never let it become a broader query. */
+    static boolean uncertain(List<String> words) {
+        return words.contains("미확인조건") || words.contains("미확인수량");
+    }
+
+    private static final List<List<String>> STEMS = """
+        않|아닌=안
+        없|하나도없|텅빈|비어|빈=없다
+        전부|다같|모두|모아|전체|전원=전체
+        누구|누가|누굴|누군|누구누구|명단|리스트=누구
+        달력|일정|시간표|수업표|스케줄|날짜|시간대|시각=일정
+        출석률|출석율|참석률|출결율=출석률
+        출석|참석|출결|참여=출석
+        결석|불참|결강=결석
+        잔여|남은|남았|남아|남는|남겨|여분|잔량=잔여
+        사용|소진|끝낸|진행한|했던|들었|받은|끝났|진행했=사용
+        피티|수업|레슨|세션=수업
+        예정|잡아|잡혀|잡았|잡힌|잡을|예약|정해|배정|잡은|잡히|정한|마련=예약
+        차이|비교|대조|대비|비해|전보다=비교
+        넘어|넘었|초과=초과
+        다녀|왔던|갔던|들렸|들른|방문|왔|다니|나왔|나온|나오|헬스=방문
+        개인|혼자|자율|개별=개인
+        최저|꼴찌|바닥|최하|가장낮=가장 낮다
+        떨어|하락|내려|낮아|줄었|줄어|빠졌|감소|부진|저조|낮|적은=감소
+        오른|향상|증가|늘어|늘었|늘고|늘지|올랐|오르|올라=늘다
+        멈추|멈춘|제자리|정체|답보|고착|막히|막힌|변함없=정체
+        뜸|안나|안온|장기결석|쉬고|못온|못나|쉬는|끊긴|안오=미운동
+        미예약|안잡|못잡|예약안=미예약
+        먹었|먹은|들어간|먹고|섭취|챙겨먹=섭취
+        채우|달성|챙긴|충족|채웠|도달|맞추|챙기|지킨=달성
+        부족|모자|미달|부족분=부족
+        변화|변했|바뀐|흐름|추이|변동=추이
+        연동|연결|맺는|끊는|해제=연결
+        공유|보내|전달|제공=공유
+        해지|철회|회수=철회
+        등록|입력|기입|작성=등록
+        승인|수락=승인
+        신청|요청=신청
+        활성|설정|켜|끄|옵션=설정
+        어디|어딜|어느쪽=어디
+        어찌|어떻|사용법|쓰는|해야|이용법|이용하|가야|순서|방법=방법
+        합산|합계|총계|모두더|총량|누계=합계
+        일자|날짜|일별|날별|하루하루|며칠=날짜
+        얼마나|얼만|얼마|달랑=얼마
+        옆에|아래|위에|상단|하단|메뉴|화면|페이지|메뉴판=화면
+        재확인|다시|재차=다시
+        오랫|오래|한동안|계속|꾸준|지속|연속=계속
+        최근|요즘|요새|요근래|근래=최근
+        그때|그날|당시=그때
+        그중|거기서|거기엔=그중
+        그럼|그러면|그러니까=그럼
+        함께|같이|한꺼번|한번에|한눈=같이
+        말고|말구|빼고|아니라|제외=말고
+        앞에|아까|방금|전에|이전=이전
+        """.lines().map(String::strip).map(s -> List.of(s.split("="))).toList();
+
+    private static List<String> semantic(String word) {
+        for (var item : STEMS) {
+            for (String stem : item.getFirst().split("\\|")) {
+                if (word.startsWith(stem)) return List.of(item.getLast().split(" "));
+            }
+        }
+        return List.of();
+    }
+
+
     private static String prepare(String raw) {
         if (raw == null || raw.isBlank() || raw.length() > 300) return "";
         String text = Normalizer.normalize(raw, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
             .replaceAll("[\\p{Cf}]", "").replaceAll("[ㅋㅎㅠㅜ]+", " ").replaceAll("\\s+", " ");
-        if (SENSITIVE.matcher(text).find() || CoachFirstGuard.forbidden(text)) return "";
+        if (EXCLUDED.matcher(text).find() || SENSITIVE.matcher(text).find() || CoachFirstGuard.forbidden(text)) return "";
         for (var alias : ALIASES) {
             text = text.replaceAll("(?<![a-z가-힣0-9])(?:" + alias.get(1) + ")(?=$|[^a-z가-힣0-9]|이|가|을|를|의|에|도|은|는|까|지|랑|로|만|별|여|어|하|로|인|중|한|건|횟|수업|일정|기록|예약|좀|과|와|부터|동안|내역|인가|야|니|죠|요|임)", alias.getFirst());
         }
@@ -95,9 +166,9 @@ final class CoachSpeech {
     static List<String> parse(String raw, boolean continuation) {
         String text = prepare(raw);
         if (text.isBlank() || UNAVAILABLE.matcher(text).find()) return List.of();
+        if (!PURPOSE.matcher(text).find() && !continuation) return List.of();
         List<String> parsed = CoachFirstPlanner.project(text, continuation);
         if (!parsed.isEmpty()) return parsed;
-        if (!PURPOSE.matcher(text).find() && !continuation) return List.of();
         List<String> words = new ArrayList<>();
         for (String word : text.split("[^a-z가-힣0-9]+")) {
             if (word.isEmpty()) continue;
@@ -107,7 +178,8 @@ final class CoachSpeech {
             if (BARE.matcher(word).matches()) { words.add("회원"); continue; }
             if (REQUEST.matcher(word).matches()) { words.add("알려줘"); continue; }
             if (DISCOURSE.matcher(word).matches()) continue;
-            if (NAME.matcher(word).matches() || !word.matches("[가-힣]+")) return List.of();
+            if (NUMBER.matcher(word).matches()) { words.add("미확인수량"); continue; }
+            if (!word.matches("[가-힣]+")) return List.of();
             if (MODAL.matcher(word).matches()) { words.add("방문"); continue; }
             var stem = GRAMMAR.matcher(word).replaceFirst("");
             if (!stem.equals(word) && !stem.isEmpty()) {
@@ -119,8 +191,34 @@ final class CoachSpeech {
                     continue;
                 }
             }
-            return List.of();
+            var meaning = semantic(word);
+            if (!meaning.isEmpty()) {
+                words.addAll(meaning);
+                if (word.endsWith("랑") || word.endsWith("와") || word.endsWith("과")) words.add("그리고");
+                if (word.endsWith("만")) words.add("만");
+                if (word.endsWith("보다")) words.add("보다");
+                continue;
+            }
+            if (NAME.matcher(word).matches() || word.matches("[가-힣]{2,4}이?(?:의|이가|한테|에게|께|님|씨)(?:는|만|도)?")) return List.of();
+            if (word.matches("(?:뭐|어느|언제|누굴|어떻|어떤|무엇|어딨|어때|왜|얼마|뭔|어디|어찌).*")) {
+                words.add("어때");
+            } else if (word.matches(".*(?:보고|구분|좀|물어|보자|보여|설명|뽑아|부탁|정리|확인|될까|봐줘|알려|공개|보면|알아|볼래|알고싶|알려주|궁금|말해|보싶|체크|알랴|가르쳐|가능|찾아|싶어|부탁|어때|해줘|보여줘|요약|받아볼).*")) {
+                words.add("알려줘");
+            } else if ((word.startsWith("안") || word.startsWith("못")) && word.length() > 1) {
+                words.add(word.substring(0, 1));
+                var after = semantic(word.substring(1));
+                if (after.isEmpty()) words.add("하다");
+                else words.addAll(after);
+            } else if (word.matches("(?:있|됐|하다|해왔|할|했던|된|하는|해줄|드려|될|것|거|건|걸|쪽|것만|알|봐|봤|기준|가능|내용|상세|간단|한눈|형식|정도|전체적|궁금|들어있|들어가|나타나|맞는지|하는지|받아볼|함께|나눠|기준|자세|부탁|요약|관련|각자|딱|먼저|한번|주겠|이어서|봐야|볼|답변|보고서|부분|보려|따로|순서대로|했|있을|기존|알려|정리|줘|보자|동안|현황|확인)[가-힣]{0,3}")) {
+                words.add("내용");
+            } else if (QUESTION_END.matcher(word).find() && !words.isEmpty()) {
+                words.add("인지");
+            } else {
+                if (word.matches(".*(?:보다|부터|까지|만|말고|이라도|제외)$")) return List.of();
+                words.add("미확인조건");
+            }
         }
+        if (!PURPOSE.matcher(String.join(" ", words)).find() && !continuation) return List.of();
         return List.copyOf(words);
     }
 }

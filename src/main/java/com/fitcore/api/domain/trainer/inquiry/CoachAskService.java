@@ -246,6 +246,10 @@ public class CoachAskService {
     private CoachAskResponse execute(String userId, String linkId, String dated, CoachIntent input,
                                      List<CoachIntentPlanner.Tool> tools, Subject last, When lastPeriod, Party party, String template) {
         if (tools.isEmpty()) return clarify(UNKNOWN, List.of());
+        if (firstEnabled && CoachSpeech.uncertain(CoachFirstPlanner.terms(dated, last != null))) {
+            route(Exit.PLAN_HELD);
+            return clarify("조건을 정확히 확인하지 못했어요. 조회할 항목과 기간을 하나씩 알려 주세요.", input.subjects());
+        }
         if (tools.stream().anyMatch(tool -> tool.subject() == Topic.GUIDE)) {
             if (tools.size() != 1) return clarify(AMBIGUOUS, List.of());
             var help = guide(dated, true);
@@ -257,9 +261,8 @@ public class CoachAskService {
             }
             return help;
         }
-        var terms = CoachLexemes.read(dated);
-        if (firstEnabled && terms.isEmpty()) {
-            terms = CoachFirstPlanner.terms(dated, last != null);
+        var terms = firstEnabled ? CoachFirstPlanner.terms(dated, last != null) : CoachLexemes.read(dated);
+        if (firstEnabled && CoachLexemes.read(dated).isEmpty()) {
             dated = String.join(" ", terms);
         }
         final var grounded = terms;
