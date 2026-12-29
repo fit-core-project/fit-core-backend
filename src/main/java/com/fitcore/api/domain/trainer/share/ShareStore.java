@@ -206,6 +206,7 @@ class ShareStore {
         jdbc.update("DELETE FROM trainer_coaching_comments WHERE link_id = :linkId", params);
         jdbc.update("DELETE FROM trainer_coaching_schedules WHERE link_id = :linkId", params);
         jdbc.update("DELETE FROM trainer_coaching_notices WHERE link_id = :linkId", params);
+        jdbc.update("DELETE FROM trainer_coach_metric_grants WHERE link_id = :linkId", params);
     }
 
     int endExpired(LocalDateTime now) {

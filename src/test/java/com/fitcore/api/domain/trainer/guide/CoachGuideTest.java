@@ -138,6 +138,8 @@ class CoachGuideTest {
         POST /api/trainer/help/search
         POST /api/trainer/help/links/{linkId}/insights
         POST /api/trainer/help/ask
+        GET /api/trainer/help/sharing/{linkId}
+        PUT /api/trainer/help/sharing/{linkId}
         GET /api/trainer/pt/links/{linkId}/appointments
         POST /api/trainer/pt/links/{linkId}/appointments
         POST /api/trainer/pt/links/{linkId}/appointments/{id}/reschedule
@@ -194,8 +196,9 @@ class CoachGuideTest {
         entry(CoachFeature.AI_USAGE, List.of("/api/trainer/ai-budget")),
         entry(CoachFeature.TRAINER_APPLICATION, List.of("/api/trainer-applications", "/api/trainer/me")));
 
-    /** 관리자 집계. */
-    private static final List<String> NOT_GUIDED_APIS = List.of("/api/trainer/privacy/reports");
+    /** 관리자 집계와, 아직 단추가 있는 화면이 없는 회원 설정. 화면이 생기면 안내를 쓰고 여기서 뺀다. */
+    private static final List<String> NOT_GUIDED_APIS = List.of("/api/trainer/privacy/reports",
+        "/api/trainer/help/sharing");
 
     /** 서버가 회원 역할만 받는 기능. */
     private static final Set<CoachFeature> MEMBER_ONLY = EnumSet.of(CoachFeature.CHECK_IN, CoachFeature.CONSENT,
