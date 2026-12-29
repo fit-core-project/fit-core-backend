@@ -62,11 +62,12 @@ class DeskSeriesTest extends DeskTestSupport {
 
     @Test
     void oneTakenDateBooksNothingUntilTheTrainerLeavesItOut() throws Exception {
-        // 트레이너의 다른 회원, 회원의 다른 트레이너, 이 연결의 기존 수업이 하루씩 막는다.
+        // 다른 회원에게 한 제안, 다른 회원의 확정된 수업, 이 연결의 기존 수업이 하루씩 막는다.
         propose(trainerA, linkAB, monday, "19:30", "20:30");
-        confirmed(trainerB, memberA, linkBA, monday.plusWeeks(1), "18:30", "19:01");
+        confirmed(trainerA, memberB, linkAB, monday.plusWeeks(1), "18:30", "19:01");
         propose(trainerA, linkAA, monday.plusWeeks(2), "19:10", "19:20");
-        // 맞닿은 수업과 끝난 제안은 막지 않는다.
+        // 다른 트레이너와 그 회원의 같은 시각 수업, 맞닿은 수업, 끝난 제안은 막지 않는다.
+        confirmed(trainerB, memberC, linkBC, monday.plusWeeks(3), "19:00", "20:00");
         propose(trainerA, linkAB, monday.plusWeeks(3), "18:00", "19:00");
         propose(trainerA, linkAB, monday.plusWeeks(3), "20:00", "21:00");
         decide(trainerA, propose(trainerA, linkAB, monday.plusWeeks(3), "19:00", "20:00"), "cancel");
@@ -76,7 +77,7 @@ class DeskSeriesTest extends DeskTestSupport {
         JsonNode preview = ok(preview(trainerA, linkAA, all), 200);
         assertThat(values(preview.path("occurrences"), "conflict")).containsExactly("OVERLAP", "OVERLAP", "OVERLAP", "null");
         assertThat(preview.path("conflictCount").asInt()).isEqualTo(3);
-        assertThat(preview.toString()).doesNotContain(linkAB, linkBA);
+        assertThat(preview.toString()).doesNotContain(linkAB, linkBC);
         refused(create(trainerA, linkAA, all), 409, "DESK_SERIES_CONFLICT");
 
         // 겹치는 날짜가 마지막에 있어도 앞에서 만든 수업이 남지 않는다.
@@ -127,17 +128,17 @@ class DeskSeriesTest extends DeskTestSupport {
         assertThat(count("trainer_pt_appointments", "link_id", linkAA)).isEqualTo(6);
     }
 
-    /** 같은 회원을 두고 두 트레이너가, 같은 트레이너를 두고 두 회원이 겨룬다. 진 쪽은 하나도 남기지 않는다. */
+    /** 같은 트레이너를 두고 두 회원이 겨룬다. 진 쪽은 하나도 남기지 않고, 같은 시각의 다른 트레이너 예약은 그대로 된다. */
     @RepeatedTest(3)
     void overlappingSeriesSentTogetherLeaveExactlyOneWhole() throws Exception {
         List<MockHttpServletResponse> responses = race(List.of(
             () -> create(trainerA, linkAA, request(uuid(), monday, 3, "\"MON\",\"WED\"", "19:00", "20:00", "")),
-            () -> create(trainerB, linkBA, request(uuid(), monday, 3, "\"WED\",\"MON\"", "19:30", "20:30", "")),
+            () -> create(trainerB, linkBC, request(uuid(), monday, 3, "\"WED\",\"MON\"", "19:30", "20:30", "")),
             () -> create(trainerA, linkAB, request(uuid(), monday.plusDays(14), 1, "\"WED\"", "18:30", "19:30", ""))));
         List<Integer> booked = List.of(count("trainer_pt_appointments", "link_id", linkAA),
-            count("trainer_pt_appointments", "link_id", linkBA), count("trainer_pt_appointments", "link_id", linkAB));
-        // linkAA 는 나머지 둘과 모두 겹치고, 나머지 둘은 서로 겹치지 않는다.
-        assertThat(booked).isIn(List.of(6, 0, 0), List.of(0, 6, 1));
+            count("trainer_pt_appointments", "link_id", linkBC), count("trainer_pt_appointments", "link_id", linkAB));
+        // linkAA 와 linkAB 는 트레이너가 같아 하나만 된다. linkBC 는 linkAA 와 시각이 겹쳐도 두 사람이 모두 달라 늘 된다.
+        assertThat(booked).isIn(List.of(6, 6, 0), List.of(0, 6, 1));
         for (int i = 0; i < 3; i++) {
             if (booked.get(i) > 0) {
                 assertThat(responses.get(i).getStatus()).isEqualTo(201);

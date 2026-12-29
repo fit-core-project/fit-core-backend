@@ -64,7 +64,8 @@ import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 
 /**
- * 트레이너 둘과 회원 둘로 데스크 API 를 실제 보안 필터, 역할·승인·동의 판단, V52 스키마와 함께 확인한다. 모두 합성 자료다.
+ * 트레이너 둘과 회원 셋으로 데스크 API 를 실제 보안 필터, 역할·승인·동의 판단, V52 스키마와 함께 확인한다. 모두 합성 자료다.
+ * 회원마다 트레이너는 한 명이다 (V38). memberA 와 memberB 는 trainerA 의 회원이고 memberC 는 trainerB 의 회원이다.
  *
  * <p>H2 는 InnoDB 의 공유 잠금과 교착을 재현하지 않는다. 기본 격리 수준만은 MariaDB 처럼 REPEATABLE READ 로 맞춘다. H2
  * 기본값에서는 쓰기의 READ_COMMITTED 를 빠뜨려도 경합 테스트가 통과한다.
@@ -113,10 +114,11 @@ abstract class DeskTestSupport {
     String trainerB;
     String memberA;
     String memberB;
+    String memberC;
     /** 트레이너와 회원 순서. linkAB 는 trainerA 와 memberB 의 연결이다. */
     String linkAA;
     String linkAB;
-    String linkBA;
+    String linkBC;
 
     enum Revocation { DISCONNECTED, TRAINER_SUSPENDED, SERVICE_WITHDRAWN }
 
@@ -126,9 +128,10 @@ abstract class DeskTestSupport {
         trainerB = user("TRAINER", "코치B");
         memberA = user("MEMBER", "민지");
         memberB = user("MEMBER", "민지");
+        memberC = user("MEMBER", "민지");
         linkAA = connect(trainerA, memberA);
         linkAB = connect(trainerA, memberB);
-        linkBA = connect(trainerB, memberA);
+        linkBC = connect(trainerB, memberC);
     }
 
     @AfterEach
@@ -283,7 +286,7 @@ abstract class DeskTestSupport {
         assertThat(response.getStatus()).as(text(response)).isEqualTo(status);
         assertThat(response.getHeader("Cache-Control")).contains("no-store");
         assertThat(text(response)).contains("\"code\":\"" + code + "\"").doesNotContain("SECRET", "@fitcore.test",
-            trainerA, trainerB, memberA, memberB, linkAA, linkAB, linkBA);
+            trainerA, trainerB, memberA, memberB, memberC, linkAA, linkAB, linkBC);
     }
 
     /**

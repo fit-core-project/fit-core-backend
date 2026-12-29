@@ -44,8 +44,10 @@ class DeskDeliveryTest extends DeskTestSupport {
         assertThat(item.path("version")).isEqualTo(sent.path("version"));
         assertThat(item.path("routineBlocks").get(0).path("exerciseName").asText()).isEqualTo("Bench Press");
         assertNothingPrivate(inbox);
-        // 같은 회원의 다른 트레이너 연결에는 나타나지 않는다.
-        assertThat(ok(inbox(memberA, linkBA), 200).path("deliveries")).isEmpty();
+        // 같은 트레이너의 다른 회원에게도, 다른 트레이너의 회원에게도 나타나지 않는다.
+        assertThat(ok(inbox(memberB, linkAB), 200).path("deliveries")).isEmpty();
+        assertThat(ok(inbox(memberC, linkBC), 200).path("deliveries")).isEmpty();
+        refused(inbox(memberA, linkBC), 404, "DESK_NOT_FOUND");
 
         JsonNode accepted = ok(act(memberA, linkAA, item, "accept"), 200);
         assertThat(accepted.path("deliveryId")).isEqualTo(sent.path("id"));

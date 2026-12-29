@@ -25,7 +25,7 @@ class DeskOverviewTest extends DeskTestSupport {
     void showsLessonsOfEveryMemberAndTellsMembersWithTheSameNameApart() throws Exception {
         JsonNode first = confirmed(trainerA, memberA, linkAA, day, "10:00", "11:00");
         JsonNode second = propose(trainerA, linkAB, day, "09:00", "09:50");
-        propose(trainerB, linkBA, day, "15:00", "16:00");
+        propose(trainerB, linkBC, day, "15:00", "16:00");
 
         JsonNode seen = overview(trainerA, day, day);
         assertThat(seen.path("today").asText()).isEqualTo(today.toString());
@@ -39,7 +39,7 @@ class DeskOverviewTest extends DeskTestSupport {
             assertThat(member.path("ledgerVersion").isIntegralNumber()).isTrue();
             assertThat(member.path("ledgerVersion").asLong()).isZero();
         }
-        // 다른 트레이너와의 수업은 같은 회원의 것이라도 보이지 않는다.
+        // 다른 트레이너의 수업은 이름이 같은 회원의 것이라도 보이지 않는다.
         assertThat(values(seen.path("lessons"), "id"))
             .containsExactly(second.path("id").asText(), first.path("id").asText());
         JsonNode lesson = seen.path("lessons").get(1);
@@ -52,7 +52,8 @@ class DeskOverviewTest extends DeskTestSupport {
         assertThat(lesson.path("expired").asBoolean()).isFalse();
         assertThat(lesson.path("outcome").isNull()).isTrue();
         assertThat(lesson.path("seriesId").isNull()).isTrue();
-        assertThat(seen.toString()).doesNotContain("SECRET", "@fitcore.test", trainerA, trainerB, memberA, memberB, linkBA);
+        assertThat(seen.toString()).doesNotContain("SECRET", "@fitcore.test", trainerA, trainerB, memberA, memberB, memberC,
+            linkBC);
 
         assertThat(values(overview(trainerB, day, day).path("members"), "sameName")).containsExactly("false");
         // 끝난 상태의 일정은 시간표에 없다.

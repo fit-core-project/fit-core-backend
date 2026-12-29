@@ -65,7 +65,7 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 /**
  * 멈춘 연결의 정산과 남은 예약 취소. 공개 API 와 H2 로 확인하고 모두 합성 자료다.
  *
- * <p>paused_at 은 V38 이 만든다. 아직 합쳐지지 않았으므로 여기서 같은 컬럼을 더한다. 이미 있으면 아무 일도 하지 않는다.
+ * <p>paused_at 은 V38 이 만든다. 여기서 더하지 않으므로 V38 이 빠지면 이 시험이 실패한다.
  * <br>H2 는 InnoDB 의 공유 잠금, 인덱스 잠금, 교착을 재현하지 않는다. MariaDB 에서도 따로 돌려야 한다.
  */
 @SpringBootTest(properties = {
@@ -112,7 +112,6 @@ class PtSettlementTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        jdbc.execute("ALTER TABLE trainer_links ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP(6)");
         at(day, "08:00");
         ReflectionTestUtils.setField(settlements, "clock", Clock.systemUTC());
         trainer = user("TRAINER");
@@ -181,7 +180,10 @@ class PtSettlementTest {
         assertThat(resumed.path("unprocessed")).containsExactly(first);
     }
 
-    /** V38 이 TrainerLinks 를 고치기 전에는 일시정지 중에도 평소의 정정이 된다. 그래도 정산은 되풀이할 수 없다. */
+    /**
+     * 일시정지 중에는 평소의 정정도 404 이고 재개해야 정정할 수 있다. 멈춘 뒤에 정산한 결과는 정정해도 같은 멈춘 시각으로는
+     * 되풀이할 수 없다. 실제로 다시 멈추면 새 시각이 저장되므로, 같은 시각으로 되돌리는 것은 이 규칙만 보려는 합성 상태다.
+     */
     @Test
     void aSettledLessonStaysSettledEvenAfterItsResultIsReversed() throws Exception {
         ok(grant(0, 10));
@@ -192,7 +194,12 @@ class PtSettlementTest {
         ok(reverse(2));
         stop(Stop.PAUSED, "12:00");
         ok(settle(uuid(), 3, lesson, "COMPLETED"));
+        assertThat(reverse(4).getStatus()).as("일시정지 중의 정정").isEqualTo(404);
+        assertThat(events(link)).isEqualTo(4);
+
+        jdbc.update("UPDATE trainer_links SET paused_at = NULL WHERE link_id = ?", link);
         ok(reverse(4));
+        stop(Stop.PAUSED, "12:00");
 
         JsonNode after = ok(call(trainer, get(settlement(link))));
         assertThat(counts(after)).isEqualTo("10/0/0/10");
