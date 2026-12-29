@@ -136,7 +136,13 @@ class WeightActualsApiTest {
         assertThat(result.required("weightKg").asDouble()).isEqualTo(15);
         assertThat(result.required("recent")).hasSize(3);
         assertThat(recommend(member, otherMachine, null).required("weightKg").isNull()).isTrue();
-        assertThat(recommend(member, null, null).required("weightKg").isNull()).isTrue();
+        JsonNode unselected = recommend(member, null, null);
+        assertThat(unselected.required("weightKg").isNull()).isTrue();
+        assertThat(unselected.required("recent")).isEmpty();
+        jdbc.update("DELETE FROM weight_equipment WHERE equipment_id = ?", machine);
+        JsonNode removed = recommend(member, null, null);
+        assertThat(removed.required("weightKg").isNull()).isTrue();
+        assertThat(removed.required("recent")).isEmpty();
     }
     @Test
     void anotherMembersActualsAreNeverRead() throws Exception {

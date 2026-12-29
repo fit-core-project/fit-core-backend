@@ -62,10 +62,10 @@ public final class WeightEvidence {
         return recent.stream().filter(set -> same(set, equipmentId)).toList();
     }
 
-    /** 어느 한쪽이라도 장비를 모르면 다르다고 할 수 없다. 엔진의 비교 기준과 같다. */
+    /** 등록된 장비를 해제하거나 삭제해도 그 장비에서 한 세트를 기본 kg으로 재해석하지 않는다. */
     public static boolean same(Map<String, Object> source, String equipmentId) {
         Object used = source.get("equipmentId");
-        return used == null || equipmentId == null || used.equals(equipmentId);
+        return used == null || used.equals(equipmentId);
     }
 
     /** 통증이 남아 있는 날. 다른 장비에서 생긴 통증도 같은 운동의 통증이다. */
