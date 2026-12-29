@@ -41,8 +41,10 @@ public class FitcoreMail {
     /** SMTP 구현체는 TRACE 에서 주고받은 주소와 본문을 그대로 쓴다. 참조를 놓으면 끈 설정이 사라질 수 있다. */
     private static final Logger WIRE_LOG = Logger.getLogger("org.eclipse.angus.mail");
 
+    private static final Logger SESSION_LOG = Logger.getLogger("jakarta.mail");
     static {
         WIRE_LOG.setLevel(Level.OFF);
+        SESSION_LOG.setLevel(Level.OFF);
     }
 
     private final boolean available;
