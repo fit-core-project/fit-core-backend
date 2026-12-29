@@ -38,6 +38,9 @@ class PrivateDispatchContractTest {
         "FITCORE_AI_CLAIM_BIND", "100.127.255.254",
         "FITCORE_AI_CLAIM_PEER", "100.127.255.253",
         "FITCORE_AI_INTERNAL_TOKEN", KEY);
+    private static final Map<String, String> ISOLATED = Map.of(
+        "FITCORE_AI_CLAIM_BIND", "10.203.77.1",
+        "FITCORE_AI_CLAIM_PEER", "10.203.77.2");
 
     // ---------------------------------------------------------------- 서명
 
@@ -164,12 +167,57 @@ class PrivateDispatchContractTest {
     @NullSource
     @ValueSource(strings = {"", "0.0.0.0", "127.0.0.1", "::", "::1", "192.168.0.10", "8.8.8.8", "100.63.255.255",
         "100.128.0.0", "100.64.0.256", "100.64.0", "100.064.0.1", "100.64.0.01", "100.64.0.1 ", "100.64.0.1:18081",
-        "100.64.0.1/10", "1681915905", "localhost", "pc.example.ts.net", "::ffff:100.64.0.1", "fd7a:115c:a1e0::1"})
+        "100.64.0.1/10", "1681915905", "localhost", "pc.example.ts.net", "::ffff:100.64.0.1", "fd7a:115c:a1e0::1",
+        // 격리 네임스페이스 주소는 짝으로만 받는다. 한쪽만 Tailscale 과 섞을 수 없다.
+        "10.203.77.1", "10.203.77.2"})
     void eitherAddressMustBeALiteralTailscaleAddress(String address) {
         for (String name : List.of("FITCORE_AI_CLAIM_BIND", "FITCORE_AI_CLAIM_PEER")) {
             assertThatIllegalArgumentException().isThrownBy(() -> config(override(name, address)))
                 .withMessage("private dispatch address");
         }
+    }
+
+    @Test
+    void isolatedNamespacePairIsAcceptedOnTheFixedPort() throws Exception {
+        PrivateDispatchConfig config = config(ISOLATED).orElseThrow();
+
+        assertThat(config.bind()).isEqualTo(
+            new InetSocketAddress(InetAddress.getByAddress(new byte[] {10, (byte) 203, 77, 1}), 18081));
+        assertThat(config.peer()).isEqualTo(InetAddress.getByAddress(new byte[] {10, (byte) 203, 77, 2}));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        // 뒤바꾸거나 같은 주소
+        "10.203.77.2, 10.203.77.1", "10.203.77.1, 10.203.77.1", "10.203.77.2, 10.203.77.2",
+        // 이웃 주소
+        "10.203.77.1, 10.203.77.0", "10.203.77.1, 10.203.77.3", "10.203.77.0, 10.203.77.2", "10.203.77.3, 10.203.77.2",
+        "10.203.77.1, 10.203.78.2", "10.203.76.1, 10.203.77.2", "10.0.0.1, 10.0.0.2",
+        // 전체, 루프백, 공인 주소
+        "0.0.0.0, 10.203.77.2", "10.203.77.1, 0.0.0.0", "::, 10.203.77.2", "127.0.0.1, 10.203.77.2",
+        "10.203.77.1, 127.0.0.1", "8.8.8.8, 10.203.77.2", "10.203.77.1, 8.8.8.8",
+        // 다른 표기와 빠진 값
+        "10.203.77.01, 10.203.77.2", "'10.203.77.1 ', 10.203.77.2", "10.203.77.1, ' 10.203.77.2'",
+        "10.203.77.1/30, 10.203.77.2", "10.203.77.1, 10.203.77.0/30", "10.203.77.1:18081, 10.203.77.2",
+        "::ffff:10.203.77.1, 10.203.77.2", "10.203.77.1, ::ffff:10.203.77.2", "localhost, 10.203.77.2",
+        "'', 10.203.77.2", "10.203.77.1, ''", ", 10.203.77.2", "10.203.77.1,"
+    })
+    void anyOtherIsolatedPairIsRefused(String bind, String peer) {
+        Map<String, String> values = override("FITCORE_AI_CLAIM_BIND", bind);
+        values.put("FITCORE_AI_CLAIM_PEER", peer);
+
+        assertThatIllegalArgumentException().isThrownBy(() -> config(values)).withMessage("private dispatch address");
+    }
+
+    @Test
+    void isolatedNamespacePairStillNeedsCostProtectionAndTheKey() {
+        Map<String, String> values = new HashMap<>(ISOLATED);
+        values.put("fit.trainer.cost.enabled", "false");
+        assertThat(config(values)).isEmpty();
+
+        values.put("fit.trainer.cost.enabled", "true");
+        values.put("FITCORE_AI_INTERNAL_TOKEN", null);
+        assertThatIllegalArgumentException().isThrownBy(() -> config(values)).withMessage("private dispatch key");
     }
 
     @Test
