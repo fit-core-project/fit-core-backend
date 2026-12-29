@@ -19,6 +19,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.account.AccountRole;
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.share.TrainerShareCleanup;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.ConsentWithdrawnEvent;
@@ -42,9 +43,13 @@ class MembershipStore {
     /** 둘 다 실제 계정이거나 같은 소유자의 샌드박스 계정이다. */
     private static final String SAME_SANDBOX = "(t.sandbox_owner_id = u.sandbox_owner_id"
         + " OR (t.sandbox_owner_id IS NULL AND u.sandbox_owner_id IS NULL))";
-    /** 신청 이후 어느 쪽도 역할·상태가 바뀌지 않았다. */
+    /**
+     * 신청 이후 어느 쪽도 역할·상태가 바뀌지 않았다. 트레이너는 TRAINER 이거나 확인된 소유자다. 이 조건을 쓰는 조회는 인자에
+     * withOwner 를 붙인다. 확인된 소유자가 없으면 :ownerId 가 null 이라 어떤 ADMIN 도 통과하지 못한다.
+     */
     private static final String ACCOUNTS_VALID =
-        "t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER' AND t.access_epoch = m.trainer_epoch"
+        "t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.access_epoch = m.trainer_epoch"
+            + " AND (t.account_role = 'TRAINER' OR (t.account_role = 'ADMIN' AND t.user_id = :ownerId))"
             + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER'"
             + " AND u.access_epoch = m.member_epoch AND " + SAME_SANDBOX
             + " AND EXISTS (SELECT 1 FROM trainer_privacy_consents pc WHERE pc.user_id = m.member_id"
@@ -64,10 +69,14 @@ class MembershipStore {
         + " CASE WHEN " + ACCOUNTS_VALID + " AND (m.status = 'PENDING' OR (" + LINK_OPEN + "))"
         + " THEN 1 ELSE 0 END AS still_valid" + FROM;
 
+    /** 정원을 정한 적이 없는 소유자의 정원. AccountAdminService 가 새 트레이너에게 정하는 값과 같다. */
+    private static final int OWNER_MAX_MEMBERS = 10;
+
     private final NamedParameterJdbcTemplate jdbc;
     private final TrainerShareCleanup shareCleanup;
     /** PT 플래그가 꺼져 있으면 비어 있다. */
     private final ObjectProvider<PtLessonCancellation> lessonCancellation;
+    private final TrainerAccess trainerAccess;
 
     /**
      * status 는 저장된 값이 아니라 계정과 연결까지 본 실제 상태다. transferLinkId 는 이 신청이 승인되면 끝내도 된다고 회원이
@@ -112,12 +121,18 @@ class MembershipStore {
         return maxMembers(trainerId, " FOR UPDATE");
     }
 
+    /**
+     * 소유자는 트레이너로 지정된 적이 없어 정원 행이 없을 수 있다. 그때는 저장하지 않고 기본값으로 본다. 잠글 행이 없어도
+     * 연결을 만들거나 다시 시작하는 쪽이 모두 트레이너 계정을 먼저 잠그므로 마지막 한 자리는 하나만 얻는다.
+     */
     private Optional<Integer> maxMembers(String trainerId, String lock) {
         return jdbc.queryForList("SELECT max_members FROM trainer_member_capacities WHERE trainer_id = :trainerId" + lock,
-            new MapSqlParameterSource("trainerId", trainerId), Integer.class).stream().findFirst();
+                new MapSqlParameterSource("trainerId", trainerId), Integer.class).stream().findFirst()
+            .or(() -> trainerAccess.ownerTrainerId().filter(ownerId -> ownerId.equals(trainerId))
+                .map(ownerId -> OWNER_MAX_MEMBERS));
     }
 
-    /** lockMaxMembers 를 먼저 호출해야 한다. */
+    /** lockMaxMembers 를 먼저 호출해야 한다. 소유자의 기본값은 저장된 행이 아니므로 소유자에게는 쓰지 않는다. */
     void saveMaxMembers(String trainerId, Integer before, int maxMembers, String actorId, LocalDateTime now) {
         MapSqlParameterSource params = new MapSqlParameterSource("trainerId", trainerId)
             .addValue("before", before, Types.INTEGER)
@@ -135,7 +150,7 @@ class MembershipStore {
     int activeCount(String trainerId) {
         Integer count = jdbc.queryForObject("SELECT COUNT(DISTINCT m.member_id)" + FROM
                 + " WHERE m.trainer_id = :trainerId AND " + APPROVED,
-            new MapSqlParameterSource("trainerId", trainerId), Integer.class);
+            withOwner(new MapSqlParameterSource("trainerId", trainerId)), Integer.class);
         return count == null ? 0 : count;
     }
 
@@ -143,18 +158,18 @@ class MembershipStore {
 
     boolean approved(String linkId) {
         return !jdbc.queryForList("SELECT m.link_id" + FROM + " WHERE m.link_id = :linkId AND " + APPROVED,
-            new MapSqlParameterSource("linkId", linkId), String.class).isEmpty();
+            withOwner(new MapSqlParameterSource("linkId", linkId)), String.class).isEmpty();
     }
 
     Optional<String> approvedLink(String trainerId, String memberId) {
         return jdbc.queryForList("SELECT m.link_id" + FROM
                 + " WHERE m.trainer_id = :trainerId AND m.member_id = :memberId AND " + APPROVED,
-            pair(trainerId, memberId), String.class).stream().findFirst();
+            withOwner(pair(trainerId, memberId)), String.class).stream().findFirst();
     }
 
     List<String> approvedTrainerIds(String memberId) {
         return jdbc.queryForList("SELECT DISTINCT m.trainer_id" + FROM + " WHERE m.member_id = :memberId AND " + APPROVED
-            + " ORDER BY m.trainer_id", new MapSqlParameterSource("memberId", memberId), String.class);
+            + " ORDER BY m.trainer_id", withOwner(new MapSqlParameterSource("memberId", memberId)), String.class);
     }
 
     // ---- 회원마다 트레이너 한 명 ----
@@ -168,7 +183,7 @@ class MembershipStore {
     List<Connection> otherTrainers(String trainerId, String memberId) {
         return jdbc.query("SELECT m.link_id, m.trainer_id, l.paused_at" + FROM
                 + " WHERE m.member_id = :memberId AND m.trainer_id <> :trainerId AND " + CONNECTED
-                + " ORDER BY l.created_at, m.link_id", pair(trainerId, memberId),
+                + " ORDER BY l.created_at, m.link_id", withOwner(pair(trainerId, memberId)),
             (rs, row) -> new Connection(rs.getString("link_id"), rs.getString("trainer_id"),
                 rs.getObject("paused_at", LocalDateTime.class) != null));
     }
@@ -279,13 +294,13 @@ class MembershipStore {
 
     Optional<Row> find(String applicationId) {
         return jdbc.query(SELECT_ROW + " WHERE m.application_id = :id",
-            new MapSqlParameterSource("id", applicationId), (rs, row) -> row(rs)).stream().findFirst();
+            withOwner(new MapSqlParameterSource("id", applicationId)), (rs, row) -> row(rs)).stream().findFirst();
     }
 
     /** 승인으로 만든 연결만 나온다. 부른 사람이 당사자인지는 확인하지 않는다. */
     Optional<Row> findByLink(String linkId) {
         return jdbc.query(SELECT_ROW + " WHERE m.link_id = :linkId",
-            new MapSqlParameterSource("linkId", linkId), (rs, row) -> row(rs)).stream().findFirst();
+            withOwner(new MapSqlParameterSource("linkId", linkId)), (rs, row) -> row(rs)).stream().findFirst();
     }
 
     /** 잠근 뒤에 다시 읽으므로 기다리는 동안 바뀐 상태가 보인다 (READ_COMMITTED). */
@@ -371,7 +386,12 @@ class MembershipStore {
 
     private List<Row> list(String column, String userId) {
         return jdbc.query(SELECT_ROW + " WHERE " + column + " = :userId ORDER BY m.created_at DESC, m.application_id",
-            new MapSqlParameterSource("userId", userId), (rs, row) -> row(rs));
+            withOwner(new MapSqlParameterSource("userId", userId)), (rs, row) -> row(rs));
+    }
+
+    /** ACCOUNTS_VALID 의 :ownerId. 부를 때마다 소유자를 다시 확인한다. */
+    private MapSqlParameterSource withOwner(MapSqlParameterSource params) {
+        return params.addValue("ownerId", trainerAccess.ownerTrainerId().orElse(null), Types.VARCHAR);
     }
 
     /** DATETIME 컬럼은 소수 초를 저장하지 않으므로 초 단위로 맞춘다. */

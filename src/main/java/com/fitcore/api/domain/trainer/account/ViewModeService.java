@@ -20,7 +20,7 @@ import com.fitcore.api.global.auth.PrincipalDetails;
 
 /**
  * 어느 화면을 볼지 로그인마다 기억한다. 권한은 주지도 빼앗지도 않으며, 다른 API 는 이 값을 보지 않는다.
- * 역할도 바꾸지 않는다. 소유자가 트레이너 기능을 써 보는 곳은 여기가 아니라 샌드박스다.
+ * 역할도 바꾸지 않는다. 소유자는 ADMIN 인 채로 트레이너로도 일하므로(TrainerAccess) access 의 admin 과 trainer 가 모두 true 다.
  */
 @Service
 @RequiredArgsConstructor
@@ -54,7 +54,8 @@ public class ViewModeService {
         AccountSnapshot account = accounts.find(userId).filter(AccountSnapshot::active)
             .orElseThrow(AccountAccessException::denied);
         boolean admin = trainerAccess.activeAdmin(authentication);
-        boolean trainer = account.role() == AccountRole.TRAINER;
+        boolean owner = trainerAccess.activeOwner(authentication);
+        boolean trainer = owner || account.role() == AccountRole.TRAINER;
         // 근거 없는 ADMIN 은 /api/trainer/me 와 같이 회원으로 알린다.
         AccountRole role = admin ? AccountRole.ADMIN : trainer ? AccountRole.TRAINER : AccountRole.MEMBER;
 
@@ -69,7 +70,7 @@ public class ViewModeService {
             .filter(chosen -> chosen.compareTo(highest) <= 0).orElse(own);
         return new ModeView(mode,
             Arrays.stream(ViewMode.values()).filter(each -> each.compareTo(highest) <= 0).toList(),
-            role, trainerAccess.activeOwner(authentication), grants,
+            role, owner, grants,
             new Mfa(!grants.isEmpty(), verifiedUntil.isPresent(), verifiedUntil.orElse(null)),
             new Access(trainer, admin, operator, research));
     }

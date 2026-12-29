@@ -20,6 +20,7 @@ import com.fitcore.api.global.auth.SandboxPrincipal;
  * epoch 를 먼저 읽고 require 를 나중에 호출해야 그 사이의 변경이 안전한 쪽(무효)으로 처리된다.
  *
  * <p>관리자는 소유자 한 명과 소유자가 직접 위임한 관리자뿐이다. 역할은 소유자만 바꿀 수 있다.
+ * 소유자만은 역할이 ADMIN 인 채로 트레이너로도 일한다. 연결, 정원, 동의, 공유는 다른 트레이너와 똑같이 확인한다.
  */
 @Component
 @RequiredArgsConstructor
@@ -53,8 +54,10 @@ public class TrainerAccess {
         requireCurrentLogin(userId, this::activeOwner);
     }
 
+    /** 활성 TRAINER 이거나 {@link #ownerTrainerId} 의 소유자. 위임받은 관리자와 개별 권한(V41)만 있는 계정은 아니다. */
     public boolean activeTrainer(String userId) {
-        return activeAccount(userId, AccountRole.TRAINER).isPresent();
+        return activeAccount(userId, AccountRole.TRAINER).isPresent()
+            || userId != null && ownerTrainerId().filter(userId::equals).isPresent();
     }
 
     public boolean activeMember(String userId) {
@@ -111,6 +114,18 @@ public class TrainerAccess {
         return masterIdentity.subject()
             .flatMap(subject -> accounts.findSocialIdentity(MasterIdentity.PROVIDER, subject))
             .map(AccountAccessStore.SocialIdentity::userId);
+    }
+
+    /**
+     * 지금 트레이너로도 일할 수 있는 소유자. 설정된 카카오 계정이 연결된 활성 ADMIN 한 명뿐이며, ADMIN 이라는 역할 값만으로는
+     * 나오지 않는다. 소유자가 보낸 요청이면 그 로그인도 activeOwner 와 같이 확인한다. 회원의 요청이나 예약 작업에서는 계정만 본다.
+     *
+     * <p>역할을 SQL 로 확인하는 곳은 이 ID 의 ADMIN 만 TRAINER 와 같게 본다. 결과를 저장해 두지 말고 조회할 때마다 부른다.
+     */
+    public Optional<String> ownerTrainerId() {
+        return masterUserId()
+            .filter(ownerId -> activeAccount(ownerId, AccountRole.ADMIN).isPresent())
+            .filter(ownerId -> !unverifiedLoginOf(ownerId));
     }
 
     /** 역할이나 상태가 바뀔 때마다 증가한다. 없거나 탈퇴한 사용자는 NO_EPOCH. */
@@ -188,6 +203,14 @@ public class TrainerAccess {
             || !userId.equals(details.getUser().getUserId())) {
             throw AccountAccessException.denied();
         }
+    }
+
+    /** 이 관리자가 보낸 요청인데 어느 소셜 로그인인지 확인되지 않는지. 다른 사람의 요청이거나 로그인 문맥이 없으면 false. */
+    private boolean unverifiedLoginOf(String adminId) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.getPrincipal() instanceof PrincipalDetails details
+            && details.getUser() != null && adminId.equals(details.getUser().getUserId())
+            && adminLogin(authentication).isEmpty();
     }
 
     /** 활성 ADMIN 계정의 로그인이고, 이번 로그인에 쓴 소셜 계정이 지금도 이 계정의 것일 때만 돌려준다. 이것만으로는 권한이 없다. */

@@ -24,9 +24,8 @@ class OwnerSandboxRelationshipTest extends SandboxJourneySupport {
             .andExpect(jsonPath("$.relationships[0].duplicate").value(false));
         coach.call(get(RELATIONSHIPS)).andExpect(jsonPath("$.relationships.length()").value(10));
 
-        // Without the header the owner is an administrator, and a real person is a stranger to this link.
-        owner.call(post(RELATIONSHIPS + "/{id}/pause", link)).andExpect(status().isForbidden());
-        for (Actor stranger : new Actor[] {second, member, trainer}) {
+        // Without the header the owner is a trainer of their own members, and a stranger to this link like any real person.
+        for (Actor stranger : new Actor[] {owner, second, member, trainer}) {
             stranger.call(post(RELATIONSHIPS + "/{id}/pause", link)).andExpect(status().isNotFound());
         }
 

@@ -133,12 +133,13 @@ class SandboxTrainerCareTest extends SandboxJourneySupport {
         String real = connect(trainer, member);
         for (String path : List.of(CARE, CARE + "/" + link)) {
             first.call(get(path)).andExpect(status().isForbidden());
-            owner.call(get(path)).andExpect(status().isForbidden());
             member.call(get(path)).andExpect(status().isForbidden());
             coach.callWithOwnToken(get(path)).andExpect(status().isUnauthorized());
         }
-        trainer.call(get(DETAIL, link)).andExpect(status().isNotFound());
-        coach.call(get(DETAIL, real)).andExpect(status().isNotFound());
+        // With their own token the owner is a trainer of their own members only, and has none.
+        for (Actor stranger : List.of(owner, trainer)) stranger.call(get(DETAIL, link)).andExpect(status().isNotFound());
+        for (Actor stranger : List.of(owner, coach)) stranger.call(get(DETAIL, real)).andExpect(status().isNotFound());
+        assertThat(body(owner.call(get(CARE)).andExpect(status().isOk())).path("members")).isEmpty();
         assertThat(body(trainer.call(get(CARE)).andExpect(status().isOk())).path("members")).hasSize(1);
         assertThat(care(CARE).path("members")).hasSize(10);
 

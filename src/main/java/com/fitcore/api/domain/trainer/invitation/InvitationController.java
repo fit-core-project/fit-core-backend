@@ -56,7 +56,7 @@ public class InvitationController {
 
     @PostMapping
     @Operation(summary = "일회용 초대 링크 발급",
-        description = "TRAINER 는 소유자, MEMBER 는 트레이너만 발급합니다. 7일 동안 쓸 수 있고 코드는 이 응답에서만 볼 수 있습니다.")
+        description = "TRAINER 는 소유자, MEMBER 는 트레이너와 소유자만 발급합니다. 7일 동안 쓸 수 있고 코드는 이 응답에서만 볼 수 있습니다.")
     public ResponseEntity<Issued> issue(@RequestBody IssueRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(invitationService.issue(request.kind()));
     }

@@ -300,12 +300,12 @@ class InvitationIntegrationTest {
     }
 
     @Test
-    void onlyTheOwnerInvitesTrainersAndOnlyTrainersInviteMembers() throws Exception {
+    void onlyTheOwnerInvitesTrainersAndOnlyTrainersAndTheOwnerInviteMembers() throws Exception {
         String delegated = user("ADMIN", null);
         for (String other : List.of(trainer, member, delegated)) {
             assertThat(issue(other, "TRAINER").getStatus()).isEqualTo(403);
         }
-        for (String other : List.of(owner, member, delegated)) {
+        for (String other : List.of(member, delegated)) {
             assertThat(issue(other, "MEMBER").getStatus()).isEqualTo(403);
             assertThat(call(other, get(QR)).getStatus()).isEqualTo(403);
             assertThat(call(other, post(QR)).getStatus()).isEqualTo(403);
@@ -318,6 +318,16 @@ class InvitationIntegrationTest {
             assertError(call(owner, json(post(BASE), "{\"kind\":" + kind + "}")), 400, "C001");
         }
         assertThat(count("invitations", "actor_id", owner)).isZero();
+
+        // 소유자는 트레이너로도 일하므로 자기 회원을 직접 초대한다. 역할은 ADMIN 그대로다.
+        String forMember = code(owner, "MEMBER");
+        JsonNode linked = json(claim(member, forMember, CONSENT));
+        assertThat(linked.path("result").asText()).isEqualTo("MEMBER_LINKED");
+        assertThat(memberships.approvedTrainerIds(member)).containsExactly(owner);
+        assertThat(role(owner)).isEqualTo("ADMIN");
+        assertInvalid(claim(user("MEMBER", null), forMember, CONSENT));
+        assertThat(json(claim(user("MEMBER", null), qr(owner), CONSENT)).path("result").asText())
+            .isEqualTo("APPLICATION_PENDING");
     }
 
     @Test

@@ -7,6 +7,7 @@ import jakarta.persistence.LockModeType;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -56,7 +57,9 @@ class PtSettlementGate {
         + " JOIN trainer_privacy_consents c ON c.user_id = l.member_id AND c.purpose = 'SERVICE'"
         + " WHERE (l.trainer_id = :userId OR l.member_id = :userId) AND l.trainer_id <> l.member_id"
         + " AND m.approved_at IS NOT NULL"
-        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.access_epoch = l.trainer_epoch"
+        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE'"
+        + " AND (t.account_role = 'TRAINER' OR (t.account_role = 'ADMIN' AND t.user_id = :ownerId))"
+        + " AND t.access_epoch = l.trainer_epoch"
         + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER'"
         + " AND u.access_epoch = l.member_epoch"
         + " AND (t.sandbox_owner_id = u.sandbox_owner_id"
@@ -138,6 +141,7 @@ class PtSettlementGate {
         List<Party> parties = jdbc.query(SELECT + condition,
             new MapSqlParameterSource("userId", userId)
                 .addValue("notice", ConsentPurpose.SERVICE.version())
+                .addValue("ownerId", access.ownerTrainerId().orElse(null), Types.VARCHAR)
                 .addValue("linkId", linkId),
             (rs, row) -> consentUnbroken(rs) ? party(rs, userId) : null).stream().filter(Objects::nonNull).toList();
         Map<String, Boolean> trainers = new HashMap<>();
