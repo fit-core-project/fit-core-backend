@@ -25,6 +25,7 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
     private final Instant loginAt; // 서명을 확인한 토큰의 소셜 로그인 시각. 토큰 인증이 아니거나 알 수 없으면 null
     private final String loginId; // 소셜 로그인 직후 받은 토큰의 jti. 갱신한 토큰이거나 토큰 인증이 아니면 null
     private final long tokenEpoch; // 서명을 확인한 토큰의 권한 세대
+    private final String loginKey; // 이 로그인의 login_id. loginId 와 달리 갱신한 토큰에도 있고 갱신해도 같다. 모르면 null
 
     // 일반 로그인용 생성자
     public PrincipalDetails(UserProfileEntity user) {
@@ -45,16 +46,23 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
         this(user, attributes, socialAccountId, loginAt, null, 0L);
     }
 
-    /** 서명을 확인한 토큰의 값으로 TokenProvider 만 만든다. */
     public PrincipalDetails(
         UserProfileEntity user, Map<String, Object> attributes, String socialAccountId, Instant loginAt,
         String loginId, long tokenEpoch) {
+        this(user, attributes, socialAccountId, loginAt, loginId, tokenEpoch, loginId);
+    }
+
+    /** 서명을 확인한 토큰의 값으로 TokenProvider 만 만든다. */
+    public PrincipalDetails(
+        UserProfileEntity user, Map<String, Object> attributes, String socialAccountId, Instant loginAt,
+        String loginId, long tokenEpoch, String loginKey) {
         this.user = user;
         this.attributes = attributes;
         this.socialAccountId = socialAccountId;
         this.loginAt = loginAt;
         this.loginId = loginId;
         this.tokenEpoch = tokenEpoch;
+        this.loginKey = loginKey;
     }
 
     /** 소셜 로그인한 지 5분이 지나지 않았는지. 로그인 시각을 모르거나 미래면 false. */

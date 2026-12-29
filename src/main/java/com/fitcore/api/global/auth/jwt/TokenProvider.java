@@ -185,8 +185,9 @@ public class TokenProvider {
         requireLiveSession(claims, user.getUserId());
 
         // 3) PrincipalDetails 객체 생성 (우리가 만든 객체)
+        String loginKey = claims.getId() == null ? claims.get(LOGIN_SESSION_CLAIM, String.class) : claims.getId();
         PrincipalDetails principalDetails = new PrincipalDetails(
-            user, null, socialAccountId, loginAt(claims), claims.getId(), tokenEpoch);
+            user, null, socialAccountId, loginAt(claims), claims.getId(), tokenEpoch, loginKey);
 
         // The signed role is never read back. Privileges are decided per request by TrainerAccess.
         return new UsernamePasswordAuthenticationToken(principalDetails, null, principalDetails.getAuthorities());

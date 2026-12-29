@@ -29,6 +29,8 @@ class SandboxResetCoverageTest {
     private static final Set<String> KEPT = Set.of(
         // 계정과 로그인, 관리 이력
         "user_profiles", "social_accounts", "login_sessions", "account_audit_logs",
+        // 소유자가 실제 계정에 준 권한. 합성 계정은 로그인할 수 없어 여기에 행이 생기지 않는다.
+        "delegation_invites", "delegation_grants", "delegation_mfa", "delegation_audit", "auth_login_states",
         // 실제 AI 사용량과 금액
         "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
         // 사용자를 가리키지 않는 집계와 기준 자료
