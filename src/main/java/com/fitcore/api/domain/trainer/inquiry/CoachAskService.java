@@ -3,7 +3,11 @@ package com.fitcore.api.domain.trainer.inquiry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.TextStyle;
 import java.util.List;
+import java.util.Locale;
 import java.util.OptionalLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -89,6 +93,18 @@ public class CoachAskService {
     private record Party(String memberId, long trainerEpoch, long memberEpoch, OptionalLong sensitiveEpoch) {
     }
 
+    /** Expand a single relative day before classification. "내 일정" still means the coach's own agenda. */
+    static String relativeDay(String text, LocalDate today) {
+        var match = Pattern.compile("내일(?!정)").matcher(text);
+        if (!match.find()) return text;
+        int start = match.start();
+        if (match.find() || text.matches(".*(?:요일|주말|이번\\s*주|다음\\s*주|오늘|어제|모레).*")) return text;
+        LocalDate next = today.plusDays(1);
+        String week = next.getDayOfWeek() == java.time.DayOfWeek.MONDAY ? "다음 주 " : "이번 주 ";
+        return text.substring(0, start) + week + next.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.KOREAN)
+            + text.substring(start + 2);
+    }
+
     public CoachAskResponse ask(String userId, CoachAskRequest request) {
         if (JwtFilter.DEMO_USER_ID.equals(userId)) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         String linkId = request.linkId();
@@ -101,7 +117,8 @@ public class CoachAskService {
         When lastPeriod = context == null ? null : When.of(context.period());
         // 우리가 답한 적이 없는 짝은 이어받지 않는다.
         if (last != null && !last.allows(lastPeriod)) throw invalid();
-        CoachIntent intent = CoachIntent.read(question, linkId != null, last, lastPeriod);
+        String dated = relativeDay(question, LocalDate.now(ZoneId.of("Asia/Seoul")));
+        CoachIntent intent = CoachIntent.read(dated, linkId != null, last, lastPeriod);
 
         if (intent.block() != null) {
             List<Subject> alternatives = intent.block().alternatives;
