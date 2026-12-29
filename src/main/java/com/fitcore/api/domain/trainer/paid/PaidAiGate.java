@@ -6,11 +6,13 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.paid.PaidAiUsage.QuotaScope;
 import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
@@ -19,7 +21,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 유료 AI 호출의 유일한 허가 지점. 로그인한 본인의 계정이 활성이면 MEMBER, TRAINER, ADMIN 모두 같은 한도로 통과한다.
- * 트레이너 코드, 연결, 승인은 필요 없고 보지도 않는다. 한도를 건너뛰는 역할은 없다.
+ * 트레이너 코드, 연결, 승인은 필요 없고 보지도 않는다. 한도를 건너뛰는 역할은 없다. 지금 확인된 소유자의 로그인만 본인의
+ * 하루 총량과 기능별 한도를 적용받지 않으며, 전체 한도와 금액은 똑같이 적용받는다.
  * 데모와 없거나 탈퇴·정지·휴면인 계정은 거부하고, 설정이 빠졌거나 확인하지 못하면 닫힌다.
  */
 @Slf4j
@@ -81,7 +84,10 @@ public class PaidAiGate {
                 throw PaidAiException.unavailable();
             }
             confirmReady(route);
-            if (!ledger.reserve(userId, route.features())) {
+            boolean reserved = quotaScope() == QuotaScope.MASTER
+                ? ledger.reserveUnlimited(userId, route.features())
+                : ledger.reserve(userId, route.features());
+            if (!reserved) {
                 throw PaidAiException.limitReached(ledger.secondsUntilReset());
             }
             return internalToken;
@@ -92,19 +98,22 @@ public class PaidAiGate {
     public PaidAiUsage usage() {
         return failClosed(() -> {
             PaidAiLedger.Usage usage = ledger.usage(requireActiveAccount());
+            QuotaScope scope = quotaScope();
+            boolean unlimited = scope == QuotaScope.MASTER;
             boolean enabled = costEnabled && configured();
 
             String blockReason = null;
             if (!enabled) {
                 blockReason = PaidAiException.UNAVAILABLE;
-            } else if (usage.sharedLimitReached()) {
+            } else if (usage.globalLimitReached() || !unlimited && usage.accountLimitReached()) {
                 blockReason = PaidAiException.RATE_LIMIT;
             }
             List<PaidAiUsage.Limit> limits = Arrays.stream(PaidAiFeature.values()).map(feature -> {
                 int used = usage.used().getOrDefault(feature, 0);
-                return new PaidAiUsage.Limit(feature, feature.perDay(), used, Math.max(0, feature.perDay() - used));
+                int remaining = unlimited ? feature.perDay() : Math.max(0, feature.perDay() - used);
+                return new PaidAiUsage.Limit(feature, feature.perDay(), used, remaining);
             }).toList();
-            return new PaidAiUsage(true, enabled, usage.day().toString(), limits, blockReason);
+            return new PaidAiUsage(true, enabled, usage.day().toString(), limits, blockReason, unlimited, scope);
         });
     }
 
@@ -140,24 +149,38 @@ public class PaidAiGate {
         return configured() ? readiness.ask(internalToken) : PaidAiReady.NO;
     }
 
-    /** 역할은 보지 않는다. sameEpoch 는 없거나 활성이 아닌 계정, 두 조회 사이에 정지된 계정에 false 를 준다. */
+    /** 역할은 보지 않는다. 샌드박스에서는 합성 계정과 실제 소유자가 모두 활성이어야 한다. */
     private String requireActiveAccount() {
         String userId = currentUserId();
-        if (userId == null || JwtFilter.DEMO_USER_ID.equals(userId)
-            || !access.sameEpoch(userId, access.epoch(userId))) {
+        if (userId == null || JwtFilter.DEMO_USER_ID.equals(userId) || !active(userId)
+            || SandboxPrincipal.active() && !active(SandboxPrincipal.payer(userId))) {
             throw PaidAiException.accountNotEligible();
         }
         return userId;
+    }
+
+    /** sameEpoch 는 없거나 활성이 아닌 계정, 두 조회 사이에 정지된 계정에 false 를 준다. */
+    private boolean active(String userId) {
+        return access.sameEpoch(userId, access.epoch(userId));
+    }
+
+    /** 부를 때마다 DB 로 다시 확인한다. 소유자의 계정이라도 이번 로그인이 확인되지 않으면 보통 계정이다. */
+    private QuotaScope quotaScope() {
+        if (SandboxPrincipal.active()) {
+            return QuotaScope.SANDBOX;
+        }
+        return access.activeOwner(SecurityContextHolder.getContext().getAuthentication())
+            ? QuotaScope.MASTER : QuotaScope.ACCOUNT;
     }
 
     private boolean configured() {
         return ledger.configured() && USABLE_TOKEN.matcher(internalToken).matches();
     }
 
-    /** 샌드박스의 합성 계정으로 쓴 AI 도 실제 소유자의 사용량이다. 계정을 바꾸거나 초기화해도 한도가 늘지 않는다. */
+    /** 샌드박스에서는 합성 계정의 ID. 초기화해도 바뀌지 않으므로 횟수도 그대로 남는다. */
     private String currentUserId() {
         try {
-            return SandboxPrincipal.payer(securityUtils.getCurrentUserId());
+            return securityUtils.getCurrentUserId();
         } catch (IllegalStateException e) {
             return null; // 로그인 정보가 없는 스레드
         }

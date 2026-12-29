@@ -24,12 +24,16 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.ResultActions;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** The real gates and ledgers. Only the last HTTP transport is replaced, so no request leaves this machine. */
 @TestPropertySource(properties = {"ai.server.url=http://offline.invalid", "ai.limits.user-per-minute=1000",
+    "ai.limits.global-per-minute=1000", // the bean outlives one test, and refused calls count here too
     "fit.trainer.analytics-enabled=true",
     "fit.trainer.cost.enabled=true", "fit.trainer.cost.evidence.cycle=true",
     "fit.trainer.cost.evidence.usage=true", "fit.trainer.cost.evidence.prices=true",
@@ -85,6 +89,31 @@ abstract class SandboxPaidSupport extends SandboxJourneySupport {
     ResultActions askAi(Actor actor) throws Exception {
         return actor.call(post("/api/ai/parse-diet").contentType(MediaType.APPLICATION_JSON)
             .content("{\"text\":\"synthetic\"}"));
+    }
+
+    static final String USAGE = "/api/trainer/ai-budget/me";
+
+    /** Earlier calls today, as the ledger would have stored them. */
+    void alreadyUsed(Actor actor, String bucket, int calls) {
+        jdbc.update("INSERT INTO ai_request_limits (bucket_key, usage_date, user_id, reserved_calls) VALUES (?, ?, ?, ?)",
+            bucket + ":" + actor.id, today(), actor.id, calls);
+    }
+
+    int counted(Actor actor, String bucket) {
+        return jdbc.queryForList("SELECT reserved_calls FROM ai_request_limits WHERE bucket_key = ? AND usage_date = ?",
+            Integer.class, bucket + ":" + actor.id, today()).stream().mapToInt(Integer::intValue).sum();
+    }
+
+    /** What the usage endpoint says about one feature for whoever this request acts as. */
+    void expectUsage(Actor actor, String scope, String feature, int limit, int used, int remaining) throws Exception {
+        var usage = body(actor.call(get(USAGE)).andExpect(status().isOk()));
+        assertThat(usage.required("quotaScope").asText()).isEqualTo(scope);
+        assertThat(usage.required("unlimited").isBoolean()).isTrue();
+        assertThat(usage.required("unlimited").asBoolean()).isEqualTo("MASTER".equals(scope));
+        var shown = usage.required("limits").valueStream()
+            .filter(entry -> feature.equals(entry.required("feature").asText())).findFirst().orElseThrow();
+        assertThat(List.of(shown.required("limit").asInt(), shown.required("used").asInt(),
+            shown.required("remaining").asInt())).containsExactly(limit, used, remaining);
     }
 
     Map<String, List<String>> financialRows() {

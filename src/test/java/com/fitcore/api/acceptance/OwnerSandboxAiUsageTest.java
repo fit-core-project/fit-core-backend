@@ -21,52 +21,88 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** AI used in the sandbox is the real owner's use. Diet parsing allows ten calls a day for each person. */
+/** Every persona has the standard limits of one person. Diet parsing allows ten calls a day. */
 class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
     private static final int DIET_PER_DAY = 10;
 
     @Autowired RoutineDraftRepository drafts;
 
     @Test
-    void switchingAndResettingNeverAddOrReturnAnyDailyUse() throws Exception {
-        List<Actor> everyone = List.of(owner, coach, first, second);
+    void everyPersonaHasItsOwnCountsAndNeitherSwitchingNorAResetReturnsAny() throws Exception {
         for (int call = 0; call < DIET_PER_DAY; call++) {
-            askAi(everyone.get(call % everyone.size())).andExpect(status().isOk());
+            askAi(first).andExpect(status().isOk());
         }
-        expectExhausted(everyone);
+        askAi(second).andExpect(status().isOk());
+        expectExhausted(first);
+        expectUsage(second, "SANDBOX", "DIET", 10, 1, 9);
+        expectUsage(coach, "SANDBOX", "DIET", 10, 0, 10);
+        expectUsage(owner, "MASTER", "DIET", 10, 0, 10);
 
         var before = financialRows();
+        List<String> ids = personaIds();
         reset().andExpect(status().isOk());
         assertThat(financialRows()).as("A reset keeps every count, reservation and dispatch").isEqualTo(before);
-        expectExhausted(everyone);
+        assertThat(List.of(account(owner, coach.key).getUserId(), account(owner, first.key).getUserId(),
+            account(owner, second.key).getUserId())).as("The counts stay with the same accounts").isEqualTo(ids);
+        owner.call(post(SANDBOX)).andExpect(status().isOk());
+        expectExhausted(first);
 
-        assertThat(sent).hasSize(DIET_PER_DAY);
-        assertThat(jdbc.queryForList("SELECT DISTINCT user_id FROM ai_request_limits"
-            + " WHERE user_id IS NOT NULL AND user_id IN (?, ?, ?, ?)", String.class,
-            owner.id, coach.id, first.id, second.id)).containsExactly(owner.id);
-        assertThat(rows(personaIds(), true).get("AI_REQUEST_LIMITS")).as("No bucket names a persona").isEmpty();
-        askAi(member).andExpect(status().isOk());
+        // One persona at its limit takes nothing from the others or from the real owner, and gives nothing back.
+        for (Actor other : List.of(second, coach, owner, member)) {
+            askAi(other).andExpect(status().isOk());
+        }
+        expectExhausted(first);
+        expectUsage(second, "SANDBOX", "DIET", 10, 2, 8);
+        expectUsage(coach, "SANDBOX", "DIET", 10, 1, 9);
+        expectUsage(owner, "MASTER", "DIET", 10, 1, 10);
+        assertThat(sent).hasSize(DIET_PER_DAY + 5);
+    }
+
+    /** The daily total and the per-feature count each stop a persona, whatever its connections are. */
+    @Test
+    void aPersonaCannotRefillItsLimitsByLeavingItsTrainer() throws Exception {
+        alreadyUsed(first, "ACCOUNT", 100);
+        alreadyUsed(second, "FEATURE:DIET", DIET_PER_DAY);
+        for (Persona persona : List.of(first, second)) {
+            askAi(persona).andExpect(status().isTooManyRequests());
+            persona.call(delete(LINKS + "/{id}", onlyLink(persona))).andExpect(status().is2xxSuccessful());
+            askAi(persona).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
+        }
+        assertThat(sent).isEmpty();
+        assertThat(counted(first, "ACCOUNT")).isEqualTo(100);
+        assertThat(counted(second, "FEATURE:DIET")).isEqualTo(DIET_PER_DAY);
+        askAi(coach).andExpect(status().isOk());
     }
 
     @Test
-    void simultaneousCallsFromEveryPersonaShareTheSameLimit() throws Exception {
+    void simultaneousCallsNeverTakeAPersonaPastItsOwnLimitOrChargeAnyoneElse() throws Exception {
         List<Actor> everyone = List.of(owner, coach, first, second);
-        List<Callable<Integer>> calls = IntStream.range(0, 24).<Callable<Integer>>mapToObj(call ->
+        List<Callable<Integer>> calls = IntStream.range(0, 56).<Callable<Integer>>mapToObj(call ->
             () -> askAi(everyone.get(call % everyone.size())).andReturn().getResponse().getStatus()).toList();
-        int accepted = 0;
+        int[] accepted = new int[everyone.size()];
         try (var pool = Executors.newFixedThreadPool(8)) {
-            for (var answer : pool.invokeAll(calls, 60, TimeUnit.SECONDS)) {
-                if (answer.get() == 200) accepted++;
+            var answers = pool.invokeAll(calls, 60, TimeUnit.SECONDS);
+            for (int call = 0; call < answers.size(); call++) {
+                int answer = answers.get(call).get();
+                if (answer == 200) accepted[call % everyone.size()]++;
+                if (call % everyone.size() == 0) assertThat(answer).as("The owner has no own limit").isNotEqualTo(429);
             }
         }
-        assertThat(accepted).isPositive().isLessThanOrEqualTo(DIET_PER_DAY);
-        assertThat(sent).hasSize(accepted);
-        assertThat(rows(personaIds(), true).get("AI_REQUEST_LIMITS")).isEmpty();
+        assertThat(sent).hasSize(IntStream.of(accepted).sum());
+        for (int person = 0; person < accepted.length; person++) {
+            Actor actor = everyone.get(person);
+            assertThat(accepted[person]).isPositive();
+            if (actor != owner) assertThat(accepted[person]).isLessThanOrEqualTo(DIET_PER_DAY);
+            // A call can be counted and then refused for another reason, but it is never sent without being counted.
+            assertThat(counted(actor, "FEATURE:DIET")).isGreaterThanOrEqualTo(accepted[person]);
+            if (actor != owner) assertThat(counted(actor, "FEATURE:DIET")).isLessThanOrEqualTo(DIET_PER_DAY);
+        }
     }
 
     /** The report hides groups of fewer than ten people. One owner must not look like four of them. */
@@ -88,15 +124,9 @@ class OwnerSandboxAiUsageTest extends SandboxPaidSupport {
         assertThat(corrections(synthetic)).isZero();
     }
 
-    private void expectExhausted(List<Actor> everyone) throws Exception {
-        for (Actor actor : everyone) {
-            askAi(actor).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
-            for (var limit : body(actor.call(get("/api/trainer/ai-budget/me")).andExpect(status().isOk()))
-                .required("limits")) {
-                assertThat(limit.required("used").asInt())
-                    .isEqualTo("DIET".equals(limit.required("feature").asText()) ? DIET_PER_DAY : 0);
-            }
-        }
+    private void expectExhausted(Persona persona) throws Exception {
+        askAi(persona).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
+        expectUsage(persona, "SANDBOX", "DIET", DIET_PER_DAY, DIET_PER_DAY, 0);
     }
 
     private int dietCalls() {

@@ -572,6 +572,25 @@ class PaidAiIntegrationTest {
             + " WHERE bucket_key LIKE 'ACCOUNT:%'", Integer.class)).isEqualTo(2);
     }
 
+    /** 확인된 소유자의 예약. 이미 다 쓴 본인 횟수 위에 이어서 세고, 전체 한도에서는 누구와도 똑같이 멈춘다. */
+    @Test
+    void parallelUnlimitedReservationsCountOnPastPersonalCapsButStopAtTheGlobalCap() throws Exception {
+        PaidAiLedger limited = new PaidAiLedger(jdbc, transactionManager, 5, 9, Clock.systemUTC());
+        String owner = member.getUserId();
+        Set<PaidAiFeature> routine = Set.of(PaidAiFeature.ROUTINE);
+        for (int i = 0; i < 5; i++) {
+            assertThat(limited.reserve(owner, routine)).isTrue();
+        }
+        assertThat(limited.reserve(owner, routine)).isFalse();
+
+        assertThat(countAccepted(Collections.nCopies(12, () -> limited.reserveUnlimited(owner, routine)))).isEqualTo(4);
+        assertThat(reserved("GLOBAL")).isEqualTo(9);
+        assertThat(reserved("ACCOUNT:" + owner)).isEqualTo(9);
+        assertThat(reservedFeature(PaidAiFeature.ROUTINE)).isEqualTo(9);
+        assertThat(limited.usage(owner).globalLimitReached()).isTrue();
+        assertThat(limited.reserve(owner, routine)).isFalse();
+    }
+
     @Test
     void callerRollbackDoesNotGiveTheReservationBack() {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {

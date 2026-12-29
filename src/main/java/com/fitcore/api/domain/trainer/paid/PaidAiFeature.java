@@ -1,6 +1,6 @@
 package com.fitcore.api.domain.trainer.paid;
 
-/** 계정 하나가 KST 하루에 쓸 수 있는 기능별 요청 수. 역할이나 설정으로 늘릴 수 없다. 선언 순서가 응답 순서다. */
+/** 계정 하나가 KST 하루에 쓸 수 있는 기능별 요청 수. 역할이나 설정으로 늘릴 수 없고 확인된 소유자에게만 적용하지 않는다. 선언 순서가 응답 순서다. */
 public enum PaidAiFeature {
     ROUTINE(5),
     DIET(10),

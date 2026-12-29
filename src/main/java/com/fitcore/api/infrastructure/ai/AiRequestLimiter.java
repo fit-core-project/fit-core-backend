@@ -16,10 +16,13 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.global.auth.PrincipalDetails;
-import com.fitcore.api.global.auth.SandboxPrincipal;
 
-/** Rolling budgets shared by all paid POST routes in this JVM, including the legacy routine route. */
+/**
+ * Rolling budgets shared by all paid POST routes in this JVM, including the legacy routine route.
+ * A sandbox persona has its own budget. Only the verified owner has none, and the global budget still applies to them.
+ */
 @Component
 public class AiRequestLimiter implements HandlerInterceptor {
     private static final long MINUTE = 60_000L;
@@ -28,23 +31,27 @@ public class AiRequestLimiter implements HandlerInterceptor {
     private final int userPerDay;
     private final Clock clock;
     private final Budget global;
+    private final TrainerAccess access;
     private final Map<String, Budget> users = new HashMap<>();
 
     @Autowired
     public AiRequestLimiter(@Value("${ai.limits.user-per-minute:12}") int userPerMinute,
                             @Value("${ai.limits.user-per-day:120}") int userPerDay,
                             @Value("${ai.limits.global-per-minute:60}") int globalPerMinute,
-                            @Value("${ai.limits.global-per-day:1500}") int globalPerDay) {
-        this(userPerMinute, userPerDay, globalPerMinute, globalPerDay, Clock.systemUTC());
+                            @Value("${ai.limits.global-per-day:1500}") int globalPerDay,
+                            TrainerAccess access) {
+        this(userPerMinute, userPerDay, globalPerMinute, globalPerDay, access, Clock.systemUTC());
     }
 
-    AiRequestLimiter(int userPerMinute, int userPerDay, int globalPerMinute, int globalPerDay, Clock clock) {
+    AiRequestLimiter(int userPerMinute, int userPerDay, int globalPerMinute, int globalPerDay, TrainerAccess access,
+                     Clock clock) {
         if (userPerMinute < 1 || userPerDay < 1 || globalPerMinute < 1 || globalPerDay < 1) {
             throw new IllegalArgumentException("AI request limits must be positive");
         }
         this.userPerMinute = userPerMinute;
         this.userPerDay = userPerDay;
         this.global = new Budget(globalPerMinute, globalPerDay);
+        this.access = access;
         this.clock = clock;
     }
 
@@ -54,9 +61,10 @@ public class AiRequestLimiter implements HandlerInterceptor {
             return true; // Authentication is enforced by SecurityConfig before MVC.
         }
         var principal = request.getUserPrincipal();
-        String userId = principal instanceof Authentication auth && auth.getPrincipal() instanceof PrincipalDetails details
+        Authentication login = principal instanceof Authentication auth ? auth : null;
+        String userId = login != null && login.getPrincipal() instanceof PrincipalDetails details
             ? details.getUser().getUserId() : principal.getName();
-        long delay = reserve(SandboxPrincipal.payer(userId));
+        long delay = access.activeOwner(login) ? reserveGlobal() : reserve(userId);
         if (delay == 0) return true;
 
         response.setStatus(429);
@@ -82,6 +90,14 @@ public class AiRequestLimiter implements HandlerInterceptor {
         user.record(now);
         global.record(now);
         return 0;
+    }
+
+    /** For the verified owner. No per-user budget is read or written. */
+    synchronized long reserveGlobal() {
+        long now = clock.millis();
+        long delay = global.delay(now);
+        if (delay == 0) global.record(now);
+        return delay;
     }
 
     private static final class Budget {

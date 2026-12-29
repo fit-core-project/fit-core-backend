@@ -3,6 +3,7 @@ package com.fitcore.api.global.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -54,15 +56,24 @@ class SandboxFilterTest {
     }
 
     @Test
-    void theOwnerAndEveryPersonaShareOnePerMinuteLimit() throws Exception {
-        var limiter = new AiRequestLimiter(3, 20, 100, 100);
-        for (PrincipalDetails caller : new PrincipalDetails[] {
-            new PrincipalDetails(user("owner")), persona("trainer"), persona("member")}) {
+    void everyPersonaHasItsOwnPerMinuteLimitAndOnlyTheVerifiedOwnerHasNone() throws Exception {
+        TrainerAccess access = mock(TrainerAccess.class);
+        var limiter = new AiRequestLimiter(2, 20, 12, 100, access);
+        var owner = new PrincipalDetails(user("owner"), null, "verified-login");
+        when(access.activeOwner(argThat(login -> login != null && login.getPrincipal() == owner))).thenReturn(true);
+
+        for (PrincipalDetails caller : new PrincipalDetails[] {persona("trainer"), persona("member"),
+            new PrincipalDetails(user("someone-else")), new PrincipalDetails(user("owner"))}) {
             assertThat(allowed(limiter, caller)).isTrue();
+            assertThat(allowed(limiter, caller)).isTrue();
+            assertThat(allowed(limiter, caller)).as("The third call of %s", caller.getUsername()).isFalse();
         }
+        for (int call = 0; call < 4; call++) {
+            assertThat(allowed(limiter, owner)).isTrue();
+        }
+        // 8 + 4 calls: the global limit of 12 stops the owner as well.
+        assertThat(allowed(limiter, owner)).isFalse();
         assertThat(allowed(limiter, persona("member-2"))).isFalse();
-        assertThat(allowed(limiter, new PrincipalDetails(user("owner")))).isFalse();
-        assertThat(allowed(limiter, new PrincipalDetails(user("someone-else")))).isTrue();
     }
 
     @Test

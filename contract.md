@@ -98,13 +98,12 @@ Same body as other errors: `{"status", "error", "code", "message"}`. None of the
 
 ## 5. AI usage and money
 
-AI calls made as a persona are real calls and are charged to the real owner:
+Changed by `hotfix-contract.md` (2026-12-29). AI calls made as a persona are real calls:
 
-- Daily counts, per-feature counts and the per-minute limit are the owner's own. Switching persona, leaving and
-  resetting never add quota or give any back.
-- The monetary budget is the same single ledger as before.
-- `GET /api/trainer/ai-budget/me` with the header therefore returns **the owner's** usage. All three personas and the
-  owner show the same numbers.
+- Each persona has the standard daily counts, per-feature counts and per-minute limit of one person, separate from the
+  other personas and from the real owner. Switching, leaving and resetting never give any count back.
+- The global limits and the monetary budget are the same single ones as before, whoever calls.
+- `GET /api/trainer/ai-budget/me` with the header returns **that persona's** usage with `quotaScope: "SANDBOX"`.
 - Errors are unchanged: 429 `AI_RATE_LIMIT`, 503 `AI_PAID_UNAVAILABLE`.
 
 ## 6. Reset

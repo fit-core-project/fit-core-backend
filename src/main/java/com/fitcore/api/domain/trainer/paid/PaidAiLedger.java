@@ -29,6 +29,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>요청 수만 센다. 과금 여부나 금액을 뜻하지 않는다. 시간 초과한 호출도 과금될 수 있으므로 실패해도 되돌리지 않는다.
  *
+ * <p>확인된 소유자의 본인 횟수는 막지 않고 세기만 한다. 전체 한도는 누구에게나 같다.
+ *
  * <p>전체와 요청한 본인의 한도에서만 차감한다. V21 주석에 있는 TRAINER 행은 더 만들지도 읽지도 않으며 보관 기간이 지나면
  * 지워진다.
  */
@@ -36,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class PaidAiLedger {
     private static final ZoneId RESET_ZONE = ZoneId.of("Asia/Seoul");
     private static final int KEEP_DAYS = 35;
+    private static final String GLOBAL = "GLOBAL";
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate newTransaction;
@@ -46,8 +49,9 @@ class PaidAiLedger {
     private record Bucket(String key, String userId, int cap) {
     }
 
-    /** sharedLimitReached 는 전체나 본인의 하루 한도에 닿아 어떤 기능도 쓸 수 없다는 뜻이다. */
-    record Usage(LocalDate day, Map<PaidAiFeature, Integer> used, boolean sharedLimitReached) {
+    /** 전체나 본인의 하루 한도에 닿으면 어떤 기능도 쓸 수 없다. 소유자에게는 전체 한도만 적용된다. */
+    record Usage(LocalDate day, Map<PaidAiFeature, Integer> used, boolean globalLimitReached,
+                 boolean accountLimitReached) {
     }
 
     /**
@@ -81,14 +85,26 @@ class PaidAiLedger {
      * 기능이 여럿인 복합 요청도 전체와 본인 한도에서는 한 건이다.
      */
     boolean reserve(String userId, Set<PaidAiFeature> features) {
+        return reserve(userId, features, false);
+    }
+
+    /** 확인된 소유자만. 전체 한도는 그대로 지키고, 본인의 횟수는 한도를 넘어도 이어서 센다. */
+    boolean reserveUnlimited(String userId, Set<PaidAiFeature> features) {
+        return reserve(userId, features, true);
+    }
+
+    private boolean reserve(String userId, Set<PaidAiFeature> features, boolean unlimited) {
         if (features.isEmpty()) {
             throw new IllegalArgumentException("features");
         }
         LocalDate day = LocalDate.now(clock);
         // 모든 요청이 같은 순서로 행을 잠가야 교착이 생기지 않는다.
-        List<Bucket> buckets = new ArrayList<>(sharedBuckets(userId));
+        List<Bucket> buckets = new ArrayList<>();
+        buckets.add(new Bucket(GLOBAL, null, globalPerDay));
+        buckets.add(new Bucket(accountKey(userId), userId, unlimited ? Integer.MAX_VALUE : accountPerDay));
         for (PaidAiFeature feature : new TreeSet<>(features)) {
-            buckets.add(new Bucket(featureKey(userId, feature), userId, feature.perDay()));
+            buckets.add(new Bucket(featureKey(userId, feature), userId,
+                unlimited ? Integer.MAX_VALUE : feature.perDay()));
         }
         buckets.forEach(bucket -> open(bucket, day));
 
@@ -109,10 +125,7 @@ class PaidAiLedger {
     /** 오늘 사용량을 읽기만 한다. 읽은 뒤 다른 요청이 한도를 채울 수 있으므로 허가 판단에 쓰지 않는다. */
     Usage usage(String userId) {
         LocalDate day = LocalDate.now(clock);
-        List<Bucket> shared = sharedBuckets(userId);
-        List<Object> args = new ArrayList<>();
-        args.add(day);
-        shared.forEach(bucket -> args.add(bucket.key()));
+        List<Object> args = new ArrayList<>(List.of(day, GLOBAL, accountKey(userId)));
         for (PaidAiFeature feature : PaidAiFeature.values()) {
             args.add(featureKey(userId, feature));
         }
@@ -126,14 +139,12 @@ class PaidAiLedger {
         for (PaidAiFeature feature : PaidAiFeature.values()) {
             used.put(feature, counts.getOrDefault(featureKey(userId, feature), 0));
         }
-        boolean sharedLimitReached = shared.stream()
-            .anyMatch(bucket -> counts.getOrDefault(bucket.key(), 0) >= bucket.cap());
-        return new Usage(day, used, sharedLimitReached);
+        return new Usage(day, used, counts.getOrDefault(GLOBAL, 0) >= globalPerDay,
+            counts.getOrDefault(accountKey(userId), 0) >= accountPerDay);
     }
 
-    private List<Bucket> sharedBuckets(String userId) {
-        return List.of(new Bucket("GLOBAL", null, globalPerDay),
-            new Bucket("ACCOUNT:" + userId, userId, accountPerDay));
+    private static String accountKey(String userId) {
+        return "ACCOUNT:" + userId;
     }
 
     private static String featureKey(String userId, PaidAiFeature feature) {

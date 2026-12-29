@@ -32,10 +32,15 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.paid.PaidAiUsage.QuotaScope;
+import com.fitcore.api.domain.user.entity.UserProfileEntity;
+import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
@@ -56,6 +61,7 @@ class PaidAiGateTest {
         when(access.sameEpoch("user", 7L)).thenReturn(true);
         when(ledger.configured()).thenReturn(true);
         when(ledger.reserve(any(), any())).thenReturn(true);
+        when(ledger.reserveUnlimited(any(), any())).thenReturn(true);
         when(ledger.usage(any())).thenReturn(usage(Map.of(), false));
     }
 
@@ -130,7 +136,7 @@ class PaidAiGateTest {
             new PaidAiUsage.Limit(PaidAiFeature.DIET, 10, 4, 6),
             new PaidAiUsage.Limit(PaidAiFeature.WORKOUT, 15, 0, 15),
             new PaidAiUsage.Limit(PaidAiFeature.SUPPLEMENT, 10, 12, 0),
-            new PaidAiUsage.Limit(PaidAiFeature.IMAGE, 3, 0, 3)), null));
+            new PaidAiUsage.Limit(PaidAiFeature.IMAGE, 3, 0, 3)), null, false, QuotaScope.ACCOUNT));
         verify(ledger, never()).reserve(any(), any());
     }
 
@@ -237,6 +243,90 @@ class PaidAiGateTest {
         assertRefused(gate("x".repeat(257)), HttpStatus.SERVICE_UNAVAILABLE);
     }
 
+    // ---------------------------------------------------------------- 소유자와 샌드박스
+
+    @Test
+    void onlyAVerifiedOwnerLoginSkipsTheirOwnLimitsAndItIsCheckedForEveryCall() {
+        PaidAiGate gate = gate(TOKEN);
+        when(access.activeOwner(any())).thenReturn(true, false);
+
+        gate.reserveCall(PaidAiRoute.PARSE_DIET);
+        verify(ledger).reserveUnlimited("user", PaidAiRoute.PARSE_DIET.features());
+        verify(ledger, never()).reserve(any(), any());
+
+        gate.reserveCall(PaidAiRoute.PARSE_DIET);
+        verify(ledger).reserve("user", PaidAiRoute.PARSE_DIET.features());
+        verify(ledger, times(1)).reserveUnlimited(any(), any());
+    }
+
+    @Test
+    void theOwnerStillNeedsAnActiveAccountSettingsCostProtectionReadinessAndTheGlobalCap() {
+        when(access.activeOwner(any())).thenReturn(true);
+        assertRefused(gate("too-short"), HttpStatus.SERVICE_UNAVAILABLE);
+        assertThatThrownBy(() -> new PaidAiGate(securityUtils, access, ledger, readiness, TOKEN, false)
+            .reserveCall(PaidAiRoute.PARSE_DIET)).isInstanceOfSatisfying(PaidAiException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+
+        when(readiness.appliesTo(PaidAiRoute.PARSE_DIET)).thenReturn(true);
+        when(readiness.ask(TOKEN)).thenReturn(PaidAiReady.NO);
+        assertNotReady(() -> gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET));
+        when(readiness.appliesTo(PaidAiRoute.PARSE_DIET)).thenReturn(false);
+
+        when(access.sameEpoch("user", 7L)).thenReturn(false);
+        assertRefused(gate(TOKEN), HttpStatus.FORBIDDEN);
+        when(access.sameEpoch("user", 7L)).thenReturn(true);
+        verify(ledger, never()).reserveUnlimited(any(), any());
+
+        // 원장이 거절하면 전체 한도에 닿은 것이다.
+        when(ledger.reserveUnlimited(any(), any())).thenReturn(false);
+        assertThatThrownBy(() -> gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET))
+            .isInstanceOfSatisfying(PaidAiException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+    }
+
+    @Test
+    void theOwnersUsageShowsRealCountsAndOnlyTheGlobalCapBlocksIt() {
+        when(access.activeOwner(any())).thenReturn(true);
+        when(ledger.usage("user")).thenReturn(usage(Map.of(PaidAiFeature.ROUTINE, 6), true));
+
+        PaidAiUsage usage = gate(TOKEN).usage();
+
+        assertThat(usage.unlimited()).isTrue();
+        assertThat(usage.quotaScope()).isEqualTo(QuotaScope.MASTER);
+        assertThat(usage.blockReason()).isNull();
+        assertThat(usage.limits().getFirst()).isEqualTo(new PaidAiUsage.Limit(PaidAiFeature.ROUTINE, 5, 6, 5));
+
+        when(ledger.usage("user"))
+            .thenReturn(new PaidAiLedger.Usage(LocalDate.of(2026, 12, 28), Map.of(), true, false));
+        assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_RATE_LIMIT");
+        when(access.activeOwner(any())).thenReturn(false);
+        assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_RATE_LIMIT");
+    }
+
+    @Test
+    void aPersonaUsesItsOwnStandardLimitsAndNeedsBothAccountsActive() {
+        var persona = new SandboxPrincipal(UserProfileEntity.builder().email("persona@fitcore.test").build(), "owner");
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(persona, null, persona.getAuthorities()));
+        try {
+            when(access.activeOwner(any())).thenReturn(true); // 소유자 확인이 잘못돼도 합성 계정은 한도를 건너뛰지 못한다.
+            when(access.epoch("owner")).thenReturn(3L);
+            when(access.sameEpoch("owner", 3L)).thenReturn(true);
+
+            gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET);
+            verify(ledger).reserve("user", PaidAiRoute.PARSE_DIET.features());
+            verify(ledger, never()).reserveUnlimited(any(), any());
+            assertThat(gate(TOKEN).usage().quotaScope()).isEqualTo(QuotaScope.SANDBOX);
+            assertThat(gate(TOKEN).usage().unlimited()).isFalse();
+
+            when(access.sameEpoch("owner", 3L)).thenReturn(false);
+            assertThatThrownBy(gate(TOKEN)::requireAccess).isInstanceOfSatisfying(PaidAiException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
     // ---------------------------------------------------------------- 실제 선불의 준비 확인
 
     @Test
@@ -323,8 +413,8 @@ class PaidAiGateTest {
         return new PaidAiGate(securityUtils, access, ledger, readiness, token, true);
     }
 
-    private static PaidAiLedger.Usage usage(Map<PaidAiFeature, Integer> used, boolean sharedLimitReached) {
-        return new PaidAiLedger.Usage(LocalDate.of(2026, 12, 28), used, sharedLimitReached);
+    private static PaidAiLedger.Usage usage(Map<PaidAiFeature, Integer> used, boolean accountLimitReached) {
+        return new PaidAiLedger.Usage(LocalDate.of(2026, 12, 28), used, false, accountLimitReached);
     }
 
     private void assertRefused(PaidAiGate gate, HttpStatus status) {
