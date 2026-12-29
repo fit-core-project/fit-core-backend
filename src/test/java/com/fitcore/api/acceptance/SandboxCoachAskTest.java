@@ -98,6 +98,57 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
         assertThat(answer(coach, BENCH, link).toString()).contains("82.5kg");
     }
 
+    /** Exercise the actual HTTP flow, independent of tool mocks and of the weekday the test runs on. */
+    @Test
+    void rosterQuestionsAndWeekdayScopeWorkEvenWithThePlannerDisabled() throws Exception {
+        String link = onlyLink(first);
+        java.time.LocalDate monday = today().with(java.time.temporal.TemporalAdjusters.next(java.time.DayOfWeek.MONDAY));
+        coach.call(submit("/api/trainer/pt/links/" + link + "/appointments", json.createObjectNode()
+            .put("date", monday.toString()).put("startTime", "10:00").put("endTime", "11:00")))
+            .andExpect(status().isCreated());
+
+        JsonNode schedule = answer(coach, "다음주 월요일에 잡혀 있는 PT 수업 좀 보여줄래?", null);
+        JsonNode tomorrow = answer(coach, "내일 잡혀 있는 수업이 있니?", null);
+        String code = today().plusDays(1).getDayOfWeek().name().substring(0, 3);
+        assertThat(tomorrow.required("period").asText()).isEqualTo(("MON".equals(code) ? "NEXT_WEEK_" : "THIS_WEEK_") + code);
+        assertThat(tomorrow.required("mode").asText()).isEqualTo("LOCAL");
+        assertThat(schedule.required("mode").asText()).isEqualTo("LOCAL");
+        assertThat(schedule.required("period").asText()).isEqualTo("NEXT_WEEK_MON");
+        assertThat(schedule.toString()).contains("10:00").doesNotContain(link, first.id);
+        assertThat(answer(coach, "다음 주 화요일 수업 일정", null).toString()).doesNotContain("10:00");
+
+        JsonNode context = json.createObjectNode().put("topic", "AGENDA").put("period", "NEXT_WEEK");
+        JsonNode day = body(coach.call(submit(ASK, json.createObjectNode()
+            .put("question", "다음주 월요일").set("context", context))).andExpect(status().isOk()));
+        assertThat(day.required("period").asText()).isEqualTo("NEXT_WEEK_MON");
+        assertThat(day.toString()).contains("10:00");
+
+        JsonNode attendance = answer(coach, "이번달 출석률 가장 낮은 회원", null);
+        assertThat(attendance.required("topic").asText()).isEqualTo("LOW_ATTENDANCE");
+        assertThat(attendance.required("mode").asText()).isEqualTo("LOCAL");
+        assertThat(attendance.toString()).doesNotContain("샌드박스 회원 1", "샌드박스 회원 2", link);
+        JsonNode plateau = answer(coach, "최근 중량이 정체된 회원 찾아줘", null);
+        assertThat(plateau.required("topic").asText()).isEqualTo("ROSTER_PLATEAU");
+        assertThat(plateau.required("mode").asText()).isEqualTo("LOCAL");
+        assertThat(plateau.toString()).doesNotContain("샌드박스 회원 1", "샌드박스 회원 2", link);
+        String foreign = connect(trainer, member);
+        coach.call(ask("다음주 월요일 일정", foreign)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aHowToQuestionUsesThePublishedDocumentAndCitesItsScreen() throws Exception {
+        JsonNode guide = answer(coach, "말로 식단을 기록하고 저장하는 방법", null);
+        assertThat(guide.required("mode").asText()).isEqualTo("GUIDE");
+        assertThat(guide.required("sources").toString()).contains("/ai_quicklog");
+        assertThat(guide.required("answer").asText()).contains("저장").doesNotContain("tsx", "http");
+        for (String question : List.of("식단이 저장되지 않아요", "식단 삭제할 수 있나요?")) {
+            JsonNode howTo = answer(coach, question, null);
+            assertThat(howTo.required("mode").asText()).as(question).isEqualTo("GUIDE");
+            assertThat(howTo.required("sources").isEmpty()).as(question).isFalse();
+        }
+        first.call(ask("말로 식단을 기록하고 저장하는 방법", null)).andExpect(status().isForbidden());
+    }
+
     /** Asking stores nothing, and no answer carries an identifier, a private note or anything about a real account. */
     @Test
     void answersCarryNoPersonalDataAndAskingWritesNothing() throws Exception {
