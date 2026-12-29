@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -208,11 +209,27 @@ public class CoachRosterTools {
         Period range = named(Period.values(), period);
         String selected = asked.scope == Scope.ROSTER ? null : linkId;
         if (asked.scope == Scope.MEMBER && selected == null) throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+        return answer(trainerId, selected, asked, range::window);
+    }
 
+    /**
+     * 하루의 PT 일정. 날짜만 CoachDayTools 가 정하고 권한, 조회, 문구는 AGENDA 와 같다.
+     *
+     * @param linkId null 이면 트레이너의 전체 일정이다.
+     * @param day    KST 오늘을 받아 물어본 날짜를 준다. 오늘은 여기서 한 번만 읽은 값이라 자정을 넘겨도 어긋나지 않는다.
+     */
+    CoachToolResult agendaOn(String trainerId, String linkId, String label, UnaryOperator<LocalDate> day) {
+        return answer(trainerId, linkId, Topic.AGENDA, today -> {
+            LocalDate date = day.apply(today);
+            return new Window(label, date, date);
+        });
+    }
+
+    private CoachToolResult answer(String trainerId, String selected, Topic asked, Function<LocalDate, Window> range) {
         Party party = enter(trainerId, selected, asked);
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), KST);
         Question question = new Question(trainerId, party.trainerEpoch(), selected, asked,
-            range.window(now.toLocalDate()), now);
+            range.apply(now.toLocalDate()), now);
         CoachToolResult result = switch (asked) {
             case PT_BALANCE -> balance(question);
             case PT_UNSCHEDULED -> unscheduled(question);
