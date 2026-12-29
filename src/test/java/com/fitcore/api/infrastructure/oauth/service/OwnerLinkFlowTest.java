@@ -521,7 +521,9 @@ class OwnerLinkFlowTest {
         Set<String> known = new TreeSet<>(Set.of("user_profiles.user_id", "social_accounts.user_id",
             "ai_request_limits.user_id", "account_audit_logs.actor_user_id", "account_audit_logs.target_user_id",
             // 가입 동의 기록은 그 계정에 그대로 남는 영수증이라 연결을 막는 계정 데이터로 보지 않는다.
-            "signup_agreements.user_id"));
+            "signup_agreements.user_id",
+            // 로그인만 해도 생긴다. 빈 계정인지와 상관없다.
+            "login_sessions.user_id"));
         Class<?> store = Class.forName("com.fitcore.api.domain.trainer.account.OwnerLinkStore");
         @SuppressWarnings("unchecked")
         Map<String, List<String>> checked =

@@ -22,7 +22,9 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
     private final UserProfileEntity user; // 우리가 만든 엔티티
     private final Map<String, Object> attributes; // 소셜에서 받은 속성값
     private final String socialAccountId; // 이번 로그인에 쓴 social_accounts.id. 모르면 null
-    private final Instant loginAt; // 서명을 확인한 로그인 토큰의 발급 시각(iat). 토큰 인증이 아니거나 iat 가 없으면 null
+    private final Instant loginAt; // 서명을 확인한 토큰의 소셜 로그인 시각. 토큰 인증이 아니거나 알 수 없으면 null
+    private final String loginId; // 소셜 로그인 직후 받은 토큰의 jti. 갱신한 토큰이거나 토큰 인증이 아니면 null
+    private final long tokenEpoch; // 서명을 확인한 토큰의 권한 세대
 
     // 일반 로그인용 생성자
     public PrincipalDetails(UserProfileEntity user) {
@@ -38,16 +40,24 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
         this(user, attributes, socialAccountId, null);
     }
 
-    /** @param loginAt 서명을 확인한 토큰의 iat. TokenProvider 만 넘긴다. */
     public PrincipalDetails(
         UserProfileEntity user, Map<String, Object> attributes, String socialAccountId, Instant loginAt) {
+        this(user, attributes, socialAccountId, loginAt, null, 0L);
+    }
+
+    /** 서명을 확인한 토큰의 값으로 TokenProvider 만 만든다. */
+    public PrincipalDetails(
+        UserProfileEntity user, Map<String, Object> attributes, String socialAccountId, Instant loginAt,
+        String loginId, long tokenEpoch) {
         this.user = user;
         this.attributes = attributes;
         this.socialAccountId = socialAccountId;
         this.loginAt = loginAt;
+        this.loginId = loginId;
+        this.tokenEpoch = tokenEpoch;
     }
 
-    /** 로그인한 지 5분이 지나지 않았는지. 발급 시각을 모르거나 미래면 false. */
+    /** 소셜 로그인한 지 5분이 지나지 않았는지. 로그인 시각을 모르거나 미래면 false. */
     public boolean hasFreshLogin() {
         Instant now = Instant.now();
         return loginAt != null && !loginAt.isAfter(now) && !loginAt.isBefore(now.minus(FRESH_LOGIN));

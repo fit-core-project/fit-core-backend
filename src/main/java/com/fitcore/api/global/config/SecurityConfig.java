@@ -85,6 +85,9 @@ public class SecurityConfig {
                     new AuthorizationDecision(trainerAccess.activeOwner(authentication.get())))
                 // 최상위 폼 제출이라 토큰을 실을 수 없다. 한 번 쓰는 티켓을 컨트롤러가 확인한다.
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/owner-link/open").permitAll()
+                // 액세스 토큰이 만료된 뒤에 부른다. 쿠키의 갱신 값과 Origin 을 컨트롤러가 확인한다.
+                .requestMatchers(HttpMethod.POST,
+                    "/api/v1/auth/session/refresh", "/api/v1/auth/session/logout").permitAll()
                 .requestMatchers("/",
                     "/api/health",
                     "/api/ai/health",

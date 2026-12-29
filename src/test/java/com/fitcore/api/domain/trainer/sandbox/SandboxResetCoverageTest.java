@@ -26,7 +26,7 @@ class SandboxResetCoverageTest {
     /** 초기화가 절대 지우지 않는다. */
     private static final Set<String> KEPT = Set.of(
         // 계정과 로그인, 관리 이력
-        "user_profiles", "social_accounts", "account_audit_logs",
+        "user_profiles", "social_accounts", "login_sessions", "account_audit_logs",
         // 실제 AI 사용량과 금액
         "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
         // 사용자를 가리키지 않는 집계와 기준 자료
