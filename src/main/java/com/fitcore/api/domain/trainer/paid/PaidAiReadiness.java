@@ -38,6 +38,9 @@ class PaidAiReadiness {
     /** 연결부터 본문까지 모두 합친 시간. 소켓 제한만으로는 조금씩 보내는 응답을 끊지 못한다. */
     static final Duration DEADLINE = Duration.ofSeconds(3);
     static final int MAX_BODY = 4096;
+    @Value("${fit.trainer.help.semantic-enabled:false}")
+    private boolean semanticEnabled;
+
     static final String COACH_PLAN_HEADER = "X-Fitcore-Coach-Plan";
     private static final IntNode COACH_PLAN_VERSION = IntNode.valueOf(1);
 
@@ -114,6 +117,10 @@ class PaidAiReadiness {
                 int status = response.getStatusCode().value();
                 if (status != HttpStatus.OK.value()) {
                     return refused("STATUS_" + status);
+                }
+                if (coachPlan && semanticEnabled && !List.of("1").equals(
+                        response.getHeaders().get("X-Fitcore-Coach-Plan-V2"))) {
+                    return refused("SEMANTIC_VERSION");
                 }
                 byte[] body = response.getBody().readNBytes(MAX_BODY + 1);
                 return body.length > MAX_BODY ? refused("SIZE") : read(body, coachPlan);

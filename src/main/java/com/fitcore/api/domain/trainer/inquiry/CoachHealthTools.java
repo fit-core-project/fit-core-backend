@@ -309,6 +309,12 @@ public class CoachHealthTools {
             answer = (topic == Topic.PLATEAU ? plateau(tops, range) : trend(tops, range))
                 + " 공유한 기록만 비교했고 다른 벤치 변형은 섞지 않았어요.";
             if (tops.size() > 1) rows.add(tops.getFirst().row("첫 기록"));
+            if (tops.size() > 1) {
+                BigDecimal latest = tops.getLast().weightKg();
+                BigDecimal gap = best(tops).weightKg().subtract(latest);
+                answer += " 최근 %skg, 기간 최고 %skg, 차이 %skg이에요."
+                    .formatted(plain(latest), plain(best(tops).weightKg()), plain(gap));
+            }
             rows.add(tops.getLast().row("최근 기록"));
             rows.add(best(tops).row("최고 기록"));
             rows.add(new Row("비교한 날", tops.size() + "일"));

@@ -119,6 +119,40 @@ class CoachAskTest {
 
     // ---------------------------------------------------------------- 답
 
+    @ParameterizedTest
+    @ValueSource(strings = {"직원 근태 조회", "주차장 예약 몇 시야", "팀 회계 출석 내역", "회원 PT 일정과 주차비", "박가상 회원 출석률"})
+    void rejectsUnrelatedAndNamedRequestsBeforePlanning(String text) throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "semanticEnabled", true);
+        try {
+            assertThat(body(ask(trainer, text, link), 200).path("mode").asText()).isEqualTo("CLARIFY");
+            verifyNoInteractions(planner, roster, health);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "semanticEnabled", false);
+        }
+    }
+
+    @Test
+    void semanticPlanCanAnswerTwoIndependentQueriesAndRefusesWrongSubjects() throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "semanticEnabled", true);
+        try {
+            var balance = new CoachIntentPlanner.Tool(CoachIntent.Topic.PT_BALANCE, CoachIntent.Period.TODAY);
+            var attendance = new CoachIntentPlanner.Tool(CoachIntent.Topic.ATTENDANCE, CoachIntent.Period.THIS_MONTH);
+            when(planner.interpret(any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any()))
+                .thenReturn(List.of(balance, attendance), List.of(balance), List.of());
+            var both = body(ask(trainer, "피티 잔여 횟수 그리고 이번 달 출석률", link), 200);
+            assertThat(both.path("mode").asText()).isEqualTo("AI");
+            assertThat(both.path("answer").asText()).isEqualTo("확인한 답이에요.\n\n확인한 답이에요.");
+            assertThat(both.path("topic").asText()).isEqualTo("ATTENDANCE");
+            assertThat(both.path("period").asText()).isEqualTo("THIS_MONTH");
+            org.mockito.Mockito.clearInvocations(roster);
+            assertThat(body(ask(trainer, "이번 달 출석률", link), 200).path("mode").asText()).isEqualTo("CLARIFY");
+            assertThat(body(ask(trainer, "이번 달 출석률", link), 200).path("mode").asText()).isEqualTo("CLARIFY");
+            verifyNoInteractions(roster, health);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "semanticEnabled", false);
+        }
+    }
+
     @Test
     void aClearQuestionIsAnsweredLocallyInTheContractShape() throws Exception {
         MockHttpServletResponse response = ask(trainer, "이번 달 출석 알려줘", link);

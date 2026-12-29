@@ -95,6 +95,10 @@ class CoachIntentPlannerBudgetTest {
     private int probeStatus = 200;
     private String probeBody = CAPABLE;
     private boolean probeTimesOut;
+    @Autowired
+    private org.springframework.context.ApplicationContext context;
+    private boolean semanticCapable;
+    private String selectedBody = CHOSEN;
     private int planStatus = 200;
     private UserProfileEntity trainer;
 
@@ -111,9 +115,11 @@ class CoachIntentPlannerBudgetTest {
                     sent.add(this);
                     if (method == HttpMethod.GET) {
                         if (probeTimesOut) throw new SocketTimeoutException("probe");
-                        return response(probeBody, probeStatus);
+                        var probe = response(probeBody, probeStatus);
+                        if (semanticCapable) probe.getHeaders().set("X-Fitcore-Coach-Plan-V2", "1");
+                        return probe;
                     }
-                    var response = response(CHOSEN, planStatus);
+                    var response = response(selectedBody, planStatus);
                     response.getHeaders().set("X-Fitcore-Reservation-Id",
                         getHeaders().getFirst("X-Fitcore-Reservation-Id"));
                     response.getHeaders().set("X-Fitcore-Usage", "SETTLED");
@@ -133,6 +139,43 @@ class CoachIntentPlannerBudgetTest {
         SecurityContextHolder.clearContext();
         jdbc.update("DELETE FROM ai_budget_reservations");
         jdbc.update("DELETE FROM ai_request_limits");
+    }
+
+    @Test
+    void semanticPlanningNeedsV2ReceiptAndRemainsOneSettledCall() {
+        var gate = context.getBean("paidAiReadiness");
+        ReflectionTestUtils.setField(gate, "semanticEnabled", true);
+        try {
+            String question = "이번 달 출석률 알려줘";
+            selectedBody = """
+                {"version":2,"toolCalls":[{"name":"ATTENDANCE","arguments":{"period":"THIS_MONTH"}}]}
+                """;
+            assertThat(planner.interpret(question, true, null, null)).isNull();
+            assertThat(lines()).containsExactly(PROBE);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_budget_reservations", Integer.class)).isZero();
+            semanticCapable = true;
+            assertThat(planner.interpret(question, true, null, null))
+                .containsExactly(new CoachIntentPlanner.Tool(CoachIntent.Topic.ATTENDANCE, CoachIntent.Period.THIS_MONTH));
+            assertThat(lines()).containsExactly(PROBE, PROBE, PLAN);
+            assertThat(sent.getLast().getBodyAsString()).doesNotContain(question, trainer.getUserId(), "candidates")
+                .contains("\"version\":2", "\"selected\":true", "\"terms\":");
+            assertThat(jdbc.queryForList("SELECT status FROM ai_budget_reservations", String.class))
+                .containsExactly("SETTLED");
+        } finally {
+            ReflectionTestUtils.setField(gate, "semanticEnabled", false);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"version\":2,\"toolCalls\":[{\"name\":\"AGENDA\",\"arguments\":{\"period\":\"DEFAULT\",\"id\":\"x\"}}]}",
+        "{\"version\":2,\"toolCalls\":[{\"name\":\"ATTENDANCE\",\"arguments\":{\"period\":\"THIS_WEEK_MON\"}}]}",
+        "{\"version\":2,\"toolCalls\":[{\"name\":\"ADMIN\",\"arguments\":{\"period\":\"DEFAULT\"}}]}",
+        "{\"version\":2,\"toolCalls\":[{\"name\":\"AGENDA\",\"name\":\"AGENDA\",\"arguments\":{\"period\":\"TODAY\"}}]}",
+        "{\"version\":2,\"toolCalls\":[{\"name\":\"UNKNOWN\",\"arguments\":{\"period\":\"DEFAULT\"}}]}"
+    })
+    void untrustedResponsesDoNotBecomeToolCalls(String raw) {
+        assertThat(CoachIntentPlanner.decode(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))).isEmpty();
     }
 
     @Test
