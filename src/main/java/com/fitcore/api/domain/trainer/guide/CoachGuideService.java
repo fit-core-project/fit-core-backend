@@ -37,6 +37,9 @@ public class CoachGuideService {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
         trainerAccess.requireTrainer(userId);
+        if (trainerAccess.outsideOwnSandbox(userId)) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
         return CoachGuides.visible(Role.TRAINER, this::enabled);
     }
 

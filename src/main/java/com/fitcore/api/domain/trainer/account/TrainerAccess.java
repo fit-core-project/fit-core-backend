@@ -10,6 +10,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
 import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.SandboxPrincipal;
 
 /**
  * 트레이너 기능의 권한 판단. 요청이나 토큰에 적힌 역할은 보지 않고 호출할 때마다 DB 를 읽는다.
@@ -130,6 +131,25 @@ public class TrainerAccess {
     /** 한쪽만 소유자 샌드박스의 합성 계정이거나 서로 다른 샌드박스인지. 이런 두 계정은 어떤 방법으로도 이어지면 안 된다. */
     public boolean separatedBySandbox(String userId, String otherId) {
         return !accounts.sandboxOwner(userId).equals(accounts.sandboxOwner(otherId));
+    }
+
+    /**
+     * 이 트레이너로 지금 요청을 처리하면 안 되는지. 실제 계정은 샌드박스가 아닌 요청에서만, 합성 트레이너는 소유자가 자기
+     * 샌드박스에서 바로 그 계정을 고른 요청에서만 쓸 수 있다. 합성 계정의 보통 로그인, 다른 소유자의 계정, 초기화 전에 시작한
+     * 요청, 그 사이 소유자 권한을 잃은 요청은 모두 true 다. 역할과 연결은 보지 않으므로 requireTrainer 와 함께 쓴다.
+     */
+    public boolean outsideOwnSandbox(String trainerId) {
+        Optional<String> ownerId = accounts.sandboxOwner(trainerId);
+        SandboxPrincipal sandbox = SandboxPrincipal.current();
+        if (sandbox == null) {
+            return ownerId.isPresent();
+        }
+        return !sandbox.ownedTrainer()
+            || !sandbox.getUser().getUserId().equals(trainerId)
+            || !ownerId.equals(Optional.of(sandbox.getOwnerId()))
+            || !sameEpoch(trainerId, sandbox.getUser().getAccessEpoch())
+            || !ownsMasterIdentity(sandbox.getOwnerId())
+            || activeAccount(sandbox.getOwnerId(), AccountRole.ADMIN).isEmpty();
     }
 
     private static void requireCurrentLogin(String userId, Predicate<Authentication> privilege) {

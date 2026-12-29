@@ -195,7 +195,7 @@ class CoachHealthToolsAccessTest {
         assertDenied(() -> tools.answer(trainer, link, topic, "THIS_WEEK"));
     }
 
-    /** 샌드박스의 연결은 그 안에서 유효하지만 이 도구는 답하지 않는다. */
+    /** 샌드박스의 연결은 그 안에서 유효하지만, 소유자가 연 샌드박스 요청이 아니면 이 도구는 답하지 않는다. */
     @ParameterizedTest
     @ValueSource(strings = {"BENCH_TREND", "BODY_TREND"})
     void sandboxAccountsAreRefusedEvenWithAnActiveLink(String topic) {

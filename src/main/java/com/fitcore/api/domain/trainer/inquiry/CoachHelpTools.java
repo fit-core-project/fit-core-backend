@@ -19,7 +19,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
  * 사용법 질문(GUIDE)에 켜져 있는 트레이너 안내의 문장만 그대로 옮겨 답한다. 모델, 네트워크, 회원 데이터를 쓰지 않으며
  * 질문을 저장하거나 로그와 답에 남기지 않는다.
  *
- * <p>로그인, 데모 계정, 트레이너 역할, 기능 플래그는 부를 때마다 CoachGuideService 가 확인한다.
+ * <p>로그인, 데모 계정, 트레이너 역할, 샌드박스 경계, 기능 플래그는 부를 때마다 CoachGuideService 가 확인한다.
  */
 @Service
 @ConditionalOnProperty(prefix = "fit.trainer", name = {"enabled", "help.enabled"}, havingValue = "true")
@@ -33,7 +33,8 @@ public class CoachHelpTools {
     private final CoachGuideService guides;
 
     public CoachToolResult answer(String question) {
-        if (SandboxPrincipal.active()) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        SandboxPrincipal sandbox = SandboxPrincipal.current();
+        if (sandbox != null && !sandbox.ownedTrainer()) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         String asked = question == null ? "" : question.strip();
         boolean tooLong = asked.length() > MAX_SEARCH_LENGTH && asked.length() <= MAX_QUESTION_LENGTH;
         List<CoachGuide> found = tooLong ? List.of() : guides.search(asked);

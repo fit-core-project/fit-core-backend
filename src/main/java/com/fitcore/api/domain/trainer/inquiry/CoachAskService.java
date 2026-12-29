@@ -24,7 +24,6 @@ import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Row;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Source;
 import com.fitcore.api.domain.trainer.link.TrainerLinks;
 import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
-import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.error.ErrorCode;
 import com.fitcore.api.global.error.exception.BusinessException;
@@ -73,9 +72,7 @@ public class CoachAskService {
     }
 
     public CoachAskResponse ask(String userId, CoachAskRequest request) {
-        if (SandboxPrincipal.active() || JwtFilter.DEMO_USER_ID.equals(userId)) {
-            throw new BusinessException(ErrorCode.ACCESS_DENIED);
-        }
+        if (JwtFilter.DEMO_USER_ID.equals(userId)) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         String linkId = request.linkId();
         // 연결이 필요 없는 질문이어도 남의 연결이나 끝난 연결을 보내면 거절한다.
         Party party = enter(userId, linkId, null);
@@ -199,13 +196,14 @@ public class CoachAskService {
     }
 
     /**
-     * 트레이너가 아니면 403, 남의 연결·끝난 연결·없는 동의는 모두 같은 404 다. topic 은 고른 회원의 기록을 읽을 때만 넘기며,
-     * 건강 기록이면 민감정보 동의까지 확인한다.
+     * 트레이너가 아니거나 자기 샌드박스 밖의 요청이면 403, 남의 연결·끝난 연결·없는 동의는 모두 같은 404 다. topic 은 고른 회원의
+     * 기록을 읽을 때만 넘기며, 건강 기록이면 민감정보 동의까지 확인한다.
      */
     private Party enter(String userId, String linkId, Topic topic) {
         // epoch 를 먼저 읽어야 그 사이의 변경이 무효 쪽으로 처리된다 (TrainerAccess).
         long trainerEpoch = access.epoch(userId);
         access.requireTrainer(userId);
+        if (access.outsideOwnSandbox(userId)) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         if (linkId == null) return new Party(null, trainerEpoch, TrainerAccess.NO_EPOCH, OptionalLong.empty());
         if (!linkId.matches(ID) || !links.active(linkId) || !userId.equals(links.trainerId(linkId))) throw notFound();
         String memberId = links.memberId(linkId);

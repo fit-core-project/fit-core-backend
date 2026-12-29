@@ -5,6 +5,7 @@ import lombok.Getter;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 
 /**
@@ -33,7 +34,17 @@ public final class SandboxPrincipal extends PrincipalDetails {
         return sandbox == null ? userId : sandbox.ownerId;
     }
 
-    private static SandboxPrincipal current() {
+    /**
+     * 이 소유자의 합성 트레이너로 만든 요청인지. 계정 행에 적힌 소유자와 종류를 보므로 다른 소유자의 계정이나 실제 계정으로는
+     * 통과하지 못한다. 요청을 만들 때의 값이라, 지금도 유효한지는 TrainerAccess.outsideOwnSandbox 가 DB 로 확인한다.
+     */
+    public boolean ownedTrainer() {
+        return ownerId != null && ownerId.equals(getUser().getSandboxOwnerId())
+            && getUser().getSandboxPersona() == SandboxPersona.TRAINER;
+    }
+
+    /** 샌드박스 요청이 아니면 null. */
+    public static SandboxPrincipal current() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         return authentication != null && authentication.getPrincipal() instanceof SandboxPrincipal sandbox
             ? sandbox : null;

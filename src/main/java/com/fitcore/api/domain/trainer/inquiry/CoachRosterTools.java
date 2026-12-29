@@ -44,7 +44,6 @@ import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
 import com.fitcore.api.domain.trainer.pt.PtAppointmentService;
 import com.fitcore.api.domain.trainer.sessions.PtSessionDtos.Summary;
 import com.fitcore.api.domain.trainer.sessions.PtSessionService;
-import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 import com.fitcore.api.global.error.ErrorCode;
@@ -229,14 +228,13 @@ public class CoachRosterTools {
     // ---------------------------------------------------------------- 권한
 
     private Party enter(String trainerId, String linkId, Topic topic) {
-        // 소유자 샌드박스의 요청은 필터가 막지 않으므로 여기서 거절한다.
-        if (trainerId == null || !trainerId.equals(currentUserId()) || JwtFilter.DEMO_USER_ID.equals(trainerId)
-            || SandboxPrincipal.active()) {
+        if (trainerId == null || !trainerId.equals(currentUserId()) || JwtFilter.DEMO_USER_ID.equals(trainerId)) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
         // epoch 를 먼저 읽어야 그 사이의 변경이 무효 쪽으로 처리된다 (TrainerAccess).
         long trainerEpoch = access.epoch(trainerId);
         access.requireTrainer(trainerId);
+        if (access.outsideOwnSandbox(trainerId)) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         if (linkId == null) return new Party(trainerEpoch, null, TrainerAccess.NO_EPOCH, OptionalLong.empty());
 
         if (!linkId.matches(LINK_ID) || !links.active(linkId) || !trainerId.equals(links.trainerId(linkId))) {
@@ -244,6 +242,7 @@ public class CoachRosterTools {
         }
         String memberId = links.memberId(linkId);
         long memberEpoch = access.epoch(memberId);
+        if (access.separatedBySandbox(trainerId, memberId)) throw notFound();
         // 운동 기록은 건강정보라 민감정보 동의까지, PT 는 서비스 동의만 필요하다.
         boolean health = topic == Topic.WORKOUT_DATES;
         OptionalLong sensitiveEpoch = health ? consent.sensitiveEpoch(memberId) : OptionalLong.empty();
@@ -446,15 +445,17 @@ public class CoachRosterTools {
     private List<Lesson> lessons(Question question, Set<String> linkIds, Window window) {
         // 테이블은 기능이 꺼져도 있으므로 같은 플래그로 켜지는 빈이 있을 때만 읽는다.
         if (calendar.getIfAvailable() == null) return null;
-        return read(() -> chunked(linkIds, ids -> jdbc.query("SELECT appointment_id, link_id, appointment_date, start_time,"
-                + " end_time, status FROM trainer_pt_appointments WHERE link_id IN (:ids) AND trainer_id = :trainerId"
+        return read(() -> ofLinkedMembers(question, linkIds, ids -> jdbc.query("SELECT appointment_id, link_id, member_id,"
+                + " appointment_date, start_time, end_time, status FROM trainer_pt_appointments"
+                + " WHERE link_id IN (:ids) AND trainer_id = :trainerId"
                 + " AND appointment_date BETWEEN :from AND :to AND status IN ('PENDING', 'CONFIRMED')",
             range(window, ids).addValue("trainerId", question.trainerId()),
             (rs, row) -> {
                 LocalDate date = rs.getObject("appointment_date", LocalDate.class);
-                return new Lesson(rs.getString("appointment_id"), rs.getString("link_id"),
+                String linkId = rs.getString("link_id");
+                return new Owned<>(linkId, rs.getString("member_id"), new Lesson(rs.getString("appointment_id"), linkId,
                     date.atTime(rs.getObject("start_time", LocalTime.class)),
-                    date.atTime(rs.getObject("end_time", LocalTime.class)), "CONFIRMED".equals(rs.getString("status")));
+                    date.atTime(rs.getObject("end_time", LocalTime.class)), "CONFIRMED".equals(rs.getString("status"))));
             })).stream().sorted((a, b) -> a.start().equals(b.start())
                 ? a.id().compareTo(b.id()) : a.start().compareTo(b.start())).toList());
     }
@@ -466,13 +467,15 @@ public class CoachRosterTools {
     private Map<String, String> outcomes(Question question, Set<String> linkIds, Window window) {
         return read(() -> {
             Map<String, String> outcomes = new HashMap<>();
-            chunked(linkIds, ids -> jdbc.query("SELECT e.appointment_id, e.kind FROM trainer_pt_session_events e"
+            ofLinkedMembers(question, linkIds, ids -> jdbc.query("SELECT e.link_id, e.member_id, e.appointment_id, e.kind"
+                    + " FROM trainer_pt_session_events e"
                     + " WHERE e.link_id IN (:ids) AND e.trainer_id = :trainerId AND e.kind IN ('COMPLETED', 'NO_SHOW')"
                     + " AND e.lesson_ended_at >= :start AND e.lesson_ended_at < :end AND NOT EXISTS"
                     + " (SELECT 1 FROM trainer_pt_session_events r WHERE r.reverses_id = e.event_id)",
                 new MapSqlParameterSource("ids", ids).addValue("trainerId", question.trainerId())
                     .addValue("start", utc(window.from())).addValue("end", utc(window.to().plusDays(1))),
-                (rs, row) -> Map.entry(rs.getString("appointment_id"), rs.getString("kind"))))
+                (rs, row) -> new Owned<>(rs.getString("link_id"), rs.getString("member_id"),
+                    Map.entry(rs.getString("appointment_id"), rs.getString("kind")))))
                 .forEach(outcome -> outcomes.put(outcome.getKey(), outcome.getValue()));
             return outcomes;
         });
@@ -543,13 +546,15 @@ public class CoachRosterTools {
      * 회원의 epoch 가 바뀌었다면 연결부터 끝났으므로 동의끼리만 비교해도 된다.
      */
     private Map<String, ShareConsent> shareConsents(Question question, Set<String> linkIds) {
-        List<ShareConsent> granted = chunked(linkIds, ids -> jdbc.query("SELECT consent_id, link_id, member_id, member_epoch,"
-                + " sensitive_epoch FROM trainer_share_consents WHERE active_link_id IN (:ids) AND ended_at IS NULL"
-                + " AND trainer_id = :trainerId AND trainer_epoch = :trainerEpoch AND notice_version = :notice",
+        List<ShareConsent> granted = ofLinkedMembers(question, linkIds, ids -> jdbc.query("SELECT consent_id, link_id,"
+                + " member_id, member_epoch, sensitive_epoch FROM trainer_share_consents"
+                + " WHERE active_link_id IN (:ids) AND ended_at IS NULL AND trainer_id = :trainerId"
+                + " AND trainer_epoch = :trainerEpoch AND notice_version = :notice",
             new MapSqlParameterSource("ids", ids).addValue("trainerId", question.trainerId())
                 .addValue("trainerEpoch", question.trainerEpoch()).addValue("notice", SHARE_NOTICE),
-            (rs, row) -> new ShareConsent(rs.getString("consent_id"), rs.getString("link_id"), rs.getString("member_id"),
-                rs.getLong("member_epoch"), rs.getLong("sensitive_epoch"))));
+            (rs, row) -> new Owned<>(rs.getString("link_id"), rs.getString("member_id"),
+                new ShareConsent(rs.getString("consent_id"), rs.getString("link_id"), rs.getString("member_id"),
+                    rs.getLong("member_epoch"), rs.getLong("sensitive_epoch")))));
         record Sensitive(String memberId, long memberEpoch, long generation) {
         }
         Set<Sensitive> current = new HashSet<>(chunked(
@@ -578,6 +583,25 @@ public class CoachRosterTools {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /** 연결 ID 로 찾은 행에서 꺼낸 값과, 그 행에 적힌 회원. */
+    private record Owned<T>(String linkId, String memberId, T value) {
+    }
+
+    /**
+     * 연결의 회원과 행에 적힌 회원이 같은 것만. 두 값이 같다는 것은 DB 제약이 지켜 주지 않는다. 어긋난 행을 세면 남의 기록이나
+     * 샌드박스 경계 밖의 기록이 명단과 합계에 섞인다. 콜레이션이 다를 수 있어 SQL 로 조인하지 않는다.
+     */
+    private <T> List<T> ofLinkedMembers(Question question, Set<String> linkIds,
+                                        Function<List<String>, List<Owned<T>>> query) {
+        Map<String, String> members = chunked(linkIds, ids -> jdbc.query("SELECT link_id, member_id FROM trainer_links"
+                + " WHERE link_id IN (:ids) AND trainer_id = :trainerId",
+            new MapSqlParameterSource("ids", ids).addValue("trainerId", question.trainerId()),
+            (rs, row) -> Map.entry(rs.getString("link_id"), rs.getString("member_id"))))
+            .stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        return chunked(linkIds, query).stream()
+            .filter(row -> row.memberId().equals(members.get(row.linkId()))).map(Owned::value).toList();
     }
 
     /** 비어 있으면 읽지 않는다. 회원이 아주 많을 때만 나눠 읽는다. */

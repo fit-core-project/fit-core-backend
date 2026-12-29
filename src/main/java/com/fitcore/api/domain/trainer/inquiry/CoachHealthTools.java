@@ -153,21 +153,19 @@ public class CoachHealthTools {
         return result;
     }
 
-    /** 트레이너가 아니면 403, 남의 연결·끝난 연결·없는 동의·합성 계정은 모두 같은 404 다. */
+    /** 트레이너가 아니면 403, 남의 연결·끝난 연결·없는 동의·샌드박스 경계를 넘는 요청은 모두 같은 404 다. */
     private Party enter(String trainerId, String linkId) {
         // epoch 를 먼저 읽어야 그 사이의 변경이 무효 쪽으로 처리된다 (TrainerAccess).
         long trainerEpoch = access.epoch(trainerId);
         access.requireTrainer(trainerId);
+        if (access.outsideOwnSandbox(trainerId)) throw notFound();
         if (linkId == null || !linkId.matches(LINK_ID) || !links.active(linkId)
             || !trainerId.equals(links.trainerId(linkId))) {
             throw notFound();
         }
         String memberId = links.memberId(linkId);
         long memberEpoch = access.epoch(memberId);
-        Integer synthetic = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM user_profiles WHERE user_id IN (?, ?) AND sandbox_owner_id IS NOT NULL",
-            Integer.class, trainerId, memberId);
-        if (synthetic == null || synthetic > 0) throw notFound();
+        if (access.separatedBySandbox(trainerId, memberId)) throw notFound();
         return new Party(memberId, trainerEpoch, memberEpoch,
             consent.sensitiveEpoch(memberId).orElseThrow(CoachHealthTools::notFound));
     }
