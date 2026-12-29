@@ -253,9 +253,13 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
                 coach.call(ask(question, unusable)).andExpect(status().isNotFound());
             }
             trainer.call(ask(question, link)).andExpect(status().isNotFound());
-            for (Actor other : List.of(first, second, owner, member)) {
+            for (Actor other : List.of(first, second, member)) {
                 other.call(ask(question, null)).andExpect(status().isForbidden());
                 other.call(ask(question, link)).andExpect(status().isForbidden());
+            }
+            // Without the header the owner is a trainer of their own members only.
+            for (String unusable : List.of(link, realLink)) {
+                owner.call(ask(question, unusable)).andExpect(status().isNotFound());
             }
             withHeader(trainer, "TRAINER", ask(question, link)).andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("SANDBOX_OWNER_ONLY"));
@@ -264,6 +268,7 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
         }
         assertThat(answer(trainer, UNSCHEDULED, null).required("answer").asText()).contains("회원 1명 가운데");
         assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 10명 가운데");
+        assertThat(answer(owner, UNSCHEDULED, null).required("answer").asText()).contains("연결된 회원이 없어요");
     }
 
     /** Rows written past every other check. Neither the roster nor a count may mix real and synthetic accounts. */

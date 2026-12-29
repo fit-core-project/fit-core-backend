@@ -286,12 +286,14 @@ public class InvitationService {
         }
     }
 
-    /** 초대한 뒤로 역할이나 상태가 바뀐 적이 없는지. 되돌아왔더라도 epoch 가 달라 되살아나지 않는다. */
+    /**
+     * 초대한 뒤로 역할이나 상태가 바뀐 적이 없는지. 되돌아왔더라도 epoch 가 달라 되살아나지 않는다. 트레이너는 소유자만
+     * 초대하고, 회원은 트레이너와 트레이너로도 일하는 소유자가 초대한다 (TrainerAccess.activeTrainer).
+     */
     private boolean issuerValid(Invitation invitation, Account actor) {
+        boolean owner = actor.role() == AccountRole.ADMIN && trainers.owner(actor.userId());
         return actor.active() && !actor.sandbox() && actor.epoch() == invitation.actorEpoch()
-            && (invitation.kind() == InvitationKind.TRAINER
-                ? actor.role() == AccountRole.ADMIN && trainers.owner(actor.userId())
-                : actor.role() == AccountRole.TRAINER);
+            && (owner || invitation.kind() != InvitationKind.TRAINER && actor.role() == AccountRole.TRAINER);
     }
 
     /** 잠근 뒤에 권한을 확인하므로 초대에 남는 epoch 는 권한이 있던 때의 값이다. */
@@ -328,7 +330,7 @@ public class InvitationService {
         return invitation.claimedAt() != null ? Status.CLAIMED : Status.ACTIVE;
     }
 
-    /** 소유자의 별칭은 알리지 않는다. 트레이너의 별칭은 MembershipService 와 같은 방식으로 한 줄로 정리한다. */
+    /** 트레이너 초대에는 소유자의 별칭을 알리지 않는다. 회원 초대에 보이는 트레이너의 별칭은 MembershipService 와 같은 방식으로 한 줄로 정리한다. */
     private static String inviterName(Invitation invitation, Account actor) {
         if (invitation.kind() == InvitationKind.TRAINER) {
             return "Fit Core";

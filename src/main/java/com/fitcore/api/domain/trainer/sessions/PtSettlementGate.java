@@ -7,6 +7,7 @@ import jakarta.persistence.LockModeType;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -21,6 +22,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
@@ -51,7 +53,8 @@ class PtSettlementGate {
         + " JOIN trainer_privacy_consents c ON c.user_id = l.member_id AND c.purpose = 'SERVICE'"
         + " WHERE (l.trainer_id = :userId OR l.member_id = :userId) AND l.trainer_id <> l.member_id"
         + " AND m.approved_at IS NOT NULL"
-        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER'"
+        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE'"
+        + " AND (t.account_role = 'TRAINER' OR (t.account_role = 'ADMIN' AND t.user_id = :ownerId))"
         + " AND t.access_epoch = l.trainer_epoch"
         + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER'"
         + " AND u.access_epoch = l.member_epoch"
@@ -60,6 +63,7 @@ class PtSettlementGate {
         + " AND c.granted = 1 AND c.access_epoch = l.member_epoch AND c.notice_version = :notice";
 
     private final SecurityUtils securityUtils;
+    private final TrainerAccess access;
     private final NamedParameterJdbcTemplate jdbc;
     private final EntityManager entityManager;
 
@@ -130,6 +134,7 @@ class PtSettlementGate {
         return jdbc.query(SELECT + condition,
             new MapSqlParameterSource("userId", userId)
                 .addValue("notice", ConsentPurpose.SERVICE.version())
+                .addValue("ownerId", access.ownerTrainerId().orElse(null), Types.VARCHAR)
                 .addValue("linkId", linkId),
             (rs, row) -> consentUnbroken(rs) ? party(rs, userId) : null).stream().filter(Objects::nonNull).toList();
     }

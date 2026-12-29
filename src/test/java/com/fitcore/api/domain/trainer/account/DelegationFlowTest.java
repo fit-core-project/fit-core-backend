@@ -662,7 +662,12 @@ class DelegationFlowTest {
 
         assertModes(member, login(member), "MEMBER", List.of("MEMBER"), false);
         assertModes(trainer, login(trainer), "TRAINER", List.of("MEMBER", "TRAINER"), true);
-        assertModes(owner, ownerToken, "ADMIN", List.of("MEMBER", "TRAINER", "ADMIN"), false);
+        // 소유자는 ADMIN 인 채로 트레이너로도 일한다. 소유자가 위임한 관리자는 그렇지 않다.
+        assertModes(owner, ownerToken, "ADMIN", List.of("MEMBER", "TRAINER", "ADMIN"), true);
+        Person delegate = person();
+        call("POST", "/api/admin/accounts/" + delegate.userId() + "/role", ownerToken, "{\"role\":\"ADMIN\"}")
+            .andExpect(status().isNoContent());
+        assertModes(delegate, login(delegate), "ADMIN", List.of("MEMBER", "TRAINER", "ADMIN"), false);
 
         // 근거 없는 ADMIN 값은 회원이다.
         jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", member.userId());
