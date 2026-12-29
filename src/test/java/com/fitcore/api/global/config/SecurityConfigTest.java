@@ -25,6 +25,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -73,6 +74,7 @@ class SecurityConfigTest {
     @Test
     void paidEndpointsShareAnAuthenticatedQuotaWithoutBlockingOtherUsers() throws Exception {
         org.mockito.Mockito.doNothing().when(paidAiGate).requireAccess();
+        AdmissionFixture.admitWithoutCredits(paidAiGate);
         String payload = """
             {"timeAvailableMin":60,"targetMuscles":["chest"],"readinessLevel":"normal","goal":"strength"}
             """;
@@ -91,6 +93,7 @@ class SecurityConfigTest {
     @Test
     void overlyLargeAiPayloadRejectedBeforeBinding() throws Exception {
         org.mockito.Mockito.doNothing().when(paidAiGate).requireAccess();
+        AdmissionFixture.admitWithoutCredits(paidAiGate);
         mockMvc.perform(post("/api/routines/generate").with(user("large"))
                 .contentType(MediaType.APPLICATION_JSON).content(" ".repeat(131073)))
             .andExpect(status().is(413));

@@ -68,6 +68,7 @@ class PaidAiSecondStageTest {
     @BeforeEach
     void setUp() {
         when(gate.reserveCall(any())).thenReturn("synthetic-internal-token-0123456789");
+        AdmissionFixture.admitWithoutCredits(gate);
         when(budget.reserve(anyString(), anyString(), anyString())).thenAnswer(call -> hold(UUID.randomUUID().toString()));
         incoming();
         login();

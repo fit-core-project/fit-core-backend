@@ -23,12 +23,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.trainer.cost.BudgetReservation.Outcome;
 import com.fitcore.api.domain.trainer.cost.BudgetReservation.Status;
+import com.fitcore.api.domain.trainer.credit.TrainerCreditLedger;
 
 /**
  * 외부 모델 호출 전에 최대 비용을 예약하고, 호출 뒤 영수증으로 정산한다.
  *
  * <p>reserve 가 정상 반환했을 때만 호출할 수 있다. 예약은 부르는 쪽의 트랜잭션과 따로 커밋되므로 호출 중에 서버가 꺼져도
  * 남는다. 정산되지 않은 예약은 시간이 지나도 풀지 않는다.
+ *
+ * <p>트레이너의 크레딧(V50)은 금액과 같은 트랜잭션에서 묶고 닫는다. 금액이 막히면 크레딧도 그대로이고, 크레딧이 모자라면
+ * 금액도 묶지 않는다.
  */
 @Slf4j
 @Service
@@ -39,18 +43,21 @@ public class AiBudgetService {
 
     private final AiBudgetConfig config;
     private final AiBudgetStore store;
+    private final TrainerCreditLedger credits;
     private final TransactionTemplate ledger;
     private final Clock clock;
 
     @Autowired
-    AiBudgetService(Environment environment, AiBudgetStore store, PlatformTransactionManager transactionManager) {
-        this(AiBudgetConfig.read(environment::getProperty), store, transactionManager, Clock.systemUTC());
+    AiBudgetService(Environment environment, AiBudgetStore store, TrainerCreditLedger credits,
+                    PlatformTransactionManager transactionManager) {
+        this(AiBudgetConfig.read(environment::getProperty), store, credits, transactionManager, Clock.systemUTC());
     }
 
-    AiBudgetService(AiBudgetConfig config, AiBudgetStore store, PlatformTransactionManager transactionManager,
-                    Clock clock) {
+    AiBudgetService(AiBudgetConfig config, AiBudgetStore store, TrainerCreditLedger credits,
+                    PlatformTransactionManager transactionManager, Clock clock) {
         this.config = config;
         this.store = store;
+        this.credits = credits;
         this.clock = clock;
         this.ledger = new TransactionTemplate(transactionManager);
         this.ledger.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -79,7 +86,8 @@ public class AiBudgetService {
     }
 
     /**
-     * 호출 한 번의 최대 비용을 예약한다. 재시도는 새 requestId 로 다시 예약해야 한다.
+     * 크레딧을 쓰지 않는 호출(확인된 소유자와 그 샌드박스) 한 번의 최대 비용을 예약한다. 금액 한도는 똑같이 적용한다.
+     * 재시도는 새 requestId 로 다시 예약해야 한다.
      *
      * @param requestId 서버가 만든 소문자 UUID. 한 번 쓴 값은 주기가 바뀌어도 거절한다.
      * @param pool      MEMBER 또는 TRAINER
@@ -87,6 +95,33 @@ public class AiBudgetService {
      * @throws AiBudgetException 예약하지 못했을 때. 이때는 모델을 호출하지 않는다.
      */
     public BudgetHold reserve(String requestId, String pool, String feature) {
+        return reserveFor(null, requestId, pool, feature);
+    }
+
+    /**
+     * 최대 비용과 함께 이 트레이너의 크레딧도 묶는다. 둘 중 하나라도 모자라면 아무것도 묶지 않는다.
+     *
+     * @param trainerId 크레딧을 내는 트레이너. 비어 있으면 무료로 보지 않고 거절한다.
+     * @throws AiBudgetException 예약하지 못했을 때. 크레딧이 모자라면 CREDIT_LIMIT
+     */
+    public BudgetHold reserve(String requestId, String pool, String feature, String trainerId) {
+        if (trainerId == null || trainerId.isBlank()) {
+            throw new AiBudgetException(BudgetBlock.INVALID_REQUEST);
+        }
+        return reserveFor(trainerId, requestId, pool, feature);
+    }
+
+    /** 이 requestId 로 이미 예약했는지. 잠그지 않고 보므로 참고용이고, 중복은 reserve 가 막는다. */
+    public boolean requestUsed(String requestId) {
+        requireUuid(requestId);
+        try {
+            return store.requestUsed(requestId);
+        } catch (DataAccessException e) {
+            throw unavailable(e);
+        }
+    }
+
+    private BudgetHold reserveFor(String trainerId, String requestId, String pool, String feature) {
         if (config.problem() != null) {
             throw new AiBudgetException(config.problem());
         }
@@ -97,7 +132,7 @@ public class AiBudgetService {
             .orElseThrow(() -> new AiBudgetException(BudgetBlock.FEATURE_UNAVAILABLE));
 
         String reservationId = UUID.randomUUID().toString();
-        inLedger(() -> hold(reservationId, requestId, budgetPool, plan));
+        inLedger(() -> hold(reservationId, requestId, trainerId, budgetPool, plan));
         return new BudgetHold(reservationId, plan.model(), plan.maxInput(), plan.maxOutput());
     }
 
@@ -153,8 +188,13 @@ public class AiBudgetService {
         return Optional.empty();
     }
 
-    /** 거절도 값으로 돌려준다. 예외로 되돌리면 방금 올린 외부 사용분이나 등록한 주기까지 사라진다. */
-    private Optional<BudgetBlock> hold(String reservationId, String requestId, BudgetPool pool, FeaturePlan plan) {
+    /**
+     * 거절도 값으로 돌려준다. 예외로 되돌리면 방금 올린 외부 사용분이나 등록한 주기까지 사라진다.
+     *
+     * @param trainerId 크레딧을 내는 트레이너. 크레딧을 쓰지 않는 호출이면 null
+     */
+    private Optional<BudgetBlock> hold(String reservationId, String requestId, String trainerId, BudgetPool pool,
+                                       FeaturePlan plan) {
         store.lock();
         // 시각, 주기, 중복, 합계는 모두 잠금을 얻은 뒤의 값으로 판단한다.
         Instant now = clock.instant();
@@ -173,10 +213,14 @@ public class AiBudgetService {
             return Optional.of(BudgetBlock.DUPLICATE_REQUEST);
         }
         Optional<BudgetBlock> limit = config.check(new BudgetPosition(cycle, store.uses(cycle.id())), pool, plan);
-        if (limit.isEmpty()) {
-            store.insertHold(reservationId, requestId, cycle.id(), pool, plan, now);
+        if (limit.isPresent()) {
+            return limit;
         }
-        return limit;
+        if (trainerId != null && !credits.hold(reservationId, trainerId, plan.feature().name(), now)) {
+            return Optional.of(BudgetBlock.CREDIT_LIMIT);
+        }
+        store.insertHold(reservationId, requestId, cycle.id(), pool, plan, now);
+        return Optional.empty();
     }
 
     private Optional<BudgetBlock> close(
@@ -196,12 +240,19 @@ public class AiBudgetService {
             if (receipt.status() == Status.UNKNOWN) {
                 log.warn("event=ai_budget_receipt_unknown");
             }
-            store.close(reservationId, receipt, clock.instant());
+            close(reservationId, receipt);
         } else if (before.status() != Status.UNKNOWN && !before.equals(receipt)) {
             log.warn("event=ai_budget_receipt_conflict");
-            store.close(reservationId, Outcome.UNKNOWN, clock.instant());
+            close(reservationId, Outcome.UNKNOWN);
         }
         return Optional.empty();
+    }
+
+    /** 크레딧은 모델을 부르지 않았다고 확인됐을 때만 돌려준다. 확인하지 못했으면 금액처럼 쓴 것으로 본다. */
+    private void close(String reservationId, Outcome outcome) {
+        Instant now = clock.instant();
+        store.close(reservationId, outcome, now);
+        credits.close(reservationId, outcome.status() != Status.UNUSED, now);
     }
 
     /** 설정한 주기를 지금 쓸 수 없는 이유. 다른 이름으로 같은 기간을 다시 등록해 사용액을 0 으로 만들 수 없게 한다. */

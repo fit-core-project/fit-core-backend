@@ -277,7 +277,7 @@ class WeightJourneyAcceptanceTest extends TrainerApprovalSupport {
 
     // ---------------------------------------------------------------- isolation
 
-    /** The operator and unlinked trainers are strangers too: no role opens another person's weights. */
+    /** The operator and both trainers are strangers too: neither a role, nor a link, nor paying for the routine opens it. */
     @Test
     void nobodyElseCanReadUseOrChangeTheMembersJourney() throws Exception {
         trainedTwice(member);
@@ -492,7 +492,14 @@ class WeightJourneyAcceptanceTest extends TrainerApprovalSupport {
             """;
     }
 
+    /** A member needs a trainer who pays for the routine: 30 credits, exactly what one costs. */
     private JsonNode generate(Actor actor) throws Exception {
+        Actor payer = actor == otherMember ? otherTrainer : trainer;
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links WHERE member_id = ? AND active_marker = 1",
+            Integer.class, actor.id) == 0) {
+            connect(payer, actor);
+        }
+        giveCredits(payer, 30);
         return body(actor.call(jsonBody(post(GENERATE), generateRequest())).andExpect(status().isOk()));
     }
 
@@ -638,7 +645,8 @@ class WeightJourneyAcceptanceTest extends TrainerApprovalSupport {
     }
 
     private Map<String, List<String>> aiCharges() {
-        return snapshot(List.of("ai_request_limits", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims"));
+        return snapshot(List.of("ai_request_limits", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
+            "trainer_credit_accounts", "trainer_credit_charges"));
     }
 
     private Map<String, List<String>> weightRows() {

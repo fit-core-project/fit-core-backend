@@ -1,5 +1,7 @@
 package com.fitcore.api.domain.trainer.cost;
 
+import static org.mockito.Mockito.mock;
+
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -19,6 +21,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import com.fitcore.api.domain.trainer.cost.BudgetFixture.SettableClock;
+import com.fitcore.api.domain.trainer.credit.TrainerCreditLedger;
 
 /**
  * AI 서버(Python) 쪽과 나누는 합성 예시와, 그 예시의 예약 한 건이 들어 있는 빈 H2. 실제 키나 단가가 아니다.
@@ -81,7 +84,7 @@ final class PrivateDispatchFixture implements AutoCloseable {
     }
 
     AiBudgetService settlement() {
-        return new AiBudgetService(BudgetFixture.config(), new AiBudgetStore(jdbc),
+        return new AiBudgetService(BudgetFixture.config(), new AiBudgetStore(jdbc), mock(TrainerCreditLedger.class),
             new DataSourceTransactionManager(dataSource), clock);
     }
 

@@ -37,6 +37,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.UserRepository;
@@ -96,6 +97,7 @@ class CoachCompositionBudgetTest {
         trainer = users.saveAndFlush(UserProfileEntity.builder()
             .email(UUID.randomUUID() + "@fitcore.test").status(UserStatus.ACTIVE).build());
         jdbc.update("UPDATE user_profiles SET account_role = 'TRAINER' WHERE user_id = ?", trainer.getUserId());
+        CreditFixture.fund(jdbc, trainer.getUserId(), 10);
         var principal = new PrincipalDetails(trainer);
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
@@ -127,6 +129,25 @@ class CoachCompositionBudgetTest {
         // 같은 요청의 셋째 호출은 보내지 않는다.
         assertThat(composition.render("SUMMARY", List.of(AGENDA, ATTENDANCE), FALLBACK)).isSameAs(FALLBACK);
         assertThat(sent).hasSize(3);
+        assertSpent(2);
+    }
+
+    /** 단계마다 1 크레딧이다. 하나만 남았으면 둘째 단계는 보내지 않고 서버가 만든 답을 쓴다. */
+    @Test
+    void theLastCreditPaysForTheFirstStageOnly() {
+        CreditFixture.fund(jdbc, trainer.getUserId(), -9);
+        plan();
+
+        assertThat(composition.render("SUMMARY", List.of(AGENDA, ATTENDANCE), FALLBACK)).isSameAs(FALLBACK);
+
+        assertThat(sent).hasSize(2);
+        assertThat(counted()).isEqualTo(1);
+        assertThat(CreditFixture.balance(jdbc, trainer.getUserId())).isEqualTo(new CreditFixture.Balance(0, 0, 1));
+    }
+
+    private void assertSpent(int credits) {
+        assertThat(CreditFixture.balance(jdbc, trainer.getUserId()))
+            .isEqualTo(new CreditFixture.Balance(10 - credits, 0, credits));
     }
 
     @Test
@@ -150,6 +171,7 @@ class CoachCompositionBudgetTest {
         assertThat(sent).hasSize(2);
         assertThat(counted()).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT status FROM ai_budget_reservations", String.class)).containsExactly("UNKNOWN");
+        assertSpent(1);
     }
 
     @Test

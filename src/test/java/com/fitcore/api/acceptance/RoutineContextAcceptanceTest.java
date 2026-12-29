@@ -128,6 +128,12 @@ class RoutineContextAcceptanceTest extends SandboxPaidSupport {
         SecurityContextHolder.clearContext();
     }
 
+    @BeforeEach
+    void letTheTrainerPayForTheMember() throws Exception {
+        connect(trainer, member);
+        giveCredits(trainer, 1000);
+    }
+
     /** A valid body for both routes, with every name an attacker could try for somebody else's context. */
     private String spoofed(String victim) {
         String forged = """

@@ -31,6 +31,8 @@ class SandboxResetCoverageTest {
         "user_profiles", "social_accounts", "login_sessions", "account_audit_logs",
         // 실제 AI 사용량과 금액
         "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
+        // 실제 트레이너의 크레딧. 합성 계정의 행은 생기지 않는다.
+        "trainer_credit_accounts", "trainer_credit_adjustments", "trainer_credit_charges",
         // 사용자를 가리키지 않는 집계와 기준 자료
         "trainer_privacy_ai_daily", "trainer_privacy_ai_contributors", "trainer_privacy_reports",
         "weight_feedback_weekly", "exercise_tier", "flyway_schema_history");

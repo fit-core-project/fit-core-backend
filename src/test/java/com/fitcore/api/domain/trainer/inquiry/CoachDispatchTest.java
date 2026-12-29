@@ -52,6 +52,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Source;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -177,6 +178,7 @@ class CoachDispatchTest {
         when(days.answer(any(), any(), any())).thenReturn(FACTS);
         when(help.answer(any())).thenReturn(FACTS);
         trainer = user("TRAINER");
+        CreditFixture.fund(jdbc, trainer, 1000);
         jdbc.update("INSERT INTO trainer_member_capacities (trainer_id, max_members, updated_at) VALUES (?, 5, ?)",
             trainer, LocalDateTime.of(2026, 12, 29, 0, 0));
         String member = user("MEMBER");
@@ -292,6 +294,18 @@ class CoachDispatchTest {
         assertThat(ask("회원 초대하는 방법 알려줘", null).path("mode").asText()).isEqualTo("GUIDE");
         assertThat(plans).hasSize(2);
         assertThat(output).contains("stage=PLANNER exit=NO_RECEIPT attempted=true").doesNotContain("exit=ACCEPTED");
+    }
+
+    /** 크레딧이 없으면 모델을 부르지 않을 뿐이고, 서버가 스스로 답할 수 있는 질문은 그대로 답한다. */
+    @Test
+    void withoutCreditsNothingIsSentAndTheLocalAnswerRemains() throws Exception {
+        CreditFixture.fund(jdbc, trainer, -1000);
+
+        assertThat(ask("이번 달 출석 알려줘", null).path("mode").asText()).isEqualTo("LOCAL");
+
+        assertThat(plans).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_request_limits", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_budget_reservations", Integer.class)).isZero();
     }
 
     // ---------------------------------------------------------------- 기록

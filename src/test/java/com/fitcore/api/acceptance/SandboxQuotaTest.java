@@ -7,6 +7,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiException;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiRoute;
@@ -75,28 +76,51 @@ class SandboxQuotaTest extends SandboxPaidSupport {
         for (Actor real : List.of(owner, trainer, member)) {
             assertThat(counted(real, "ACCOUNT")).as("Nothing is charged to a real account").isZero();
         }
+        for (Persona persona : personas()) {
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_credit_accounts WHERE trainer_id = ?",
+                Integer.class, persona.id)).as("%s needs no credits", persona.key).isZero();
+        }
     }
 
+    /** The synthetic calls neither use nor need credits. The real ones are paid by the real trainer. */
     @Test
     void realAccountsStayLimitedBesideTheSandbox() throws Exception {
+        connect(trainer, member);
+        connect(otherTrainer, otherMember);
+        giveCredits(trainer, 100);
+        giveCredits(otherTrainer, 100);
+        int charges = charges();
         for (Persona persona : List.of(coach, first)) {
             for (int call = 0; call < CALLS; call++) {
                 askAi(persona).andExpect(status().isOk());
             }
         }
+        assertThat(charges()).isEqualTo(charges);
+
+        expectUsage(trainer, "ACCOUNT", "DIET", 10, 0, 10);
+        expectNoNumbers(member, null);
         for (Actor real : List.of(trainer, member)) {
-            expectUsage(real, "ACCOUNT", "DIET", 10, 0, 10);
             askAi(real).andExpect(status().isOk());
             askAi(real).andExpect(status().isOk());
             askAi(real).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
             assertThat(counted(real, "FEATURE:DIET")).isEqualTo(2);
         }
+        assertThat(charges()).isEqualTo(charges + 4);
+        assertThat(CreditFixture.balance(jdbc, trainer.id)).isEqualTo(new CreditFixture.Balance(20, 0, 80));
+
+        useEverything(otherTrainer);
+        useEverything(otherMember);
+        expectUsage(otherTrainer, "ACCOUNT", "DIET", 10, 10, 0);
+        expectNoNumbers(otherMember, "AI_RATE_LIMIT");
         for (Actor real : List.of(otherTrainer, otherMember)) {
-            useEverything(real);
-            expectUsage(real, "ACCOUNT", "DIET", 10, 10, 0);
             askAi(real).andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("AI_RATE_LIMIT"));
             assertThat(counted(real, "FEATURE:DIET")).isEqualTo(10);
         }
+        assertThat(CreditFixture.balance(jdbc, otherTrainer.id)).isEqualTo(CreditFixture.Balance.of(100));
+    }
+
+    private int charges() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM trainer_credit_charges", Integer.class);
     }
 
     @Test
@@ -145,6 +169,7 @@ class SandboxQuotaTest extends SandboxPaidSupport {
             String userId = principal.getUser().getUserId();
             assertThat(access.ownSandboxTrainer(userId) || access.ownSandboxMember(userId)).isFalse();
             assertThat(access.activeSandboxOwner()).isFalse();
+            expectForbidden(() -> gate.admit(PaidAiRoute.PARSE_DIET, false));
             expectForbidden(() -> gate.reserveCall(PaidAiRoute.PARSE_DIET));
             expectForbidden(gate::usage);
         }
@@ -187,7 +212,7 @@ class SandboxQuotaTest extends SandboxPaidSupport {
         personas().forEach(persona -> expectNoExemption(persona.id));
     }
 
-    /** A request from before the reset may finish, but only inside the standard limits. */
+    /** A request from before the reset may finish, but only inside the standard limits. No trainer pays for it. */
     @Test
     void aRequestFromBeforeAResetLosesTheExemptionButKeepsItsOwnCounts() throws Exception {
         List<SandboxPrincipal> earlier = List.of(principal(SandboxPersona.TRAINER), principal(SandboxPersona.MEMBER_10));
@@ -196,6 +221,7 @@ class SandboxQuotaTest extends SandboxPaidSupport {
             logIn(principal);
             expectNoExemption(principal.getUser().getUserId());
             assertThat(gate.usage().quotaScope()).isEqualTo(QuotaScope.SANDBOX);
+            assertThat(gate.admit(PaidAiRoute.PARSE_DIET, false).exempt()).isTrue();
             for (int call = 0; call < 10; call++) {
                 gate.reserveCall(PaidAiRoute.PARSE_DIET);
             }

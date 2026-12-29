@@ -20,7 +20,9 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -37,7 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * A used sandbox of the release with two members, taken through V36 and POST /api/v1/admin/sandbox to ten members.
  *
  * <p>The application starts on the V35 schema and the test applies V36 itself. That happens once for each database, so
- * this class holds one journey.
+ * this class holds one journey. The credit tables of V50 are there from the start, because the paid calls of the current
+ * release cannot be settled without them. The sandbox itself pays no credits.
  */
 @TestPropertySource(properties = {"spring.flyway.target=35", "fit.trainer.pt.enabled=true",
     "fit.trainer.pt.sessions.enabled=true"})
@@ -58,6 +61,9 @@ class OwnerSandboxUpgradeTest extends SandboxPaidSupport {
     @Override
     @BeforeEach
     void createSandbox() {
+        var credits = new ResourceDatabasePopulator(new ClassPathResource("db/migration/V50__trainer_credits.sql"));
+        credits.setSqlScriptEncoding("UTF-8");
+        credits.execute(database);
         transaction.executeWithoutResult(status -> {
             String trainerId = addOriginal(SandboxPersona.TRAINER);
             List<String> memberIds = List.of(addOriginal(SandboxPersona.MEMBER_1), addOriginal(SandboxPersona.MEMBER_2));

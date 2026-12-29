@@ -17,6 +17,8 @@ public enum BudgetBlock {
     CYCLE_STOP,
     /** 이번 예약을 더하면 85% 에 닿는 고비용 기능. 선불에서는 쓰지 않음 */
     HIGH_COST_LIMIT,
+    /** 이 호출의 크레딧을 낼 트레이너의 잔액이 모자람. 금액에는 여유가 있음 */
+    CREDIT_LIMIT,
     FEATURE_UNAVAILABLE,
     INVALID_REQUEST,
     DUPLICATE_REQUEST,

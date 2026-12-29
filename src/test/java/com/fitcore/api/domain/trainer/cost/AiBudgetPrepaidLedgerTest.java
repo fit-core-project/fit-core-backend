@@ -52,6 +52,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.cost.BudgetFixture.SettableClock;
 import com.fitcore.api.domain.trainer.cost.BudgetPosition.State;
+import com.fitcore.api.domain.trainer.credit.TrainerCreditLedger;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiException;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
@@ -573,7 +575,7 @@ class AiBudgetPrepaidLedgerTest {
             }
         };
         AiBudgetService service = new AiBudgetService(BudgetFixture.prepaid(TEST_AMOUNT, "5.00"), failing,
-            new DataSourceTransactionManager(dataSource), clock);
+            mock(TrainerCreditLedger.class), new DataSourceTransactionManager(dataSource), clock);
         service.reserveExternalTest();
         assertClosedWithoutReservation(service, BudgetBlock.CYCLE_CONFLICT);
 
@@ -832,7 +834,8 @@ class AiBudgetPrepaidLedgerTest {
     }
 
     private AiBudgetService service(AiBudgetConfig config) {
-        return new AiBudgetService(config, new AiBudgetStore(jdbc), new DataSourceTransactionManager(dataSource), clock);
+        return new AiBudgetService(config, new AiBudgetStore(jdbc), mock(TrainerCreditLedger.class),
+            new DataSourceTransactionManager(dataSource), clock);
     }
 
     private static BudgetHold reserve(AiBudgetService service, String pool, String feature) {
@@ -850,6 +853,7 @@ class AiBudgetPrepaidLedgerTest {
     private static PaidAiInterceptor interceptor(AiBudgetService service) {
         PaidAiGate gate = mock(PaidAiGate.class);
         when(gate.reserveCall(any())).thenReturn("synthetic-internal-token-0123456789");
+        AdmissionFixture.admitWithoutCredits(gate);
         return interceptor(gate, service);
     }
 

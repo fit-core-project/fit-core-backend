@@ -1,5 +1,7 @@
 package com.fitcore.api.acceptance;
 
+import java.util.UUID;
+
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fitcore.api.domain.trainer.account.MasterBootstrapService;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
@@ -111,5 +113,14 @@ abstract class TrainerApprovalSupport extends TrainerJourneySupport {
 
     String connect(Actor coach, Actor applicant) throws Exception {
         return approveLink(coach, applyForMembership(coach, applicant));
+    }
+
+    static final String CREDITS = "/api/trainer/admin/credits";
+
+    /** Every trainer starts without credits, and only the owner can add them. */
+    void giveCredits(Actor coach, int credits) throws Exception {
+        owner.call(submit(CREDITS + "/" + coach.id + "/grant", json.createObjectNode()
+            .put("requestId", UUID.randomUUID().toString()).put("amount", credits).put("reason", "synthetic grant")))
+            .andExpect(status().isOk());
     }
 }

@@ -51,6 +51,7 @@ import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Topic;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.When;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Row;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Source;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.global.common.util.SecurityUtils;
@@ -97,6 +98,7 @@ class CoachCompositionTest {
     @BeforeEach
     void setUp() {
         when(gate.reserveCall(any())).thenReturn("synthetic-internal-token-0123456789");
+        AdmissionFixture.admitWithoutCredits(gate);
         when(budget.reserve(anyString(), anyString(), anyString())).thenAnswer(call ->
             new BudgetHold(UUID.randomUUID().toString(), "synthetic-model", 1000, 200));
         when(securityUtils.getCurrentUserId()).thenReturn(TRAINER);

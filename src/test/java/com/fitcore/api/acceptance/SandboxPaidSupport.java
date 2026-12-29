@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** The real gates and ledgers. Only the last HTTP transport is replaced, so no request leaves this machine. */
@@ -49,9 +50,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
     "ai.paid.account-per-day=100", "ai.paid.global-per-day=10000",
     "FITCORE_AI_INTERNAL_TOKEN=synthetic-test-only-transport-value-000000"})
 abstract class SandboxPaidSupport extends SandboxJourneySupport {
-    /** Counts, money and dispatches. Nothing in the sandbox may lower or remove any of it. */
+    /** Counts, money, dispatches and credits. Nothing in the sandbox may lower or remove any of it. */
     static final List<String> FINANCIAL = List.of("ai_request_limits", "ai_budget_lock", "ai_budget_cycles",
-        "ai_budget_reservations", "ai_dispatch_claims");
+        "ai_budget_reservations", "ai_dispatch_claims", "trainer_credit_accounts", "trainer_credit_adjustments",
+        "trainer_credit_charges");
 
     @MockitoBean HttpComponentsClientHttpRequestFactory aiRequestFactory;
 
@@ -121,6 +123,27 @@ abstract class SandboxPaidSupport extends SandboxJourneySupport {
             .filter(entry -> feature.equals(entry.required("feature").asText())).findFirst().orElseThrow();
         assertThat(List.of(shown.required("limit").asInt(), shown.required("used").asInt(),
             shown.required("remaining").asInt())).containsExactly(limit, used, remaining);
+    }
+
+    /** A member, or somebody nobody pays for, learns only whether the AI is open. No limit, count or balance. */
+    void expectNoNumbers(Actor actor, String blockReason) throws Exception {
+        var usage = body(actor.call(get(USAGE)).andExpect(status().isOk()));
+        assertThat(usage.required("quotaScope").asText()).isEqualTo("ACCOUNT");
+        assertThat(usage.required("unlimited").asBoolean()).isFalse();
+        assertThat(usage.required("limits").isArray()).isTrue();
+        assertThat(usage.required("limits")).isEmpty();
+        assertThat(usage.required("blockReason").textValue()).isEqualTo(blockReason);
+        assertThat(usage.required("approved").asBoolean()).isEqualTo(!"AI_TRAINER_REQUIRED".equals(blockReason));
+    }
+
+    /** Refused before anything was counted, held or sent. */
+    void expectNobodyPays(Actor actor) throws Exception {
+        int calls = sent.size();
+        var before = financialRows();
+        expectNoNumbers(actor, "AI_TRAINER_REQUIRED");
+        askAi(actor).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("AI_TRAINER_REQUIRED"));
+        assertThat(sent).hasSize(calls);
+        assertThat(financialRows()).isEqualTo(before);
     }
 
     Map<String, List<String>> financialRows() {

@@ -25,6 +25,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import com.fitcore.api.domain.trainer.paid.AdmissionFixture;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -146,6 +147,7 @@ class ProdSecurityGateTest {
     @Test
     void approvedRoutineGenerateCanReturnFallbackInProdProfile() throws Exception {
         org.mockito.Mockito.doNothing().when(paidAiGate).requireAccess();
+        AdmissionFixture.admitWithoutCredits(paidAiGate);
         when(routineService.generateRoutine(any())).thenReturn(RoutineDraftResponse.builder()
             .routineDraftId("draft-prod-gate")
             .generationStatus(GenerationStatus.fallback)

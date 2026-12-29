@@ -39,6 +39,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.cost.AiBudgetService;
+import com.fitcore.api.domain.trainer.credit.CreditFixture;
 import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -61,11 +62,14 @@ import com.fitcore.api.global.auth.jwt.JwtFilter;
     "fit.trainer.cost.evidence.usage=true", "fit.trainer.cost.evidence.prices=true",
     "fit.trainer.cost.features.workout.model=synthetic",
     "fit.trainer.cost.features.workout.input-usd-per-million=1",
-    "fit.trainer.cost.features.workout.output-usd-per-million=2"
+    "fit.trainer.cost.features.workout.output-usd-per-million=2",
+    "app.trainer.master.enabled=true", "app.trainer.master.provider=kakao",
+    "app.trainer.master.subject=" + CoachIntentPlannerBudgetTest.MASTER_SUBJECT
 })
 @ActiveProfiles("test")
 class CoachIntentPlannerBudgetTest {
     static final String TOKEN = "synthetic-internal-token-0123456789";
+    static final String MASTER_SUBJECT = "synthetic-master-planner-test";
     private static final String PROBE = "GET http://offline.invalid/internal/ai/paid-readiness";
     private static final String PLAN = "POST http://offline.invalid/api/ai/coach-plan";
     private static final String CAPABLE = "{\"paidReady\":true,\"readyFeatures\":[\"WORKOUT\"],\"coachPlanVersion\":1}";
@@ -131,12 +135,14 @@ class CoachIntentPlannerBudgetTest {
             return request;
         });
         trainer = account("TRAINER");
+        CreditFixture.fund(jdbc, trainer.getUserId(), 10);
         login(new PrincipalDetails(trainer));
     }
 
     @AfterEach
     void cleanUp() {
         SecurityContextHolder.clearContext();
+        jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", MASTER_SUBJECT);
         jdbc.update("DELETE FROM ai_budget_reservations");
         jdbc.update("DELETE FROM ai_request_limits");
     }
@@ -262,6 +268,18 @@ class CoachIntentPlannerBudgetTest {
         assertThat(counted("GLOBAL")).isEqualTo(2);
         assertThat(jdbc.queryForList("SELECT status FROM ai_budget_reservations", String.class))
             .containsExactly("UNKNOWN");
+        // 확인하지 못한 첫 호출은 크레딧도 쓴 것으로 남고, 보내지 않은 둘째 호출은 쓰지 않는다.
+        assertThat(CreditFixture.balance(jdbc, trainer.getUserId())).isEqualTo(new CreditFixture.Balance(9, 0, 1));
+    }
+
+    @Test
+    void aTrainerWithoutCreditsIsRefusedBeforeAnythingIsCounted() {
+        CreditFixture.fund(jdbc, trainer.getUserId(), -10);
+
+        assertThat(planner.select(CONCEPTS, CANDIDATES)).isNull();
+
+        assertThat(lines()).doesNotContain(PLAN);
+        assertNothingSpent();
     }
 
     @Test
@@ -277,7 +295,15 @@ class CoachIntentPlannerBudgetTest {
         UserProfileEntity owner = account("ADMIN");
         SandboxPrincipal persona = persona(owner, SandboxPersona.TRAINER);
         login(persona);
+        // 역할만 ADMIN 이고 확인된 소유자가 아니면 크레딧 없이 부를 수 없다.
+        assertThat(planner.select(CONCEPTS, CANDIDATES)).isNull();
+        assertThat(lines()).doesNotContain(PLAN);
+        assertNothingSpent();
+        sent.clear();
 
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
+            UUID.randomUUID().toString(), owner.getUserId(), MASTER_SUBJECT);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         assertThat(planner.select(CONCEPTS, CANDIDATES)).isEqualTo("PROTEIN_GOAL");
 
         assertThat(lines()).containsExactly(PROBE, PLAN);
@@ -286,6 +312,9 @@ class CoachIntentPlannerBudgetTest {
         assertThat(counted("ACCOUNT:" + owner.getUserId())).isZero();
         assertThat(jdbc.queryForList("SELECT status FROM ai_budget_reservations", String.class))
             .containsExactly("SETTLED");
+        // 소유자의 합성 트레이너는 크레딧 없이 부른다.
+        assertThat(CreditFixture.balance(jdbc, persona.getUser().getUserId())).isEqualTo(CreditFixture.Balance.of(0));
+        assertThat(CreditFixture.balance(jdbc, trainer.getUserId())).isEqualTo(CreditFixture.Balance.of(10));
     }
 
     /** 앞의 둘은 역할과 상태만 보면 통과하는 계정이다. */
@@ -309,8 +338,11 @@ class CoachIntentPlannerBudgetTest {
 
     @Test
     void thePublicDemoIsRefusedEvenWithAnActiveTrainerRow() {
+        // 크레딧이 없어서가 아니라 데모라서 거부된다.
+        jdbc.update("DELETE FROM trainer_credit_accounts WHERE trainer_id = ?", trainer.getUserId());
         jdbc.update("UPDATE user_profiles SET user_id = ? WHERE user_id = ?", JwtFilter.DEMO_USER_ID,
             trainer.getUserId());
+        CreditFixture.fund(jdbc, JwtFilter.DEMO_USER_ID, 10);
         ReflectionTestUtils.setField(trainer, "userId", JwtFilter.DEMO_USER_ID);
         assertThat(access.activeTrainer(JwtFilter.DEMO_USER_ID)).isTrue();
         login(new PrincipalDetails(trainer));
