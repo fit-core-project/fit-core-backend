@@ -57,8 +57,11 @@ X-FitCore-Sandbox: TRAINER | MEMBER_1 | MEMBER_2
 ```
 
 - Exact upper-case key, exactly once. It is never an account ID.
-- When it was applied, the response carries the same header with the same value. **If a request sent the header and
-  the response does not echo it, the sandbox was not applied** (for example an older backend). Stop and leave the sandbox.
+- When it was applied, the response carries the same header with the same value. **If a successful (2xx) response to a
+  request that sent the header does not echo it, the sandbox was not applied** (for example an older backend) and the
+  request ran as the real owner. Stop and leave the sandbox.
+- Refusals from section 4 (`SANDBOX_*` and 401) and the control endpoints never carry the echo. Handle those by status
+  and `code`. A missing echo there is normal and is not a reason to leave.
 - A signed-in request with this header either acts as that persona or fails. It never falls back to the owner.
 - CORS: the header is allowed on requests and exposed on responses.
 
@@ -128,6 +131,8 @@ dispatch records, admin audit logs, the owner's own data or any other person's d
 
 ## 8. What changed while building
 
+- Section 3: the echo rule is corrected. The plan said any response without the echo means "leave the sandbox". That holds
+  only for successful responses, because a refusal such as `SANDBOX_ROUTE_BLOCKED` has no echo either.
 - Section 3: the blocked list is worded more exactly, and the `/oauth2/**` note is new. Behaviour is as planned.
 - Section 6: the note about requests still running during a reset is new.
 - A persona cannot take a nickname that a real account uses (409 `U006`, as for everyone). A persona's nickname never
