@@ -117,7 +117,7 @@ class WeightEquipmentApiTest {
         String id = created.path("id").asText();
         assertThat(created).isEqualTo(json.readTree("""
             {"id":"%s","gymName":"강남점","alias":"체스트 1번","exerciseId":"47","unitKg":2.5,
-             "weightsKg":[5,7.5,10,100],"selected":false,"sharedWithTrainer":false}""".formatted(id)));
+             "weightsKg":[5,7.5,10,100],"selected":false,"sharedWithTrainer":false,"unit":"KG"}""".formatted(id)));
         assertThat(body(send(member, get(API), ""), 200)).containsExactly(created);
 
         // 파운드 장비의 kg 값은 운동 기록과 같은 소수 둘째 자리로 맞춘다. 본문의 id 는 쓰지 않는다.
@@ -126,7 +126,7 @@ class WeightEquipmentApiTest {
              "weightsKg":[],"selected":true,"sharedWithTrainer":true}""".formatted(UUID.randomUUID())), 200);
         assertThat(changed).isEqualTo(json.readTree("""
             {"id":"%s","gymName":"판교점","alias":"체스트 2번","exerciseId":"47","unitKg":2.27,
-             "weightsKg":[],"selected":true,"sharedWithTrainer":true}""".formatted(id)));
+             "weightsKg":[],"selected":true,"sharedWithTrainer":true,"unit":"KG"}""".formatted(id)));
         assertThat(body(send(member, get(API), ""), 200)).containsExactly(changed);
 
         MockHttpServletResponse deleted = send(member, delete(API + "/" + id), "");
@@ -145,6 +145,8 @@ class WeightEquipmentApiTest {
         "{'weightsKg':null}", "{'weightsKg':[0]}", "{'weightsKg':[5,-1]}", "{'weightsKg':[500.01]}",
         "{'weightsKg':[5,null]}", "{'weightsKg':'5'}",
         "{'selected':'true'}", "{'selected':1}",
+        "{'unit':''}", "{'unit':'kg'}", "{'unit':'LB'}", "{'unit':' KG'}", "{'unit':'BODYWEIGHT'}", "{'unit':'SECONDS'}",
+        "{'unit':1}", "{'unit':['KG']}",
         // 공유는 명시적인 JSON true 로만 켠다.
         "{'sharedWithTrainer':null}", "{'sharedWithTrainer':'true'}", "{'sharedWithTrainer':1}"
     })
@@ -175,6 +177,62 @@ class WeightEquipmentApiTest {
         assertThat(send(member, post(API), merged("{}")).getStatus()).isEqualTo(409);
         assertThat(rows(member)).isEqualTo(WeightEquipmentService.MAX_PER_USER);
         create(other, "47", false, false);
+    }
+
+    // ---------------------------------------------------------------- 단위
+
+    @ParameterizedTest
+    @ValueSource(strings = {"KG", "PER_HAND_KG", "ASSIST_KG"})
+    void theUnitIsChosenOnceAndKeptWhateverElseChanges(String unit) throws Exception {
+        String id = body(send(member, post(API), merged("{\"unit\":\"" + unit + "\"}")), 200).path("id").asText();
+        // 예전 앱은 unit 을 보내지 않고, 새 앱은 받은 값을 그대로 돌려보낸다.
+        for (String same : List.of("{\"alias\":\"새 이름\"}", "{\"unit\":null}", "{\"unit\":\"" + unit + "\"}")) {
+            assertThat(body(send(member, put(API + "/" + id), merged(same)), 200).path("unit").asText()).isEqualTo(unit);
+        }
+        assertThat(body(send(member, post(API + "/" + id + "/select"), ""), 200).path("unit").asText()).isEqualTo(unit);
+        assertThat(current(member, "47", null)).containsEntry("id", id).containsEntry("unit", unit);
+
+        JsonNode before = body(send(member, get(API), ""), 200);
+        assertThat(before.get(0).path("unit").asText()).isEqualTo(unit);
+        for (String another : List.of("KG", "PER_HAND_KG", "ASSIST_KG")) {
+            if (!another.equals(unit)) {
+                assertThat(send(member, put(API + "/" + id),
+                    merged("{\"alias\":\"다른 단위\",\"unit\":\"" + another + "\"}")).getStatus()).isEqualTo(409);
+            }
+        }
+        assertThat(body(send(member, get(API), ""), 200)).isEqualTo(before);
+    }
+
+    /** V34 전에 등록한 장비. 아무도 단위를 말한 적이 없으므로 KG 로 채우지도, 나중에 이름을 붙이지도 않는다. */
+    @Test
+    void equipmentFromBeforeUnitsStaysUnknown() throws Exception {
+        String id = create(member, "47", false, false);
+        jdbc.update("UPDATE weight_equipment SET unit = NULL WHERE equipment_id = ?", id);
+
+        for (JsonNode seen : List.of(body(send(member, get(API), ""), 200).get(0),
+            body(send(member, put(API + "/" + id), merged("{\"alias\":\"새 이름\"}")), 200),
+            body(send(member, put(API + "/" + id), merged("{\"unit\":null}")), 200),
+            body(send(member, post(API + "/" + id + "/select"), ""), 200))) {
+            assertThat(seen.required("unit").isNull()).isTrue();
+        }
+        assertThat(current(member, "47", null)).containsEntry("id", id).containsEntry("unit", null);
+        for (String unit : List.of("KG", "PER_HAND_KG", "ASSIST_KG")) {
+            assertThat(send(member, put(API + "/" + id), merged("{\"unit\":\"" + unit + "\"}")).getStatus())
+                .isEqualTo(409);
+        }
+        assertThat(jdbc.queryForObject("SELECT unit FROM weight_equipment WHERE equipment_id = ?", String.class, id))
+            .isNull();
+    }
+
+    @Test
+    void otherUnitsAreCountedPerExerciseAndPerPerson() throws Exception {
+        create(member, "47", true, false);
+        body(send(member, post(API), merged("{\"exerciseId\":\"48\",\"unit\":\"PER_HAND_KG\"}")), 200);
+        body(send(other, post(API), merged("{\"unit\":\"ASSIST_KG\"}")), 200);
+
+        assertThat(signedIn(member, () -> service.measuredInOtherUnits("47"))).isFalse();
+        assertThat(signedIn(member, () -> service.measuredInOtherUnits("48"))).isTrue();
+        assertThat(signedIn(other, () -> service.measuredInOtherUnits("47"))).isTrue();
     }
 
     // ---------------------------------------------------------------- 운동마다 하나만 고른다

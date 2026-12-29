@@ -61,7 +61,7 @@ public class WeightEquipmentService {
         String userId = lockOwner();
         WeightEquipment found = find(userId, id);
         WeightEquipment selected = new WeightEquipment(found.id(), found.gymName(), found.alias(), found.exerciseId(),
-            found.unitKg(), found.weightsKg(), true, found.sharedWithTrainer());
+            found.unitKg(), found.weightsKg(), true, found.sharedWithTrainer(), found.unit());
         store.update(userId, selected);
         return selected;
     }
@@ -73,7 +73,8 @@ public class WeightEquipmentService {
 
     /**
      * 로그인한 본인이 이 운동에 쓰는 장비. 다른 weight 모듈이 쓴다. 키는 {@link WeightEquipment} 의 필드와 같고,
-     * unitKg 는 BigDecimal, weightsKg 는 오름차순 List&lt;BigDecimal&gt; 이다.
+     * unitKg 는 BigDecimal, weightsKg 는 오름차순 List&lt;BigDecimal&gt; 이다. unit 이 null 이면 단위를 모르는 장비이므로
+     * KG 로 보고 계산하지 않는다.
      *
      * @param equipmentId null 이면 지금 고른 장비. 고른 것이 없으면 빈 맵
      * @throws BusinessException NOT_FOUND 없거나 남의 것이거나 다른 운동의 장비. 빈 맵으로 답하면 부르는 쪽이 장비의 중량
@@ -87,6 +88,14 @@ public class WeightEquipmentService {
         WeightEquipment found = find(userId, equipmentId);
         if (!found.exerciseId().equals(exerciseId)) throw notFound();
         return found.toMap();
+    }
+
+    /**
+     * 로그인한 본인이 이 운동을 한 손 무게나 보조 무게로 재는 장비로도 하는지. 운동 기록에는 장비가 없으므로, 그렇다면 기록에 적힌
+     * kg 이 전체 무게라고 볼 수 없다.
+     */
+    public boolean measuredInOtherUnits(String exerciseId) {
+        return store.countOtherUnits(securityUtils.getCurrentUserId(), exerciseId) > 0;
     }
 
     /**

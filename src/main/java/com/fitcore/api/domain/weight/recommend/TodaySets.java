@@ -24,7 +24,7 @@ final class TodaySets {
      *
      * @param recorded 기록 패키지의 today. 다른 장비로 한 세트는 무게를 비교할 수 없어 뺀다
      */
-    static List<PreviousSet> merge(List<PreviousSet> sent, List<Map<String, Object>> recorded, String equipmentId) {
+    static List<PreviousSet> merge(List<PreviousSet> sent, List<Map<String, Object>> recorded, String equipmentId, String unit) {
         List<PreviousSet> sets = new ArrayList<>(sent);
         List<PreviousSet> missing = new ArrayList<>();
         Set<Integer> paired = new HashSet<>();
@@ -39,7 +39,7 @@ final class TodaySets {
             if (index == sets.size()) {
                 missing.add(new PreviousSet(number(actual, "weightKg"), whole(actual, "reps"), number(actual, "rir"),
                     flag(actual, "failed"), flag(actual, "formIssue"), flag(actual, "pain"), "WORKING",
-                    whole(actual, "restSeconds"), null));
+                    whole(actual, "restSeconds"), null, equipmentId != null && equipmentId.equals(actual.get("equipmentId")) ? unit : null));
             } else {
                 paired.add(index);
                 sets.set(index, flagged(sets.get(index), actual));
@@ -63,6 +63,6 @@ final class TodaySets {
             Boolean.TRUE.equals(set.failed()) || flag(actual, "failed"),
             Boolean.TRUE.equals(set.formIssue()) || flag(actual, "formIssue"),
             Boolean.TRUE.equals(set.pain()) || flag(actual, "pain"), set.setType(), set.restSeconds(),
-            set.stopReason());
+            set.stopReason(), set.unit());
     }
 }

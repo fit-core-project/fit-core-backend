@@ -26,7 +26,11 @@ public record WeightRecommendRequest(
     Boolean pain,
     @Size(max = 100) List<@NotNull @Valid PreviousSet> previousSets
 ) {
-    /** 오늘 이 운동에서 이미 한 세트. */
+    /**
+     * 오늘 이 운동에서 이미 한 세트.
+     *
+     * @param unit weightKg 가 무엇을 잰 kg 인지. 추천 응답의 unit 과 같은 값이다. 없으면 전체 무게(KG)를 물을 때만 쓴다
+     */
     public record PreviousSet(
         @DecimalMin("0") @DecimalMax("500") Double weightKg,
         @Min(0) @Max(100) Integer reps,
@@ -37,7 +41,14 @@ public record WeightRecommendRequest(
         @Pattern(regexp = "(?i)working|warmup|drop|assisted|forced",
             message = "setType must be WORKING, WARMUP, DROP, ASSISTED, or FORCED") String setType,
         @Min(0) @Max(3600) Integer restSeconds,
-        @Size(max = 200) String stopReason
+        @Size(max = 200) String stopReason,
+        @Pattern(regexp = "KG|PER_HAND_KG|ASSIST_KG|BODYWEIGHT|SECONDS",
+            message = "unit must be KG, PER_HAND_KG, ASSIST_KG, BODYWEIGHT, or SECONDS") String unit
     ) {
+        /** 단위를 보내지 않는 세트. */
+        public PreviousSet(Double weightKg, Integer reps, Double rir, Boolean failed, Boolean formIssue, Boolean pain,
+                           String setType, Integer restSeconds, String stopReason) {
+            this(weightKg, reps, rir, failed, formIssue, pain, setType, restSeconds, stopReason, null);
+        }
     }
 }

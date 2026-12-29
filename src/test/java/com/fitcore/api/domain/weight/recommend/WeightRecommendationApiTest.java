@@ -136,7 +136,8 @@ class WeightRecommendationApiTest {
              "formIssue":false,"pain":false,"setType":"WORKING","restSeconds":120,"stopReason":null}]}
             """).andExpect(status().isOk()));
         assertThat(body.fieldNames()).toIterable().containsExactlyInAnyOrder("recommendationId", "exerciseId",
-            "weightKg", "confidence", "reasons", "exploration", "recent", "version", "blocked");
+            "weightKg", "confidence", "reasons", "exploration", "recent", "version", "blocked", "unit");
+        assertThat(body.get("unit").isNull()).isTrue();
         assertThat(body.get("weightKg").isNull()).isTrue();
         assertThat(body.get("exploration").asBoolean()).isTrue();
         assertThat(body.get("recommendationId").asText()).isEqualTo("rec-1");
@@ -150,7 +151,8 @@ class WeightRecommendationApiTest {
         "{\"exerciseId\":\"30\",\"readiness\":\"GREAT\"}", "{\"exerciseId\":\"30\",\"sleepHours\":25}",
         "{\"exerciseId\":\"30\",\"doms\":6}", "{\"exerciseId\":\"30\",\"previousSets\":[null]}",
         "{\"exerciseId\":\"30\",\"previousSets\":[{\"weightKg\":-1}]}",
-        "{\"exerciseId\":\"30\",\"previousSets\":[{\"setType\":\"MAX\"}]}"
+        "{\"exerciseId\":\"30\",\"previousSets\":[{\"setType\":\"MAX\"}]}",
+        "{\"exerciseId\":\"30\",\"previousSets\":[{\"unit\":\"LB\"}]}"
     })
     void invalidInputIsRejectedBeforeAnythingIsRead(String body) throws Exception {
         send("/api/weight/recommend", body).andExpect(status().isBadRequest());
@@ -164,6 +166,7 @@ class WeightRecommendationApiTest {
         assertThat(set.get("targetWeightKg").isNull()).isTrue();
         assertThat(set.at("/weightRecommendation/recommendationId").asText()).isEqualTo("rec-1");
         assertThat(set.at("/weightRecommendation/weightKg").isNull()).isTrue();
+        assertThat(set.get("weightRecommendation").required("unit").isNull()).isTrue();
     }
 
     @Test

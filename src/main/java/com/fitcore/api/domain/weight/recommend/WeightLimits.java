@@ -39,6 +39,18 @@ record WeightLimits(Double maxKg, Double fixedKg, boolean deload) {
             fixed ? prescribed : null, deload);
     }
 
+    /**
+     * 이 단위로 재는 무게에 그대로 대도 되는지. 처방의 kg 에는 단위가 없어서 한 손 무게에 대면 전체가 두 배가 될 수 있다. 보조
+     * 무게는 클수록 쉬워 상한의 뜻이 뒤집히므로, 비율로 구한 상한도 댈 수 없다.
+     */
+    boolean appliesTo(String unit, Map<String, Object> trainer) {
+        if ("ASSIST_KG".equals(unit)) {
+            return maxKg == null && fixedKg == null;
+        }
+        return !"PER_HAND_KG".equals(unit)
+            || number(trainer, "weightKg") == null && number(trainer, "maxWeightKg") == null;
+    }
+
     private static Double smallest(Double... values) {
         return Stream.of(values).filter(Objects::nonNull).min(Double::compare).orElse(null);
     }

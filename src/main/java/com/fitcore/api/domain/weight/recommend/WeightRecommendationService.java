@@ -55,6 +55,8 @@ import static com.fitcore.api.domain.weight.recommend.WeightMaps.whole;
  *
  * <p>통증이 있거나 이 운동의 기록이 없으면 엔진이나 트레이너 처방이 무엇을 주든 kg 은 null 이다. AI 는 부르지 않는다.
  *
+ * <p>전체 무게, 한 손 무게, 보조 무게는 서로 바꾸지 않는다. 단위를 모르거나 다른 기록은 숫자를 버리고 통증만 본다.
+ *
  * <p>트랜잭션을 열지 않는다. 조회 하나가 실패해도 루틴 저장까지 되돌리지 않기 위해서다.
  */
 @Slf4j
@@ -68,6 +70,8 @@ public class WeightRecommendationService {
     /** 기록 패키지가 오늘 컨디션에서 피로로 보는 근육통 점수와 같다. */
     private static final int SORE = 4;
     private static final double SHORT_SLEEP_HOURS = 6;
+    /** 드는 무게 전체가 아닌 단위. */
+    private static final Set<String> LOADS_IN_PART = Set.of("PER_HAND_KG", "ASSIST_KG");
 
     private final SecurityUtils securityUtils;
     private final UserComponent userComponent;
@@ -103,22 +107,49 @@ public class WeightRecommendationService {
         this.engine = engine;
     }
 
-    /** 운동 하나를 계산하는 데 쓰는 저장된 사실. */
+    /**
+     * 운동 하나를 계산하는 데 쓰는 저장된 사실.
+     *
+     * @param mixedUnits 이 운동을 한 손 무게나 보조 무게로도 재는지. 그러면 장비를 모르는 기록의 kg 은 전체 무게인지 알 수 없다
+     */
     private record Facts(String exerciseId, Map<String, Object> history, Map<String, Object> equipment,
-                         Map<String, Object> trainer, boolean painUnchecked) {
+                         Map<String, Object> trainer, boolean painUnchecked, boolean mixedUnits) {
+
+        /** 추천할 중량의 단위. 모르면 null. 시간으로 하는 운동은 어떤 장비로 해도 시간으로 잰다. */
+        String unit() {
+            String logged = text(history, "unit");
+            if ("SECONDS".equals(logged)) return logged;
+            if (!equipment.isEmpty()) return text(equipment, "unit");
+            return mixedUnits && "KG".equals(logged) ? null : logged;
+        }
+
+        /** 숫자를 그대로 비교해도 되는 기록인지. 한 손 무게와 보조 무게는 어느 장비의 기록인지 알 때만 믿는다. */
+        boolean comparable(WeightEngine.Session session) {
+            return Objects.equals(session.unit(), unit()) && (session.equipmentId() != null || trustsUntraced());
+        }
+
+        /** 단위를 적지 않은 세트는 예전 앱이 보낸 것이다. 전체 무게로만 보고 한 손 무게나 보조 무게로 추측하지 않는다. */
+        boolean comparable(PreviousSet set) {
+            return set.unit() == null ? "KG".equals(unit()) && trustsUntraced() : set.unit().equals(unit());
+        }
+
+        /** 어느 장비로 했는지 모르는 숫자를 이 단위로 읽어도 되는지. */
+        boolean trustsUntraced() {
+            return !("KG".equals(unit()) ? mixedUnits : unit() != null && LOADS_IN_PART.contains(unit()));
+        }
     }
 
     /** 세트 하나에 대해 묻는 것. */
     private record Ask(Integer setIndex, Integer reps, Double rir, String readiness, Double sleepHours,
                        boolean fatigued, boolean pain, List<PreviousSet> today, Integer plannedSets) {
         /** 요청에 적지 않은 오늘의 사실을 오늘 앞서 직접 적은 것으로 채운다. 요청에 있는 값이 먼저다. */
-        Ask withToday(Map<String, Object> history, String equipmentId) {
+        Ask withToday(Map<String, Object> history, String equipmentId, String unit) {
             Map<String, Object> condition = child(history, "condition");
             Map<String, Object> reported = condition == null ? Map.of() : condition;
             Double sleep = sleepHours == null ? number(reported, "sleepHours") : sleepHours;
             return new Ask(setIndex, reps, rir, readiness == null ? text(reported, "readiness") : readiness, sleep,
                 fatigued || sleep != null && sleep < SHORT_SLEEP_HOURS, pain,
-                TodaySets.merge(today, maps(history, "today"), equipmentId), plannedSets);
+                TodaySets.merge(today, maps(history, "today"), equipmentId, unit), plannedSets);
         }
     }
 
@@ -201,29 +232,38 @@ public class WeightRecommendationService {
         WeightPrescriptionService trainer = trainers.getIfAvailable();
         return new Facts(exerciseId, histories.current(exerciseId), equipment,
             trainer == null ? Map.of() : trainer.current(exerciseId),
-            !painAreas.isEmpty() && !inCatalog(exerciseId));
+            !painAreas.isEmpty() && !inCatalog(exerciseId), equipments.measuredInOtherUnits(exerciseId));
     }
 
     private WeightRecommendation decide(Facts facts, Ask asked) {
         Map<String, Object> history = facts.history();
         String equipmentId = text(facts.equipment(), "id");
-        Ask ask = asked.withToday(history, equipmentId);
+        Ask ask = asked.withToday(history, equipmentId, facts.unit());
         Map<String, Object> condition = child(history, "condition");
+        String unit = facts.unit();
         List<WeightEngine.Session> sessions = WeightEvidence.forEquipment(maps(history, "history"), equipmentId)
-            .stream().map(WeightRecommendationService::session).toList();
+            .stream().map(source -> session(source, equipmentId, unit)).toList();
+        List<WeightEngine.Session> comparable = sessions.stream().filter(facts::comparable).toList();
         boolean pain = ask.pain() || condition != null && flag(condition, "pain");
-        Double heaviestKg = sessions.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
+        Double heaviestKg = comparable.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
             .max(Double::compare).orElse(null);
         // 컨디션을 읽지 못하면 통증이 없다는 것도 알 수 없으므로 기록이 없는 것과 같이 다룬다.
-        boolean known = condition != null
-            && sessions.stream().flatMap(session -> session.sets().stream()).anyMatch(set -> !set.warmup());
+        boolean known = condition != null && worked(comparable);
+        String missing = known ? null : condition == null || !worked(sessions) ? "NO_HISTORY"
+            : unit == null || "KG".equals(unit) && facts.mixedUnits() ? "UNIT_UNKNOWN" : "UNIT_MISMATCH";
 
         WeightLimits limits = WeightLimits.of(facts.trainer(), heaviestKg, LocalDate.now(KST));
+        boolean limitsApply = limits.appliesTo(unit, facts.trainer());
+        if (!limitsApply) {
+            limits = new WeightLimits(null, null, limits.deload()); // 단위가 다른 숫자로 묻지 않는다. 답은 아래에서 거절한다.
+        }
         Integer reps = largest(ask.reps(), whole(facts.trainer(), "maxReps"));
         Double rir = largest(ask.rir(), number(facts.trainer(), "targetRir"));
-        WeightEngine.Recommendation answer = ask(facts, ask, sessions, condition, pain, limits, reps);
+        WeightEngine.Recommendation answer = ask(facts, ask, sessions.stream()
+            .map(session -> facts.comparable(session) ? session : painOnly(session, unit)).filter(Objects::nonNull)
+            .toList(), condition, pain, limits, reps);
 
-        String refusal = refusal(facts, ask, answer, pain, known, heaviestKg, limits.maxKg(), reps, rir);
+        String refusal = refusal(facts, ask, answer, pain, missing, heaviestKg, limitsApply, limits.maxKg(), reps, rir);
         boolean blocked = pain || answer != null && "STOP".equals(answer.action());
         Set<String> reasons = new LinkedHashSet<>();
         if (answer != null && answer.reasons() != null) {
@@ -237,17 +277,39 @@ public class WeightRecommendationService {
             refusal == null ? confidence(answer.confidence()) : "LOW",
             List.copyOf(reasons),
             !blocked && (!known || answer != null && "EXPLORE".equals(answer.action())),
-            WeightEvidence.recentOn(maps(history, "recent"), equipmentId).stream()
-                .map(set -> new Recent(text(set, "date"), number(set, "weightKg"), whole(set, "reps"),
-                    number(set, "rir"))).toList(),
-            VERSION, blocked);
+            recent(facts), VERSION, blocked, unit);
         return result.withId(record(facts, asked, answer, result));
     }
 
-    /** 엔진이 받을 수 없는 값이라고 하면 null. 저장된 값이 잘못된 것이므로 요청을 실패시키지 않는다. */
+    /** 단위가 다른 kg 은 뺀다. 응답에는 단위가 하나뿐이라 60kg 이 한 손 60kg 으로 읽힌다. */
+    private static List<Recent> recent(Facts facts) {
+        boolean sameUnit = facts.unit() == null
+            || facts.unit().equals(text(facts.history(), "unit")) && facts.trustsUntraced();
+        String equipmentId = text(facts.equipment(), "id");
+        return WeightEvidence.recentOn(maps(facts.history(), "recent"), equipmentId).stream()
+            .filter(set -> (equipmentId != null && equipmentId.equals(set.get("equipmentId"))) || sameUnit
+                || number(set, "weightKg") == null)
+            .map(set -> new Recent(text(set, "date"), number(set, "weightKg"),
+            whole(set, "reps"), number(set, "rir"))).toList();
+    }
+
+    private static boolean worked(List<WeightEngine.Session> sessions) {
+        return sessions.stream().flatMap(session -> session.sets().stream()).anyMatch(set -> !set.warmup());
+    }
+
+    /** 무게를 비교할 수 없는 기록이라도 그날 아팠다는 사실은 남긴다. 숫자는 넘기지 않는다. 아프지 않았으면 null. */
+    private static WeightEngine.Session painOnly(WeightEngine.Session session, String unit) {
+        List<WeightEngine.SetLog> painful = session.sets().stream().filter(WeightEngine.SetLog::pain)
+            .map(set -> new WeightEngine.SetLog(null, null, null, null, false, true, false, set.warmup())).toList();
+        return painful.isEmpty() ? null : new WeightEngine.Session(
+            session.exerciseId(), session.equipmentId(), unit, session.daysAgo(), painful);
+    }
+
+    /** 단위를 모르거나 엔진이 받을 수 없는 값이라고 하면 null. 저장된 값의 문제이므로 요청을 실패시키지 않는다. */
     private WeightEngine.Recommendation ask(Facts facts, Ask ask, List<WeightEngine.Session> sessions,
                                             Map<String, Object> condition, boolean pain, WeightLimits limits,
                                             Integer reps) {
+        if (facts.unit() == null) return null;
         Map<String, Object> state = condition == null ? Map.of() : condition;
         // 엔진은 중량 목록이나 간격 중 하나만 받는다. 실제 목록이 있으면 간격은 추측일 뿐이다.
         List<Double> weights = numbers(facts.equipment(), "weightsKg");
@@ -257,9 +319,9 @@ public class WeightRecommendationService {
             return engine.apply(new WeightEngine.Request(
                 facts.exerciseId(), text(facts.equipment(), "id"),
                 goal(text(facts.history(), "goal"), reps), text(facts.history(), "movement"),
-                text(facts.history(), "kind"), text(facts.history(), "unit"),
+                text(facts.history(), "kind"), facts.unit(),
                 weights, step, null, null, ask.plannedSets(),
-                sessions, today(ask.today()),
+                sessions, today(ask.today().stream().filter(facts::comparable).toList()),
                 new WeightEngine.Constraints(null, limits.maxKg(), limits.fixedKg(), false, false),
                 new WeightEngine.Condition(
                     ask.readiness() == null ? null : ask.readiness().toUpperCase(Locale.ROOT),
@@ -273,12 +335,17 @@ public class WeightRecommendationService {
 
     /** kg 을 주지 않을 이유. 없으면 null 이고 엔진의 답을 그대로 쓴다. */
     private static String refusal(Facts facts, Ask ask, WeightEngine.Recommendation answer, boolean pain,
-                                  boolean known, Double heaviestKg, Double maxKg, Integer reps, Double rir) {
+                                  String missing, Double heaviestKg, boolean limitsApply, Double maxKg, Integer reps,
+                                  Double rir) {
         if (pain) return "PAIN";
         if (facts.painUnchecked()) return "PAIN_UNCHECKED";
-        if (!known) return "NO_HISTORY";
+        if (missing != null) return missing;
         if (heaviestKg == null) return "NO_LOAD"; // 맨몸이나 버티는 운동. 기록은 있지만 kg 이 없다.
+        if (!limitsApply) return "TRAINER_UNIT_UNKNOWN";
         if (ask.today().stream().anyMatch(WeightRecommendationService::failedWithoutReps)) return "FAILED_SET";
+        // 오늘 한 세트를 빼고 물으면 방금 실패한 무게를 다시 권할 수 있다.
+        if (today(ask.today().stream().filter(set -> !facts.comparable(set)).toList()).stream()
+            .anyMatch(set -> !set.warmup())) return "UNIT_MISMATCH";
         if (answer == null) return "INVALID_INPUT";
         Double kg = answer.targetKg();
         if (kg == null || "STOP".equals(answer.action()) || "NO_LOAD".equals(answer.action())) return "NO_LOAD";
@@ -300,10 +367,12 @@ public class WeightRecommendationService {
         return reps <= 5 ? "STRENGTH" : "HYPERTROPHY";
     }
 
-    private static WeightEngine.Session session(Map<String, Object> source) {
+    private static WeightEngine.Session session(Map<String, Object> source, String equipmentId, String unit) {
         Integer daysAgo = whole(source, "daysAgo");
         return new WeightEngine.Session(text(source, "exerciseId"), text(source, "equipmentId"),
-            text(source, "unit"), daysAgo == null ? 0 : daysAgo,
+            // 장비 ID를 확인한 실제 결과만 등록 시 고정한 단위로 읽는다. 숫자는 환산하지 않는다.
+            equipmentId != null && equipmentId.equals(source.get("equipmentId")) ? unit : text(source, "unit"),
+            daysAgo == null ? 0 : daysAgo,
             maps(source, "sets").stream().map(set -> new WeightEngine.SetLog(number(set, "kg"), whole(set, "reps"),
                 number(set, "rir"), number(set, "rpe"), flag(set, "failure"), flag(set, "pain"),
                 flag(set, "poorForm"), flag(set, "warmup"))).toList());
@@ -366,6 +435,7 @@ public class WeightRecommendationService {
         entry.put("recent", List.of());
         entry.put("version", result.version());
         entry.put("blocked", result.blocked());
+        entry.put("unit", result.unit());
         entry.put("equipmentId", text(facts.equipment(), "id"));
         entry.put("setIndex", ask.setIndex());
         entry.put("sleepHours", ask.sleepHours());

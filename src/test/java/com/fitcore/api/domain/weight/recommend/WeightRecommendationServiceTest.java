@@ -156,7 +156,7 @@ class WeightRecommendationServiceTest {
         assertThat(request.condition()).isEqualTo(
             new WeightEngine.Condition("NORMAL", true, false, false, false, true, -1.5));
         assertThat(result).isEqualTo(new WeightRecommendation("rec-1", "30", 62.5, "HIGH", List.of("ENGINE_CODE"),
-            false, List.of(new WeightRecommendation.Recent("2026-12-26", 60.0, 8, 2.0)), "weight-1", false));
+            false, List.of(new WeightRecommendation.Recent("2026-12-26", 60.0, 8, 2.0)), "weight-1", false, "KG"));
     }
 
     @Test
@@ -222,7 +222,7 @@ class WeightRecommendationServiceTest {
     @Test
     void equipmentAndTrainerLimitsAreForwarded() {
         when(equipments.current("30", "gym-1"))
-            .thenReturn(Map.of("id", "gym-1", "unitKg", 5.0, "weightsKg", List.of(55, 60, 62.5)));
+            .thenReturn(Map.of("id", "gym-1", "unitKg", 5.0, "weightsKg", List.of(55, 60, 62.5), "unit", "KG"));
         when(trainer.current("30")).thenReturn(Map.of("weightKg", 60, "fixed", false, "maxWeightKg", 70, "unitKg", 1.0));
         answer = answer(60.0, "B", "KEEP");
 
@@ -291,7 +291,8 @@ class WeightRecommendationServiceTest {
     void theStepComesFromTheMachineAndOnlyWithoutOneFromTheTrainer() {
         when(trainer.current("30")).thenReturn(Map.of("unitKg", 1.0));
         service.recommend(ask(8, null));
-        when(equipments.current("30", null)).thenReturn(Map.of("id", "g", "unitKg", 5.0, "weightsKg", List.of()));
+        when(equipments.current("30", null)).thenReturn(
+            Map.of("id", "g", "unitKg", 5.0, "weightsKg", List.of(), "unit", "KG"));
         service.recommend(ask(8, null));
         assertThat(asked).extracting(WeightEngine.Request::stepKg).containsExactly(1.0, 5.0);
     }
@@ -363,10 +364,188 @@ class WeightRecommendationServiceTest {
         ArgumentCaptor<Map<String, Object>> stored = ArgumentCaptor.forClass(Map.class);
         verify(feedback).record(stored.capture());
         assertThat(stored.getValue()).containsOnlyKeys("recommendationId", "exerciseId", "weightKg", "confidence",
-            "reasons", "exploration", "recent", "version", "blocked", "equipmentId", "setIndex", "minReps", "maxReps", "sleepHours", "readiness");
-        assertThat(stored.getValue()).containsEntry("sleepHours", null).containsEntry("readiness", "NORMAL").containsEntry("weightKg", 62.5).containsEntry("setIndex", 2)
-            .containsEntry("minReps", 7).containsEntry("maxReps", 12)
+            "reasons", "exploration", "recent", "version", "blocked", "unit", "equipmentId", "setIndex", "minReps",
+            "maxReps", "sleepHours", "readiness");
+        assertThat(stored.getValue()).containsEntry("sleepHours", null).containsEntry("readiness", "NORMAL")
+            .containsEntry("weightKg", 62.5).containsEntry("setIndex", 2)
+            .containsEntry("minReps", 7).containsEntry("maxReps", 12).containsEntry("unit", "KG")
             .containsEntry("reasons", List.of()).containsEntry("recent", List.of());
+    }
+
+    // ---- 단위 ----
+
+    /** 지금 고른 장비. */
+    private void machine(String unit) {
+        Map<String, Object> machine = new HashMap<>(Map.of("id", "gym-1", "unitKg", 1.0, "weightsKg", List.of()));
+        machine.put("unit", unit);
+        when(equipments.current("30", null)).thenReturn(machine);
+    }
+
+    /** 운동 기록에는 장비가 없다. 장비를 아는 것은 그 장비로 남긴 결과뿐이다. */
+    private static Map<String, Object> session(String equipmentId, String unit, int daysAgo, double kg, boolean pain) {
+        Map<String, Object> session = new HashMap<>(Map.of("exerciseId", "30", "daysAgo", daysAgo, "sets",
+            List.of(Map.of("kg", kg, "reps", 12, "rir", 2.0, "pain", pain, "warmup", false))));
+        session.put("equipmentId", equipmentId);
+        session.put("unit", unit);
+        return session;
+    }
+
+    private void sessions(List<Map<String, Object>> sessions) {
+        Map<String, Object> history = history(false);
+        history.put("condition", Map.of("returning", false, "pain", false));
+        history.put("history", sessions);
+        when(histories.current("30")).thenReturn(history);
+    }
+
+    private static PreviousSet done(String unit, double kg, String type, boolean failed) {
+        return new PreviousSet(kg, 8, 2.0, failed, false, false, type, 90, null, unit);
+    }
+
+    @Test
+    void aMachineOfUnknownUnitGetsNoWeightAndNoGuessedUnit() {
+        machine(null);
+        when(trainer.current("30")).thenReturn(Map.of("weightKg", 60.0, "fixed", true));
+        WeightRecommendation result = service.recommend(ask(8, null, done(60.0, 8, "WORKING", false, false, null)));
+        refused(result, "UNIT_UNKNOWN");
+        assertThat(result.unit()).isNull();
+        assertThat(result.recent()).as("The member's own log stays visible, without a unit").hasSize(1);
+        assertThat(asked).isEmpty();
+
+        refused(service.recommend(ask(8, true)), "PAIN");
+        assertThat(service.recommend(ask(8, true)).blocked()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PER_HAND_KG", "ASSIST_KG"})
+    void loggedKilogramsAreNeverReadAsPerHandOrAssistance(String unit) {
+        machine(unit);
+        when(equipments.measuredInOtherUnits("30")).thenReturn(true);
+        WeightRecommendation result = service.recommend(ask(8, null));
+        refused(result, "UNIT_MISMATCH");
+        assertThat(result.unit()).isEqualTo(unit);
+        assertThat(result.recent()).isEmpty();
+        assertThat(result.exploration()).isTrue();
+        assertThat(asked).singleElement().satisfies(request -> {
+            assertThat(request.unit()).isEqualTo(unit);
+            assertThat(request.history()).isEmpty();
+        });
+        // 단위만 같고 어느 장비인지 모르는 기록도 믿지 않는다.
+        sessions(List.of(session(null, unit, 2, 20, false)));
+        refused(service.recommend(ask(8, null)), "UNIT_MISMATCH");
+    }
+
+    @Test
+    void onlyThisMachinesOwnUnitIsCalculatedWithButPainElsewhereStillCounts() {
+        service = new WeightRecommendationService(security, users, exercises, histories, equipments, trainers,
+            feedback, request -> {
+                asked.add(request);
+                return WeightEngine.recommend(request);
+            });
+        machine("PER_HAND_KG");
+        when(equipments.measuredInOtherUnits("30")).thenReturn(true);
+        List<Map<String, Object>> own = List.of(session("gym-1", "PER_HAND_KG", 2, 20, false),
+            session("gym-1", "PER_HAND_KG", 4, 20, false));
+        for (boolean pain : new boolean[] {false, true}) {
+            List<Map<String, Object>> all = new ArrayList<>(own);
+            all.add(session(null, "KG", 1, 60, pain));
+            sessions(all);
+            WeightRecommendation result = service.recommend(ask(8, null));
+            assertThat(result.unit()).isEqualTo("PER_HAND_KG");
+            if (pain) {
+                assertThat(result.reasons()).contains("RECENT_PAIN");
+                assertThat(result.weightKg()).isEqualTo(18.0);
+            } else {
+                assertThat(result.weightKg()).isEqualTo(21.0);
+            }
+        }
+        assertThat(asked).flatExtracting(WeightEngine.Request::history).flatExtracting(WeightEngine.Session::sets)
+            .extracting(WeightEngine.SetLog::kg).containsOnly(20.0, null);
+    }
+
+    @Test
+    void trainerKilogramsHaveNoUnitSoTheyAreNotAppliedToOneHandOrAssistance() {
+        when(equipments.measuredInOtherUnits("30")).thenReturn(true);
+        for (String unit : List.of("PER_HAND_KG", "ASSIST_KG")) {
+            machine(unit);
+            sessions(List.of(session("gym-1", unit, 2, 20, false)));
+            answer = answer(20.0, "A", "KEEP");
+            when(trainer.current("30")).thenReturn(Map.of());
+            assertThat(service.recommend(ask(8, null)).weightKg()).isEqualTo(20.0);
+            for (Map<String, Object> prescription : List.<Map<String, Object>>of(Map.of("maxWeightKg", 50),
+                Map.of("weightKg", 40), Map.of("weightKg", 40, "fixed", true))) {
+                when(trainer.current("30")).thenReturn(prescription);
+                asked.clear();
+                refused(service.recommend(ask(8, null)), "TRAINER_UNIT_UNKNOWN");
+                assertThat(asked.getFirst().limits()).isEqualTo(
+                    new WeightEngine.Constraints(null, null, null, false, false));
+            }
+        }
+        // 비율은 같은 장비의 기록에서 구하므로 한 손 무게에는 맞는다. 보조 무게는 줄이면 오히려 어려워진다.
+        when(trainer.current("30")).thenReturn(Map.of("deloadPercent", 10));
+        refused(service.recommend(ask(8, null)), "TRAINER_UNIT_UNKNOWN");
+        machine("PER_HAND_KG");
+        sessions(List.of(session("gym-1", "PER_HAND_KG", 2, 20, false)));
+        refused(service.recommend(ask(8, null)), "OVER_LIMIT");
+        assertThat(asked.getLast().limits().maxKg()).isEqualTo(18.0);
+    }
+
+    @Test
+    void setsDoneTodayCountOnlyInTheUnitTheyWereDoneIn() {
+        assertThat(service.recommend(ask(8, null, done("KG", 60, "WORKING", false))).weightKg()).isEqualTo(62.5);
+        refused(service.recommend(ask(8, null, done("PER_HAND_KG", 20, "WORKING", false))), "UNIT_MISMATCH");
+        assertThat(asked.getLast().today()).isEmpty();
+
+        machine("PER_HAND_KG");
+        when(equipments.measuredInOtherUnits("30")).thenReturn(true);
+        sessions(List.of(session("gym-1", "PER_HAND_KG", 2, 20, false)));
+        answer = answer(20.0, "A", "KEEP");
+        assertThat(service.recommend(ask(8, null, done("PER_HAND_KG", 20, "WORKING", false))).weightKg()).isEqualTo(20.0);
+        assertThat(asked.getLast().today()).hasSize(1);
+        assertThat(service.recommend(ask(8, null, done(null, 40, "WARMUP", false))).weightKg()).isEqualTo(20.0);
+        for (String other : new String[] {null, "KG", "ASSIST_KG"}) {
+            refused(service.recommend(ask(8, null, done(other, 40, "WORKING", true))), "UNIT_MISMATCH");
+            assertThat(asked.getLast().today()).isEmpty();
+        }
+    }
+
+    @Test
+    void logsAreNotTotalKilogramsOnceTheExerciseIsAlsoDonePerHandOrAssisted() {
+        when(equipments.measuredInOtherUnits("30")).thenReturn(true);
+        WeightRecommendation result = service.recommend(ask(8, null));
+        refused(result, "UNIT_UNKNOWN");
+        assertThat(result.unit()).isNull();
+
+        machine("KG");
+        result = service.recommend(ask(8, null));
+        refused(result, "UNIT_UNKNOWN");
+        assertThat(result.unit()).isEqualTo("KG");
+        assertThat(result.recent()).isEmpty();
+
+        sessions(List.of(session("gym-1", "KG", 2, 60, false), session(null, "KG", 1, 20, false)));
+        assertThat(service.recommend(ask(8, null)).weightKg()).isEqualTo(62.5);
+        assertThat(asked.getLast().history()).extracting(WeightEngine.Session::equipmentId).containsExactly("gym-1");
+        refused(service.recommend(ask(8, null, done(null, 20, "WORKING", false))), "UNIT_MISMATCH");
+    }
+
+    @Test
+    void bodyweightAndTimedExercisesNameTheirOwnUnit() {
+        Map<String, Object> history = history(false);
+        history.put("history", List.of(Map.of("exerciseId", "30", "unit", "BODYWEIGHT", "daysAgo", 2,
+            "sets", List.of(Map.of("reps", 12, "warmup", false)))));
+        history.put("unit", "BODYWEIGHT");
+        Map<String, Object> reps = new HashMap<>(Map.of("date", "2026-12-26", "reps", 12));
+        history.put("recent", List.of(reps));
+        when(histories.current("30")).thenReturn(history);
+        assertThat(service.recommend(ask(8, null)).unit()).isEqualTo("BODYWEIGHT");
+
+        machine("ASSIST_KG");
+        WeightRecommendation assisted = service.recommend(ask(8, null));
+        refused(assisted, "UNIT_MISMATCH");
+        assertThat(assisted.unit()).isEqualTo("ASSIST_KG");
+        assertThat(assisted.recent()).as("Repetitions cannot be misread").hasSize(1);
+
+        history.put("unit", "SECONDS");
+        assertThat(service.recommend(ask(8, null)).unit()).isEqualTo("SECONDS");
     }
 
     @Test
