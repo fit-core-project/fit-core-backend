@@ -332,9 +332,13 @@ class WeightActualsApiTest {
 
     @Test
     void privateValuesAreNotLogged(CapturedOutput output) throws Exception {
+        int start = output.getAll().length();
         actual(member, machine, 0, 61.25, 7, "pain = 1, stop_reason = 'PRIVATE-MARKER 통증'");
         recommend(member, machine, "\"sleepHours\":3.75,\"readiness\":\"LOW\"");
-        assertThat(output).doesNotContain("PRIVATE-MARKER").doesNotContain("61.25").doesNotContain("3.75")
+        // Ignore only the logger timestamp prefix. A time such as 15:49:13.758 contains the sleep value 3.75.
+        String logs = output.getAll().substring(start)
+            .replaceAll("(?m)^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d+", "");
+        assertThat(logs).doesNotContain("PRIVATE-MARKER").doesNotContain("61.25").doesNotContain("3.75")
             .doesNotContain(member.id());
     }
 
