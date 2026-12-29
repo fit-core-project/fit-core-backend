@@ -198,7 +198,8 @@ class CoachGuideTest {
 
     /** 관리자 집계와, 아직 단추가 있는 화면이 없는 회원 설정. 화면이 생기면 안내를 쓰고 여기서 뺀다. */
     private static final List<String> NOT_GUIDED_APIS = List.of("/api/trainer/privacy/reports",
-        "/api/trainer/help/sharing", "/api/trainer/admin/operations", "/api/trainer/desk");
+        "/api/trainer/help/sharing", "/api/trainer/admin/operations", "/api/trainer/desk",
+        "/api/trainer/relationships");
 
     /** 서버가 회원 역할만 받는 기능. */
     private static final Set<CoachFeature> MEMBER_ONLY = EnumSet.of(CoachFeature.CHECK_IN, CoachFeature.CONSENT,
