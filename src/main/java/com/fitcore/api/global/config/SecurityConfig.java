@@ -88,7 +88,8 @@ public class SecurityConfig {
                 .access((authentication, context) ->
                     new AuthorizationDecision(trainerAccess.activeOwner(authentication.get())))
                 // 최상위 폼 제출이라 토큰을 실을 수 없다. 한 번 쓰는 티켓을 컨트롤러가 확인한다.
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/owner-link/open").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/auth/owner-link/open", "/api/v1/invitations/preview").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/v1/auth/email/status").permitAll()
                 // 액세스 토큰이 만료된 뒤에 부른다. 쿠키의 갱신 값과 Origin 을 컨트롤러가 확인한다.
                 .requestMatchers(HttpMethod.POST,
                     "/api/v1/auth/session/refresh", "/api/v1/auth/session/logout").permitAll()
@@ -153,7 +154,7 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
         configuration.setAllowedHeaders(Arrays.asList(
-            "Authorization", "Content-Type", "Set-Cookie", SandboxFilter.HEADER));
+            "Authorization", "Content-Type", "Set-Cookie", "Idempotency-Key", SandboxFilter.HEADER));
         configuration.setAllowCredentials(true);
         configuration.setExposedHeaders(List.of("Retry-After", SandboxFilter.HEADER));
         configuration.setMaxAge(3600L);
