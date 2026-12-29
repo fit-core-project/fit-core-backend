@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 import lombok.extern.slf4j.Slf4j;
@@ -72,11 +73,11 @@ final class CoachTerms {
     /** 이름으로도 쓰는 낱말과 활용형. 이름을 모두 알 수는 없으므로 나머지는 모르는 말이라서 걸러진다. */
     private static final Set<String> NAMESAKES = Set.of("하나", "하늘", "보라", "나라", "이슬", "사랑", "가을", "여름", "겨울", "봄", "지은",
         "나은", "고은", "보람", "미래", "소리", "다운", "우주", "바다", "나래", "은혜", "지혜", "슬기", "기쁨", "초롱", "아름", "소망", "가람");
-    /** 목록에 있어도 홀로 읽지 않는 글자. 조사와 호칭, 한자 숫자다. */
-    private static final String NEVER_ALONE = "은는가을를의에로와과랑도만요님씨삼사오육칠구십백천영공";
+    /** 목록에 있어도 홀로 읽지 않는 글자. 호칭과 한자 숫자다. */
+    private static final String NEVER_ALONE = "님씨삼사오육칠구십백천영공";
     private static final String COUNTERS = "주달번회시개건명년월일";
     private static final String THESE = "이번 다음 지난 저번 요번 다다음 지지난 매";
-    private static final String POINTERS = "이그저내제네각새첫맨타";
+    private static final String POINTERS = "이그저내제네각새첫맨타총";
     private static final String LOOSE_NOUNS = "때날중전후뒤분";
     private static final String NUMERALS = "한두세네석넉";
     private static final String DAYS = "월화수목금토일";
@@ -152,8 +153,8 @@ final class CoachTerms {
         그거=그것|그거|
         그건=그것|그거|
         그게=그것|그거|
-        내가=나|저
-        제가=저|나
+        내가=나|저|내
+        제가=저|나|내
         말고=말고|말다
         말구=말고|말다
         없이=없이|없다
@@ -170,8 +171,16 @@ final class CoachTerms {
         석 달=석달|세달|3개월|삼개월|석 달|세 달
         세 달=세달|석달|3개월|삼개월|세 달|석 달
         한 달=한달|한 달
+        1 개월=한달|한 달
+        1 달=한달|한 달
+        두 달=두달|두 달
+        2 개월=두달|두 달
+        2 달=두달|두 달
         일주일=일주일|한주|한 주
+        1 주일=일주일|한주|한 주
         한 주=한주|일주일|한 주
+        한 날=한날
+        한 명=한명|한 명
         한 번=한번|한 번
         한 번 도=한번도|한번|한 번|
         하나 도=하나도|하나|
@@ -205,11 +214,18 @@ final class CoachTerms {
     private static final String PERSONS = """
         쌤=쌤|선생님|선생|코치
         샘=쌤|선생님|선생|코치
-        걔=걔|그 회원
-        쟤=쟤|그 회원
-        그분=그분|그 회원
-        얘=얘|이 회원
-        이분=이분|이 회원
+        고객=고객|회원
+        수강생=수강생|회원
+        사람=사람|회원
+        이 회원=이회원|이 회원
+        이 사람=이사람|이회원|이 사람|이 회원
+        이분=이분|이회원|이 회원
+        얘=얘|이회원|이 회원
+        그 회원=그회원|그 회원
+        그 사람=그사람|그회원|그 사람|그 회원
+        그분=그분|그회원|그 회원
+        걔=걔|그회원|그 회원
+        쟤=쟤|그회원|그 회원
         """;
     private static final String WEEKS = """
         이번 주=이번주|금주|이번 주
@@ -245,11 +261,14 @@ final class CoachTerms {
     }
 
     /** 빼면 범위나 비교가 달라지는 조사. 목록에 없으면 읽지 못한 것으로 본다. */
-    private static final String MARKS = "부터 까지 보다 마다 밖에 처럼 별";
+    private static final String MARKS = "부터 까지 보다 마다 밖에 처럼 별 째";
+    /** "2주째"의 째는 목록에 없으면 빼도 기간이 그대로다. */
+    private static final String SPARE_MARK = "째";
     private static final Map<String, Suffix> SUFFIXES = suffixes();
 
     private static Map<String, Suffix> suffixes() {
-        Map<String, Suffix> all = new HashMap<>();
+        // 소리가 같은 조사는 먼저 넣은 것으로 읽는다. 순서가 실행할 때마다 달라지지 않게 한다.
+        Map<String, Suffix> all = new LinkedHashMap<>();
         Map<Fit, String> plain = new EnumMap<>(Map.of(
             Fit.ANY, "의 도 만 에 에는 에도 에만 엔 에서 에서는 에서도 에서만 에선 에게 에게는 에게도 한테 한테는 한테도 께 께서 께서는"
                 + " 만은 만이 만을 만의 쯤 쯤은 쯤에 정도 정도는 씩 간",
@@ -282,7 +301,7 @@ final class CoachTerms {
         copula(all, LINK, Fit.ANY, "인데 이고 이면 이라면 이라서 이거나 이며 이었는데 이었는지 일지");
         copula(all, ADNOMINAL, Fit.OPEN, "였던");
         copula(all, ADNOMINAL, Fit.ANY, "인 이었던");
-        return Map.copyOf(all);
+        return all;
     }
 
     private static void copula(Map<String, Suffix> all, Kind kind, Fit fit, String words) {
@@ -299,7 +318,7 @@ final class CoachTerms {
 
     private static Map<Tail, Map<String, Kind>> endings() {
         Map<Tail, Map<String, Kind>> all = new EnumMap<>(Tail.class);
-        for (Tail tail : Tail.values()) all.put(tail, new HashMap<>());
+        for (Tail tail : Tail.values()) all.put(tail, new LinkedHashMap<>());
         ending(all, Tail.BASE, DENIABLE, "지 지는 지도 지를 지가 질");
         ending(all, Tail.BASE, LINK, "고 고서 고는 고도 구 거나 게 게끔 도록 자마자 지만 다가 길래 더니 던데 다고 다면");
         ending(all, Tail.BASE, NOUN, "기 기는 기가 기도 기를");
@@ -337,14 +356,16 @@ final class CoachTerms {
 
     // ---------------------------------------------------------------- 용언
 
-    private static final Set<String> LIGHT_VERBS = Set.of("하다", "되다");
+    private static final List<String> LIGHT_VERBS = List.of("하다", "되다");
     /** "주다"는 넣지 않는다. 빼면 "취소해 줘"가 "취소했어"와 같아진다. */
-    private static final Set<String> HELPER_VERBS = Set.of("있다", "보다", "싶다", "놓다", "두다");
+    private static final List<String> HELPER_VERBS = List.of("있다", "보다", "싶다", "놓다", "두다");
     /** 답을 달라는 말. 목록에 없으면 값으로 적고, 값도 없으면 뺀다. */
-    private static final Map<String, String> REQUESTS = Map.of("알려주다", "알리다", "보여주다", "보이다", "말해주다", "말하다",
-        "가르쳐주다", "가르치다", "찾아주다", "찾다", "골라주다", "고르다", "뽑아주다", "뽑다");
+    private static final Map<String, String> REQUESTS = new TreeMap<>(Map.of("알려주다", "알리다", "보여주다", "보이다", "말해주다", "말하다",
+        "가르쳐주다", "가르치다", "찾아주다", "찾다", "골라주다", "고르다", "뽑아주다", "뽑다", "봐주다", "보다"));
+    /** 목록에 기본형 없이 "잡힌", "궁금해"처럼 활용한 꼴만 있을 수 있는 용언. 그때는 어떤 꼴로 말해도 목록에 있는 꼴로 적는다. */
+    private static final List<String> LISTED_BY_FORM = List.of("잡히다", "비다", "멈추다", "궁금하다", "어떻다", "해주다");
     /** 부정을 적을 낱말이 한쪽만 있을 때 바꿔 적을 말. */
-    private static final Map<String, String> DENIALS = Map.of("않다", "안", "못하다", "못");
+    private static final Map<String, String> DENIALS = new TreeMap<>(Map.of("않다", "안", "못하다", "못"));
 
     /** 활용이 불규칙한 어간. 어떤 말이 불규칙한지는 규칙으로 알 수 없다. */
     private static final Pattern REGULAR_B = Pattern.compile(".*[잡입뽑씹집접꼽좁업굽]");
@@ -568,7 +589,7 @@ final class CoachTerms {
         };
     }
 
-    /** 앞말에 따라 달라지는 종류. 올 수 없는 자리면 null. */
+    /** 앞말에 따라 달라지는 종류. 올 수 없는 자리면 null. 한 글자 낱말은 문장부호를 사이에 두어도 이어진 것으로 센다. */
     private static Kind settled(Kind before, Piece piece, boolean glued) {
         if (piece.kind() == SHORT) {
             if (glued) return WEDGED;
@@ -603,6 +624,7 @@ final class CoachTerms {
             phrase("적", "적|", Lead.TIGHT, NOUN);
             phrase("지", "", Lead.TIGHT, NOUN);
             phrase("중", "중|", Lead.LOOSE, NOUN);
+            phrase("정도", "정도|", Lead.LOOSE, NOUN);
             phrase("분", "분|사람|회원", Lead.LOOSE, PERSON);
             for (char day : DAYS.toCharArray()) {
                 for (String said : List.of("욜", "욜날", "요일날")) phrase(day + said, day + "요일", Lead.NOUN, NOUN);
@@ -615,13 +637,27 @@ final class CoachTerms {
             REQUESTS.forEach((verb, plain) -> {
                 boolean listed = baked.containsKey(plain);
                 if (baked.containsKey(verb) || listed && baked.containsKey("주다")) return;
-                conjugate(verb, Lead.PREDICATE, listed ? List.of(plain) : List.of(), null);
+                String form = listedForm(verb);
+                conjugate(verb, Lead.PREDICATE, form != null ? List.of(form) : listed ? List.of(plain) : List.of(), null);
             });
+            for (String verb : LISTED_BY_FORM) {
+                String form = baked.containsKey(verb) ? null : listedForm(verb);
+                if (form != null) conjugate(verb, Lead.PREDICATE, List.of(form), null);
+            }
             DENIALS.forEach((verb, before) -> {
                 if (baked.containsKey(verb)) conjugate(verb, Lead.DENIAL, List.of(verb), null);
                 else if (baked.containsKey(before)) conjugate(verb, Lead.DENIAL, List.of(), baked.get(before));
             });
-            if (baked.containsKey("말다")) conjugate("말다", Lead.DENIAL, List.of("말다"), null);
+            String stop = baked.containsKey("말다") ? "말다" : listedForm("말다");
+            if (stop != null) conjugate("말다", Lead.DENIAL, List.of(stop), null);
+        }
+
+        /** 이 용언을 활용한 꼴 가운데 목록에 있는 첫 낱말. 없으면 null. */
+        private String listedForm(String verb) {
+            Map<String, Set<Tail>> shapes = shapes(verb.substring(0, verb.length() - 1));
+            return baked.keySet().stream().filter(word -> shapes.entrySet().stream().anyMatch(shape -> word.startsWith(shape.getKey())
+                && shape.getValue().stream().anyMatch(tail -> ENDINGS.get(tail).containsKey(word.substring(shape.getKey().length())))))
+                .findFirst().map(baked::get).orElse(null);
         }
 
         private String key(String word) {
@@ -635,7 +671,9 @@ final class CoachTerms {
             if (predicate && !Set.of("이다", "마다", "않다", "말다", "나다").contains(word)) {
                 conjugate(word, Lead.PREDICATE, List.of(term), null);
             }
-            if (predicate || word.length() == 1 && NEVER_ALONE.contains(word)) return;
+            // 조사는 목록에 있어도 앞말에 붙은 것만 읽는다. "이 회원"의 이는 조사가 아니다.
+            boolean particle = SUFFIXES.containsKey(word) && !POINTERS.contains(word);
+            if (predicate || particle || word.length() == 1 && NEVER_ALONE.contains(word)) return;
             Lead lead = Lead.NOUN;
             Kind kind = NOUN;
             if (PEOPLE.contains(word)) {
@@ -748,7 +786,7 @@ final class CoachTerms {
                     for (Piece piece : pieces) {
                         boolean glued = !text.gaps()[at];
                         if (!follows(before, piece.lead(), glued, text.stops()[at])) continue;
-                        Kind kind = settled(text.stops()[at] ? START : before, piece, glued);
+                        Kind kind = settled(before, piece, glued);
                         if (kind == null || costs[piece.end()][kind.ordinal()] == Integer.MAX_VALUE) continue;
                         // 낱말을 빼는 것보다 적는 쪽을 고른다.
                         int cost = costs[piece.end()][kind.ordinal()] + (piece.terms().isEmpty() ? 15 : 10);
@@ -764,7 +802,7 @@ final class CoachTerms {
             for (int at = 0; at < size;) {
                 Piece piece = chosen[at][before.ordinal()];
                 pieces.add(piece);
-                before = settled(text.stops()[at] ? START : before, piece, !text.gaps()[at]);
+                before = settled(before, piece, !text.gaps()[at]);
                 at = piece.end();
             }
             return pieces;
@@ -806,9 +844,9 @@ final class CoachTerms {
             for (int to = from + 1; to <= end && !text.gaps()[to - 1]; to++) {
                 Suffix suffix = suffixes.get(letters.substring(from, to));
                 if (suffix == null || suffix.person() && lead != Lead.PERSON && kind != PERSON || !fits(text, from, suffix)
-                    || suffix.mark() != null && !baked.containsKey(suffix.mark())) continue;
+                    || suffix.mark() != null && !baked.containsKey(suffix.mark()) && !suffix.mark().equals(SPARE_MARK)) continue;
                 List<String> all = new ArrayList<>(terms);
-                if (suffix.mark() != null) all.add(baked.get(suffix.mark()));
+                if (suffix.mark() != null && baked.containsKey(suffix.mark())) all.add(baked.get(suffix.mark()));
                 // 조사가 붙은 말은 더는 다음 말을 꾸미지 않는다. "이번 주에"의 주도 요일을 거느리지 않는다.
                 Kind now = suffix.kind() != null ? suffix.kind() : kind == PERSON || kind == NAMESAKE || kind == SHORT ? kind : NOUN;
                 if (kind == POINT || kind == NUMERAL) continue;
