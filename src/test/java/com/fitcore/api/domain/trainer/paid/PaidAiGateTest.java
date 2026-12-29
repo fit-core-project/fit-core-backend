@@ -394,6 +394,37 @@ class PaidAiGateTest {
         assertThat(alone.blockReason()).isEqualTo("AI_TRAINER_REQUIRED");
     }
 
+    @Test
+    void onlyATrainerSpendingTheirOwnCreditsSeesTheSharedBalance() {
+        when(credits.sharedAvailable("user")).thenReturn(Optional.of(480L));
+        assertThat(gate(TOKEN).usage().sharedAvailableCredits()).isEqualTo(480L);
+
+        when(credits.trainerFor("user")).thenReturn(Optional.of("coach"));
+        assertThat(gate(TOKEN).usage().sharedAvailableCredits()).isNull();
+        when(credits.trainerFor("user")).thenReturn(Optional.empty());
+        assertThat(gate(TOKEN).usage().sharedAvailableCredits()).isNull();
+
+        // 크레딧을 쓰지 않는 소유자와 합성 계정은 트레이너로 확인되더라도 묻지 않는다.
+        when(credits.trainerFor("user")).thenReturn(Optional.of("user"));
+        when(access.activeOwner(any())).thenReturn(true);
+        assertThat(gate(TOKEN).usage().sharedAvailableCredits()).isNull();
+        when(access.activeOwner(any())).thenReturn(false);
+        actAsPersona();
+        try {
+            when(access.activeSandboxOwner()).thenReturn(true);
+            assertThat(gate(TOKEN).usage().sharedAvailableCredits()).isNull();
+            when(access.ownSandboxTrainer("user")).thenReturn(true);
+            assertThat(gate(TOKEN).usage().sharedAvailableCredits()).isNull();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        verify(credits, times(1)).sharedAvailable(any());
+
+        // 확인하지 못한 잔액을 0 으로 보여 주지 않는다.
+        when(credits.sharedAvailable("user")).thenThrow(new DataAccessResourceFailureException("db"));
+        assertDenied(gate(TOKEN)::usage, HttpStatus.SERVICE_UNAVAILABLE, "AI_PAID_UNAVAILABLE");
+    }
+
     private static void incomingWithKeys(String... keys) {
         MockHttpServletRequest request = new MockHttpServletRequest();
         for (String key : keys) {

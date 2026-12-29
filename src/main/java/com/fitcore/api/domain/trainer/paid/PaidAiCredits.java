@@ -46,6 +46,18 @@ class PaidAiCredits {
         return ledger.available(trainerId) < CreditTariff.CHEAPEST;
     }
 
+    /**
+     * 트레이너 본인에게 보여 줄 잔액. 묶인 크레딧은 빠져 있고, 지급받은 적이 없으면 0 이다. 소유자이거나 합성 계정이면 비어 있다.
+     *
+     * @param trainerId trainerFor 가 활성 트레이너로 확인한 로그인 본인의 ID
+     */
+    Optional<Long> sharedAvailable(String trainerId) {
+        if (access.outsideOwnSandbox(trainerId) || access.ownerTrainerId().filter(trainerId::equals).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(ledger.available(trainerId));
+    }
+
     boolean requestUsed(String requestId) {
         return budgets.getObject().requestUsed(requestId);
     }

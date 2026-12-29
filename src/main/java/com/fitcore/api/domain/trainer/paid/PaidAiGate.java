@@ -158,9 +158,11 @@ public class PaidAiGate {
             } else if (!creditFree && credits.exhausted(trainerId)) {
                 blockReason = PaidAiException.CREDIT_EXHAUSTED;
             }
-            List<PaidAiUsage.Limit> limits = creditFree || userId.equals(trainerId) ? limits(usage, unlimited)
-                : List.of();
-            return new PaidAiUsage(approved, enabled, usage.day().toString(), limits, blockReason, unlimited, scope);
+            boolean ownCredits = userId.equals(trainerId);
+            List<PaidAiUsage.Limit> limits = creditFree || ownCredits ? limits(usage, unlimited) : List.of();
+            Long sharedAvailable = ownCredits ? credits.sharedAvailable(userId).orElse(null) : null;
+            return new PaidAiUsage(approved, enabled, usage.day().toString(), limits, blockReason, unlimited, scope,
+                sharedAvailable);
         });
     }
 

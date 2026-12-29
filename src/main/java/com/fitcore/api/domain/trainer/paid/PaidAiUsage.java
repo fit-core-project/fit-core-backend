@@ -2,6 +2,8 @@ package com.fitcore.api.domain.trainer.paid;
 
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 /**
  * GET /api/trainer/ai-budget/me 응답. 요청 수만 담고 금액은 담지 않는다.
  *
@@ -14,9 +16,18 @@ import java.util.List;
  * @param unlimited  하루 총량, 기능별 한도, 크레딧을 적용하지 않는지. MASTER, SANDBOX_TRAINER, SANDBOX_MEMBER 만 true 다.
  *                   전체 한도와 금액은 그대로 적용된다.
  * @param quotaScope 누구의 한도인지
+ * @param sharedAvailableCredits 실제 트레이너 본인이 연결된 회원과 함께 지금 쓸 수 있는 크레딧. 0 이상의 정수이고 금액이 아니다.
+ *                   소유자, 관리자, 회원, 합성 계정이면 null 이고 응답에 필드 자체가 없다.
  */
 public record PaidAiUsage(boolean approved, boolean enabled, String dayKst, List<Limit> limits, String blockReason,
-                          boolean unlimited, QuotaScope quotaScope) {
+                          boolean unlimited, QuotaScope quotaScope,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Long sharedAvailableCredits) {
+
+    /** 크레딧 잔액을 보여 주지 않는 응답 */
+    public PaidAiUsage(boolean approved, boolean enabled, String dayKst, List<Limit> limits, String blockReason,
+                       boolean unlimited, QuotaScope quotaScope) {
+        this(approved, enabled, dayKst, limits, blockReason, unlimited, quotaScope, null);
+    }
 
     /** 이름이 그대로 응답 값이다. */
     public enum QuotaScope {
