@@ -41,6 +41,8 @@ import com.fitcore.api.domain.trainer.privacy.AiFeature;
 import com.fitcore.api.domain.trainer.privacy.AiQualityHook;
 import com.fitcore.api.domain.user.components.UserComponent;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
+import com.fitcore.api.domain.weight.recommend.WeightRecommendation;
+import com.fitcore.api.domain.weight.recommend.WeightRecommendationService;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.domain.routine.request.RoutineFinalRequest;
 import com.fitcore.api.domain.routine.request.RoutineGenerateRequest;
@@ -71,6 +73,14 @@ public class RoutineService {
     private final UserComponent userComponent;
     private final ExerciseTierRepository exerciseTierRepository;
     private final RoutineContextReader routineContexts;
+    private final WeightRecommendationService weights;
+
+    /** 중량을 다시 정한 루틴과 세트별 추천. 추천은 최근 기록을 담고 있어 저장이 끝난 뒤 응답에만 붙인다. */
+    private record Generated(AiRoutineResponse routine, Map<Prescription, WeightRecommendation> recommendations) {
+        void attachRecommendations() {
+            recommendations.forEach(Prescription::setWeightRecommendation);
+        }
+    }
 
     // Do not hold a database connection while waiting for the model. Repository saves
     // run in their own transaction and a failed write must never trigger a second save.
@@ -80,7 +90,8 @@ public class RoutineService {
         boolean demo = JwtFilter.DEMO_USER_ID.equals(userId);
         var profile = demo ? Optional.<UserProfileEntity>empty() : userComponent.findById();
         AiRoutineRequest aiRequest = mapToAiRequest(request, demo ? null : userId, profile);
-        AiRoutineResponse result = requestRoutine(aiRequest, profile);
+        Generated generated = requestRoutine(aiRequest, profile);
+        AiRoutineResponse result = generated.routine();
 
         var draft = RoutineDraftEntity.builder()
             .userId(userId)
@@ -97,7 +108,9 @@ public class RoutineService {
         if (demo) {
             return RoutineDraftResponse.fromEntity(draft.id(UUID.randomUUID().toString()).build());
         }
-        return RoutineDraftResponse.fromEntity(routineDraftRepository.save(draft.build()));
+        RoutineDraftEntity saved = routineDraftRepository.save(draft.build());
+        generated.attachRecommendations();
+        return RoutineDraftResponse.fromEntity(saved);
     }
 
     /** Legacy adapter preview. The principal is the only source of private database context. */
@@ -113,13 +126,15 @@ public class RoutineService {
             normalized.put("bodyPart", part);
             return normalized;
         }).toList());
-        AiRoutineResponse result = requestRoutine(request, userComponent.findById());
+        Generated generated = requestRoutine(request, userComponent.findById());
+        generated.attachRecommendations();
+        AiRoutineResponse result = generated.routine();
         if (!StringUtils.hasText(result.getRoutineDraftId())) result.setRoutineDraftId(UUID.randomUUID().toString());
         result.setTotalEstimatedTime(RoutineDraftResponse.resolveTotalEstimatedTime(result));
         return result;
     }
 
-    private AiRoutineResponse requestRoutine(AiRoutineRequest aiRequest, Optional<UserProfileEntity> profile) {
+    private Generated requestRoutine(AiRoutineRequest aiRequest, Optional<UserProfileEntity> profile) {
         // Read before the try and before the call: a failed query must not become a fallback routine or use up
         // the caller's quota. The context is only sent; it never enters the snapshots or the response.
         RoutineContext context = null;
@@ -155,7 +170,9 @@ public class RoutineService {
         }
         quality.recordCall(aiRequest.getUserId(), AiFeature.ROUTINE, result.getGenerationStatus(),
             result.getStatusReasonCode(), (System.nanoTime() - started) / 1_000_000);
-        return result;
+        // 중량은 AI 가 아니라 서버가 정한다. 계산하지 못한 세트는 null 이고, 이미 받은 루틴은 버리지 않는다.
+        return new Generated(result,
+            weights.overrideWeights(result.getRoutineBlocks(), aiRequest.getReadinessLevel(), painAreas));
     }
 
     private boolean isUsable(AiRoutineResponse response, Set<String> painAreas, Set<String> unavailable) {

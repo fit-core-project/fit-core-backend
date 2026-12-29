@@ -1,0 +1,371 @@
+package com.fitcore.api.domain.weight.recommend;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import com.fitcore.api.domain.exercise.repository.ExerciseTierRepository;
+import com.fitcore.api.domain.routine.dto.Prescription;
+import com.fitcore.api.domain.routine.dto.RoutineBlock;
+import com.fitcore.api.domain.user.components.UserComponent;
+import com.fitcore.api.domain.user.dto.PainAreas;
+import com.fitcore.api.domain.user.entity.UserProfileEntity;
+import com.fitcore.api.domain.weight.engine.WeightEngine;
+import com.fitcore.api.domain.weight.feedback.WeightFeedbackService;
+import com.fitcore.api.domain.weight.gym.WeightEquipmentService;
+import com.fitcore.api.domain.weight.history.WeightHistoryService;
+import com.fitcore.api.domain.weight.recommend.WeightRecommendRequest.PreviousSet;
+import com.fitcore.api.domain.weight.recommend.WeightRecommendation.Recent;
+import com.fitcore.api.domain.weight.trainer.WeightPrescriptionService;
+import com.fitcore.api.global.auth.jwt.JwtFilter;
+import com.fitcore.api.global.common.util.SecurityUtils;
+import com.fitcore.api.global.error.ErrorCode;
+import com.fitcore.api.global.error.exception.BusinessException;
+
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.child;
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.flag;
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.maps;
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.number;
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.numbers;
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.text;
+import static com.fitcore.api.domain.weight.recommend.WeightMaps.whole;
+
+/**
+ * 기록, 장비, 트레이너 처방을 모아 WeightEngine 에 묻고 답을 한 번 더 거른다. 중량은 엔진만 정한다. 여기서는 엔진의 답을
+ * null 로 바꿀 수만 있고 다른 숫자로 바꾸지 않는다.
+ *
+ * <p>통증이 있거나 이 운동의 기록이 없으면 엔진이나 트레이너 처방이 무엇을 주든 kg 은 null 이다. AI 는 부르지 않는다.
+ *
+ * <p>트랜잭션을 열지 않는다. 조회 하나가 실패해도 루틴 저장까지 되돌리지 않기 위해서다.
+ */
+@Slf4j
+@Service
+public class WeightRecommendationService {
+    static final String VERSION = "weight-1";
+
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+    /** WorkoutSetRequest 가 받는 최대 중량. */
+    private static final double MAX_KG = 500;
+    /** 기록 패키지가 오늘 컨디션에서 피로로 보는 근육통 점수와 같다. */
+    private static final int SORE = 4;
+    private static final double SHORT_SLEEP_HOURS = 6;
+
+    private final SecurityUtils securityUtils;
+    private final UserComponent userComponent;
+    private final ExerciseTierRepository exercises;
+    private final WeightHistoryService histories;
+    private final WeightEquipmentService equipments;
+    /** 트레이너 기능이 꺼져 있으면 빈이 없을 수 있다. 그때는 처방도 없고 회원 기록을 볼 트레이너도 없다. */
+    private final ObjectProvider<WeightPrescriptionService> trainers;
+    private final WeightFeedbackService feedback;
+    private final Function<WeightEngine.Request, WeightEngine.Recommendation> engine;
+
+    @Autowired
+    public WeightRecommendationService(
+        SecurityUtils securityUtils, UserComponent userComponent, ExerciseTierRepository exercises,
+        WeightHistoryService histories, WeightEquipmentService equipments,
+        ObjectProvider<WeightPrescriptionService> trainers, WeightFeedbackService feedback) {
+        this(securityUtils, userComponent, exercises, histories, equipments, trainers, feedback,
+            WeightEngine::recommend);
+    }
+
+    WeightRecommendationService(
+        SecurityUtils securityUtils, UserComponent userComponent, ExerciseTierRepository exercises,
+        WeightHistoryService histories, WeightEquipmentService equipments,
+        ObjectProvider<WeightPrescriptionService> trainers, WeightFeedbackService feedback,
+        Function<WeightEngine.Request, WeightEngine.Recommendation> engine) {
+        this.securityUtils = securityUtils;
+        this.userComponent = userComponent;
+        this.exercises = exercises;
+        this.histories = histories;
+        this.equipments = equipments;
+        this.trainers = trainers;
+        this.feedback = feedback;
+        this.engine = engine;
+    }
+
+    /** 운동 하나를 계산하는 데 쓰는 저장된 사실. */
+    private record Facts(String exerciseId, Map<String, Object> history, Map<String, Object> equipment,
+                         Map<String, Object> trainer, boolean painUnchecked) {
+    }
+
+    /** 세트 하나에 대해 묻는 것. */
+    private record Ask(Integer setIndex, Integer reps, Double rir, String readiness, boolean fatigued, boolean pain,
+                       List<PreviousSet> today, Integer plannedSets) {
+    }
+
+    public WeightRecommendation recommend(WeightRecommendRequest request) {
+        if (demo()) {
+            // 데모 계정은 방문자가 함께 쓴다. 기록을 읽거나 남기지 않는다.
+            return new WeightRecommendation(null, request.exerciseId(), null, "LOW", List.of("NO_HISTORY"), true,
+                List.of(), VERSION, false);
+        }
+        List<PreviousSet> today = request.previousSets() == null ? List.of() : request.previousSets();
+        boolean pain = Boolean.TRUE.equals(request.pain()) || today.stream().anyMatch(WeightRecommendationService::hurt);
+        boolean fatigued = request.doms() != null && request.doms() >= SORE
+            || request.sleepHours() != null && request.sleepHours() < SHORT_SLEEP_HOURS;
+        return decide(facts(request.exerciseId(), request.equipmentId(), profilePainAreas()),
+            new Ask(request.setIndex(), request.targetReps(), request.targetRir(), request.readiness(), fatigued,
+                pain, today, null));
+    }
+
+    /**
+     * AI 나 기본 루틴이 적은 중량을 모두 지우고, 계산할 수 있는 본 세트만 다시 채운다. AI 호출이 끝난 뒤에 부르므로 실패해도
+     * 던지지 않는다. 그 운동의 중량만 null 로 남고 이미 받은 루틴은 그대로다.
+     *
+     * @param painAreas 요청과 프로필의 통증 부위. 카탈로그에 있는 운동은 RoutineService 가 이미 걸렀다
+     * @return 세트별 추천. 저장하는 루틴에 최근 기록이 들어가지 않도록 세트에 바로 넣지 않는다
+     */
+    public Map<Prescription, WeightRecommendation> overrideWeights(List<RoutineBlock> blocks, String readiness,
+                                                                   Set<String> painAreas) {
+        Map<Prescription, WeightRecommendation> decided = new IdentityHashMap<>();
+        blocks.forEach(block -> block.getPrescription().forEach(set -> set.setTargetWeightKg(null)));
+        if (demo()) {
+            return decided;
+        }
+        for (RoutineBlock block : blocks) {
+            List<Prescription> working = block.getPrescription().stream()
+                .filter(set -> "working".equalsIgnoreCase(set.getSetType())).toList();
+            if (working.isEmpty()) {
+                continue;
+            }
+            try {
+                Facts facts = facts(block.getExerciseId(), null, painAreas);
+                for (Prescription set : working) {
+                    WeightRecommendation answer = decide(facts, new Ask(set.getSetIndex(), set.getTargetReps(),
+                        (double) set.getTargetRir(), readiness, false, false, List.of(), working.size()));
+                    if (answer.weightKg() != null) {
+                        set.setTargetWeightKg(BigDecimal.valueOf(answer.weightKg()));
+                    }
+                    decided.put(set, answer);
+                }
+            } catch (RuntimeException e) {
+                log.warn("event=weight_recommendation_skipped type={}", e.getClass().getSimpleName());
+            }
+        }
+        return decided;
+    }
+
+    /** 권한을 먼저 확인한다. 거부되면 회원의 기록을 읽지 않는다. */
+    public List<Map<String, Object>> memberFeedback(String memberId) {
+        WeightPrescriptionService trainer = trainers.getIfAvailable();
+        if (trainer == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        trainer.requireTrainerRead(memberId);
+        return feedback.forMember(memberId);
+    }
+
+    private Facts facts(String exerciseId, String equipmentId, Set<String> painAreas) {
+        Map<String, Object> equipment = equipments.current(exerciseId, equipmentId);
+        if (equipmentId != null && equipment.isEmpty()) {
+            throw new BusinessException(ErrorCode.NOT_FOUND); // 고른 장비를 모르면 다른 장비로 계산하지 않는다.
+        }
+        WeightPrescriptionService trainer = trainers.getIfAvailable();
+        return new Facts(exerciseId, histories.current(exerciseId), equipment,
+            trainer == null ? Map.of() : trainer.current(exerciseId),
+            !painAreas.isEmpty() && !inCatalog(exerciseId));
+    }
+
+    private WeightRecommendation decide(Facts facts, Ask ask) {
+        Map<String, Object> history = facts.history();
+        Map<String, Object> condition = child(history, "condition");
+        List<WeightEngine.Session> sessions = maps(history, "history").stream()
+            .map(WeightRecommendationService::session).toList();
+        boolean pain = ask.pain() || condition != null && flag(condition, "pain");
+        Double lastKg = sessions.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
+            .findFirst().orElse(null);
+        // 컨디션을 읽지 못하면 통증이 없다는 것도 알 수 없으므로 기록이 없는 것과 같이 다룬다.
+        boolean known = lastKg != null && condition != null;
+
+        WeightLimits limits = WeightLimits.of(facts.trainer(), lastKg, LocalDate.now(KST));
+        Integer reps = largest(ask.reps(), whole(facts.trainer(), "maxReps"));
+        Double rir = largest(ask.rir(), number(facts.trainer(), "targetRir"));
+        WeightEngine.Recommendation answer = ask(facts, ask, sessions, condition, pain, limits, reps);
+
+        String refusal = refusal(facts, ask, answer, pain, known, limits.maxKg(), reps, rir);
+        boolean blocked = pain || answer != null && "STOP".equals(answer.action());
+        Set<String> reasons = new LinkedHashSet<>();
+        if (answer != null && answer.reasons() != null) {
+            reasons.addAll(answer.reasons());
+        }
+        if (refusal != null) {
+            reasons.add(refusal);
+        }
+        WeightRecommendation result = new WeightRecommendation(null, facts.exerciseId(),
+            refusal == null ? answer.targetKg() : null,
+            refusal == null ? confidence(answer.confidence()) : "LOW",
+            List.copyOf(reasons),
+            !blocked && (!known || answer != null && "EXPLORE".equals(answer.action())),
+            maps(history, "recent").stream().map(set -> new Recent(text(set, "date"), number(set, "weightKg"),
+                whole(set, "reps"), number(set, "rir"))).toList(),
+            VERSION, blocked);
+        return result.withId(record(facts, ask, answer, result));
+    }
+
+    /** 엔진이 받을 수 없는 값이라고 하면 null. 저장된 값이 잘못된 것이므로 요청을 실패시키지 않는다. */
+    private WeightEngine.Recommendation ask(Facts facts, Ask ask, List<WeightEngine.Session> sessions,
+                                            Map<String, Object> condition, boolean pain, WeightLimits limits,
+                                            Integer reps) {
+        Map<String, Object> state = condition == null ? Map.of() : condition;
+        List<Double> weights = numbers(facts.equipment(), "weightsKg");
+        Double step = number(facts.equipment(), "unitKg");
+        try {
+            return engine.apply(new WeightEngine.Request(
+                facts.exerciseId(), text(facts.equipment(), "id"),
+                goal(text(facts.history(), "goal"), reps), text(facts.history(), "movement"),
+                text(facts.history(), "kind"), text(facts.history(), "unit"),
+                weights, step == null ? number(facts.trainer(), "unitKg") : step, null, null, ask.plannedSets(),
+                sessions, today(ask.today()),
+                new WeightEngine.Constraints(null, limits.maxKg(), limits.fixedKg(), false, false),
+                new WeightEngine.Condition(
+                    ask.readiness() == null ? null : ask.readiness().toUpperCase(Locale.ROOT),
+                    flag(state, "returning"), limits.deload(), pain, ask.fatigued() || flag(state, "fatigued"),
+                    flag(state, "sameMuscleMaintained"), number(state, "leanMassChangePct"))));
+        } catch (IllegalArgumentException e) {
+            log.warn("event=weight_engine_refused");
+            return null;
+        }
+    }
+
+    /** kg 을 주지 않을 이유. 없으면 null 이고 엔진의 답을 그대로 쓴다. */
+    private static String refusal(Facts facts, Ask ask, WeightEngine.Recommendation answer, boolean pain,
+                                  boolean known, Double maxKg, Integer reps, Double rir) {
+        if (pain) return "PAIN";
+        if (facts.painUnchecked()) return "PAIN_UNCHECKED";
+        if (!known) return "NO_HISTORY";
+        if (ask.today().stream().anyMatch(WeightRecommendationService::failedWithoutReps)) return "FAILED_SET";
+        if (answer == null) return "INVALID_INPUT";
+        Double kg = answer.targetKg();
+        if (kg == null || "STOP".equals(answer.action()) || "NO_LOAD".equals(answer.action())) return "NO_LOAD";
+        if (!(kg > 0 && kg <= MAX_KG)) return "OUT_OF_RANGE";
+        if (maxKg != null && kg > maxKg) return "OVER_LIMIT";
+        // 엔진은 목표 횟수를 받지 않고 자기 범위에 맞는 무게를 준다. 그보다 많이 해야 하면 너무 무겁다.
+        if (reps != null && (answer.repsMax() == null || reps > answer.repsMax()
+            || rir != null && answer.rirMax() != null && reps + rir > answer.repsMax() + answer.rirMax())) {
+            return "TARGET_OUT_OF_RANGE";
+        }
+        return null;
+    }
+
+    /** 목표 횟수에 맞는 범위를 고른다. 초보는 많은 횟수를 할 때가 아니면 초보 기준을 지킨다. */
+    private static String goal(String usual, Integer reps) {
+        if (reps == null) return usual;
+        if (reps > 12) return "ENDURANCE";
+        if ("BEGINNER".equals(usual)) return usual;
+        return reps <= 5 ? "STRENGTH" : "HYPERTROPHY";
+    }
+
+    private static WeightEngine.Session session(Map<String, Object> source) {
+        Integer daysAgo = whole(source, "daysAgo");
+        return new WeightEngine.Session(text(source, "exerciseId"), text(source, "equipmentId"),
+            text(source, "unit"), daysAgo == null ? 0 : daysAgo,
+            maps(source, "sets").stream().map(set -> new WeightEngine.SetLog(number(set, "kg"), whole(set, "reps"),
+                number(set, "rir"), number(set, "rpe"), flag(set, "failure"), flag(set, "pain"),
+                flag(set, "poorForm"), flag(set, "warmup"))).toList());
+    }
+
+    private static Double heaviest(WeightEngine.Session session) {
+        return session.sets().stream()
+            .filter(set -> !set.warmup() && set.kg() != null && set.kg() > 0 && set.reps() != null && set.reps() > 0)
+            .map(WeightEngine.SetLog::kg).max(Double::compare).orElse(null);
+    }
+
+    /** 드롭, 보조, 강제 반복은 혼자 든 능력이 아니라서 엔진에 넘기지 않는다. 통증은 이미 따로 봤다. */
+    private static List<WeightEngine.SetLog> today(List<PreviousSet> sets) {
+        return sets.stream()
+            .filter(set -> set.weightKg() != null && set.reps() != null && set.reps() > 0)
+            .filter(set -> set.setType() == null || Set.of("WORKING", "WARMUP").contains(type(set)))
+            .map(set -> new WeightEngine.SetLog(set.weightKg(), set.reps(), set.rir(), null,
+                Boolean.TRUE.equals(set.failed()), Boolean.TRUE.equals(set.pain()),
+                Boolean.TRUE.equals(set.formIssue()), "WARMUP".equals(type(set))))
+            .toList();
+    }
+
+    private static String type(PreviousSet set) {
+        return set.setType() == null ? "WORKING" : set.setType().toUpperCase(Locale.ROOT);
+    }
+
+    private static boolean hurt(PreviousSet set) {
+        String stop = set.stopReason() == null ? "" : set.stopReason().toLowerCase(Locale.ROOT);
+        return Boolean.TRUE.equals(set.pain()) || stop.contains("pain") || stop.contains("통증");
+    }
+
+    /** 한 번도 들지 못한 세트는 엔진에 넘길 수 없는데, 빼고 물으면 같은 무게를 다시 권할 수 있다. */
+    private static boolean failedWithoutReps(PreviousSet set) {
+        return Boolean.TRUE.equals(set.failed()) && (set.reps() == null || set.reps() == 0);
+    }
+
+    private static String confidence(String grade) {
+        return switch (grade == null ? "" : grade) {
+            case "S", "A" -> "HIGH";
+            case "B" -> "MEDIUM";
+            default -> "LOW";
+        };
+    }
+
+    /**
+     * 추천을 남기고 id 를 받는다. 이유 코드에는 피로나 통증처럼 건강 정보에서 나온 것이 섞이고 recent 는 운동 기록이라서,
+     * 자리는 계약대로 두되 값은 비워서 넘긴다.
+     */
+    private String record(Facts facts, Ask ask, WeightEngine.Recommendation answer, WeightRecommendation result) {
+        Integer minReps = whole(facts.trainer(), "minReps");
+        Integer maxReps = whole(facts.trainer(), "maxReps");
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("recommendationId", null);
+        entry.put("exerciseId", result.exerciseId());
+        entry.put("weightKg", result.weightKg());
+        entry.put("confidence", result.confidence());
+        entry.put("reasons", List.of());
+        entry.put("exploration", result.exploration());
+        entry.put("recent", List.of());
+        entry.put("version", result.version());
+        entry.put("blocked", result.blocked());
+        entry.put("equipmentId", text(facts.equipment(), "id"));
+        entry.put("setIndex", ask.setIndex());
+        entry.put("minReps", minReps != null || answer == null ? minReps : answer.repsMin());
+        entry.put("maxReps", maxReps != null || answer == null ? maxReps : answer.repsMax());
+        return feedback.record(entry);
+    }
+
+    private Set<String> profilePainAreas() {
+        return userComponent.findById().map(UserProfileEntity::getPainAreas).stream().flatMap(List::stream)
+            .filter(Objects::nonNull).map(PainAreas::getArea).filter(StringUtils::hasText)
+            .collect(Collectors.toSet());
+    }
+
+    private boolean inCatalog(String exerciseId) {
+        try {
+            return exercises.existsById(Long.parseLong(exerciseId));
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private boolean demo() {
+        return JwtFilter.DEMO_USER_ID.equals(securityUtils.getCurrentUserId());
+    }
+
+    @SafeVarargs
+    private static <T extends Comparable<T>> T largest(T... values) {
+        return Stream.of(values).filter(Objects::nonNull).max(Comparable::compareTo).orElse(null);
+    }
+}
