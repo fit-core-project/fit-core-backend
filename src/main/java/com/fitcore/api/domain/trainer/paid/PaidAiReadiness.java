@@ -40,6 +40,9 @@ class PaidAiReadiness {
     static final int MAX_BODY = 4096;
     @Value("${fit.trainer.help.semantic-enabled:false}")
     private boolean semanticEnabled;
+    /** 계획 v3. 켜져 있으면 semantic-enabled 와 상관없이 v2 와 v3 를 모두 확인한다. */
+    @Value("${fit.trainer.help.first-enabled:false}")
+    private boolean firstEnabled;
 
     static final String COACH_PLAN_HEADER = "X-Fitcore-Coach-Plan";
     private static final IntNode COACH_PLAN_VERSION = IntNode.valueOf(1);
@@ -118,9 +121,13 @@ class PaidAiReadiness {
                 if (status != HttpStatus.OK.value()) {
                     return refused("STATUS_" + status);
                 }
-                if (coachPlan && semanticEnabled && !List.of("1").equals(
+                if (coachPlan && (semanticEnabled || firstEnabled) && !List.of("1").equals(
                         response.getHeaders().get("X-Fitcore-Coach-Plan-V2"))) {
                     return refused("SEMANTIC_VERSION");
+                }
+                if (coachPlan && firstEnabled && !List.of("1").equals(
+                        response.getHeaders().get("X-Fitcore-Coach-Plan-V3"))) {
+                    return refused("FIRST_VERSION");
                 }
                 byte[] body = response.getBody().readNBytes(MAX_BODY + 1);
                 return body.length > MAX_BODY ? refused("SIZE") : read(body, coachPlan);

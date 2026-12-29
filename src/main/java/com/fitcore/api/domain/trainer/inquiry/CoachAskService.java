@@ -77,6 +77,12 @@ public class CoachAskService {
 
     @org.springframework.beans.factory.annotation.Value("${fit.trainer.help.semantic-enabled:false}")
     private boolean semanticEnabled;
+    @org.springframework.beans.factory.annotation.Value("${fit.trainer.help.first-enabled:false}")
+    private boolean firstEnabled;
+    @Autowired(required = false)
+    private CoachFirstPlanner firstPlanner;
+    @Autowired(required = false)
+    private CoachComposition composition;
     /** 아래 둘은 없을 수 있다. 없으면 다른 도구로 대신하지 않고 확인할 수 없다고 답한다. */
     private CoachRankingTools rankingTools;
     private CoachDayTools dayTools;
@@ -138,12 +144,14 @@ public class CoachAskService {
         Party party = enter(userId, linkId, null);
         String question = request.question();
         if (question == null || question.isBlank() || question.length() > MAX_QUESTION_LENGTH) throw invalid();
+        var history = CoachFirstGuard.history(request.history());
         Context context = request.context();
+        if (context == null && !history.isEmpty()) context = history.getLast();
         Subject last = context == null ? null : Subject.of(context.topic());
         When lastPeriod = context == null ? null : When.of(context.period());
         // 우리가 답한 적이 없는 짝은 이어받지 않는다.
         if (last != null && !last.allows(lastPeriod)) throw invalid();
-        if (outsideScope(question)) {
+        if (outsideScope(question) || firstEnabled && CoachFirstGuard.forbidden(question)) {
             route(Exit.OUT_OF_SCOPE);
             return clarify("질문에 맞는 기능을 찾지 못했어요. 회원에게 허용받은 기록, PT 일정과 횟수, 앱 사용법만 안내할 수 있어요.",
                 List.of(Topic.PT_BALANCE, Topic.AGENDA, Topic.GUIDE));
@@ -171,12 +179,15 @@ public class CoachAskService {
         boolean sendable = usage || intent.block() != CoachIntent.Block.CHANGE
             && !(intent.block() == CoachIntent.Block.COMPARE && CoachIntent.addresses(dated));
         if (semanticEnabled && sendable) {
-            var tools = planner.interpret(dated, linkId != null, last, lastPeriod);
+            var first = firstEnabled && firstPlanner != null
+                ? firstPlanner.plan(dated, linkId != null, last, lastPeriod, history) : null;
+            var tools = !firstEnabled ? planner.interpret(dated, linkId != null, last, lastPeriod)
+                : first == null ? null : first.tools();
             if (!party.equals(enter(userId, linkId, null))) throw notFound();
             if (tools != null) {
                 CoachAskResponse held = tools.isEmpty() ? null : held(usage, dated, intent, tools);
                 route(tools.isEmpty() ? Exit.PLAN_REFUSED : held != null ? Exit.PLAN_HELD : Exit.PLAN_RUN);
-                return held != null ? held : execute(userId, linkId, dated, intent, tools, last, lastPeriod, party);
+                return held != null ? held : execute(userId, linkId, dated, intent, tools, last, lastPeriod, party, first == null ? null : first.template());
             }
         }
         if (usage) return localGuide(userId, linkId, question, true, party);
@@ -222,36 +233,70 @@ public class CoachAskService {
         CoachIntent.Block block = intent.block();
         boolean comparable = tools.size() == 1 && tools.getFirst().subject() instanceof Ranking
             && CoachLexemes.read(dated).stream().noneMatch(OTHER_COMPARISON::contains);
+        // Same-measure period comparisons still have to pass the clause-by-clause time and scope checks.
+        comparable |= tools.size() == 2 && tools.getFirst().subject() == tools.getLast().subject()
+            && tools.getFirst().period() != null && tools.getLast().period() != null
+            && tools.getFirst().period() != tools.getLast().period()
+            && !(tools.getFirst().subject() instanceof Ranking);
         return block == CoachIntent.Block.LIFT || block == CoachIntent.Block.COMPARE && !comparable
             ? clarify(block.message, block.alternatives) : null;
     }
 
     /** 복합 조회도 도구별로 권한을 재검증하고 결과가 바뀌면 내보내지 않는다. */
     private CoachAskResponse execute(String userId, String linkId, String dated, CoachIntent input,
-                                     List<CoachIntentPlanner.Tool> tools, Subject last, When lastPeriod, Party party) {
+                                     List<CoachIntentPlanner.Tool> tools, Subject last, When lastPeriod, Party party, String template) {
         if (tools.isEmpty()) return clarify(UNKNOWN, List.of());
-        var requests = new java.util.ArrayList<Supplier<CoachAskResponse>>();
-        var terms = CoachLexemes.read(dated);
-        var distinct = new java.util.HashSet<CoachIntentPlanner.Tool>();
-        for (var tool : tools) {
-            var subject = tool.subject();
-            if (subject == Topic.GUIDE) {
-                if (tools.size() != 1) return clarify(AMBIGUOUS, List.of());
-                var help = guide(dated, true);
+        if (tools.stream().anyMatch(tool -> tool.subject() == Topic.GUIDE)) {
+            if (tools.size() != 1) return clarify(AMBIGUOUS, List.of());
+            var help = guide(dated, true);
+            if (!party.equals(enter(userId, linkId, null))) throw notFound();
+            if (firstEnabled && composition != null && "GUIDE".equals(help.mode())) {
+                var rendered = composition.render("STEPS", List.of(help), help);
                 if (!party.equals(enter(userId, linkId, null))) throw notFound();
-                return help;
+                return rendered;
             }
-            if (!CoachGrounding.permits(terms, subject, last, input.who())) return clarify(AMBIGUOUS, input.subjects());
-            When period = tool.period();
-            if (tools.size() == 1 && input.period() != null) period = input.period();
+            return help;
+        }
+        var terms = CoachLexemes.read(dated);
+        if (firstEnabled && terms.isEmpty()) {
+            terms = CoachFirstPlanner.project(dated, last != null);
+            dated = String.join(" ", terms);
+        }
+        final var grounded = terms;
+        var asked = tools.stream().map(CoachIntentPlanner.Tool::subject).distinct().toList();
+        List<CoachToolPeriods.Step> steps;
+        if (tools.size() == 1) {
+            var subject = asked.getFirst();
+            // 두 가지를 물었는데 도구가 하나면 나머지를 말없이 빼고 답하지 않는다.
+            if (!CoachGrounding.permits(terms, subject, last, input.who())
+                || CoachToolPeriods.omits(dated, subject, input, linkId != null)) return clarify(AMBIGUOUS, input.subjects());
+            When period = input.period() != null ? input.period() : tools.getFirst().period();
             if (period == null) period = subject.usual();
-            if (!subject.allows(period) || !distinct.add(new CoachIntentPlanner.Tool(subject, period))
-                || !CoachGrounding.period(terms, period, input, tools.size() > 1, lastPeriod, subject)) {
+            if (!subject.allows(period) || !CoachGrounding.period(terms, period, input, false, lastPeriod, subject)) {
+                return clarify(CoachIntent.Block.PERIOD.message, asked);
+            }
+            steps = List.of(new CoachToolPeriods.Step(subject, period, input.who()));
+        } else {
+            var plan = CoachToolPeriods.plan(dated, LocalDate.now(ZoneId.of("Asia/Seoul")), tools, input, last, lastPeriod,
+                linkId != null);
+            if (plan.refusal() == CoachToolPeriods.Refusal.PERIOD) return clarify(CoachIntent.Block.PERIOD.message, asked);
+            if (plan.refusal() != null || plan.steps().stream().anyMatch(
+                step -> !CoachGrounding.permits(grounded, step.subject(), last, step.who()))) {
+                return clarify(AMBIGUOUS, input.subjects());
+            }
+            steps = plan.steps();
+        }
+        var requests = new java.util.ArrayList<Supplier<CoachAskResponse>>();
+        var distinct = new java.util.HashSet<CoachIntentPlanner.Tool>();
+        for (var step : steps) {
+            var subject = step.subject();
+            var period = step.period();
+            if (!subject.allows(period) || !distinct.add(new CoachIntentPlanner.Tool(subject, period))) {
                 return clarify(CoachIntent.Block.PERIOD.message, List.of(subject));
             }
             var ranking = subject instanceof Ranking r ? r : null;
             var intent = new CoachIntent(subject instanceof Topic t ? List.of(t) : List.of(), false,
-                input.concepts(), period, input.who(), false, null, ranking);
+                input.concepts(), period, step.who(), false, null, ranking);
             if (subject instanceof Topic topic) {
                 if (needsMember(topic, intent.who(), linkId)) return clarify(NO_MEMBER, List.of(topic));
                 if (period == Period.NEXT_WEEK && !topic.future()) return clarify(NOT_YET, List.of(topic));
@@ -264,11 +309,30 @@ public class CoachAskService {
         // Re-read each independently permissioned part after the others. Never return stale content on change.
         if (parts.size() > 1 && !parts.equals(requests.stream().map(Supplier::get).toList())) throw notFound();
         if (!party.equals(enter(userId, linkId, null))) throw notFound();
+        if (firstEnabled && parts.size() > 1) {
+            for (var part : parts) {
+                if (!"AI".equals(part.mode()) && !"LOCAL".equals(part.mode())) return part;
+            }
+            var fallback = CoachTemplate.compose(template, parts);
+            if (composition == null) return fallback;
+            var rendered = composition.render(template, parts, fallback);
+            if (!parts.equals(requests.stream().map(Supplier::get).toList())
+                || !party.equals(enter(userId, linkId, null))) throw notFound();
+            return rendered;
+        }
         var end = parts.getLast();
-        return new CoachAskResponse(parts.stream().map(CoachAskResponse::answer)
-                .collect(java.util.stream.Collectors.joining("\n\n")), end.topic(), end.period(), Mode.AI.name(),
-            parts.stream().flatMap(part -> part.sources().stream()).distinct().toList(),
-            parts.stream().flatMap(part -> part.rows().stream()).toList(), end.suggestions());
+        var answers = new java.util.ArrayList<String>();
+        var rows = new java.util.ArrayList<Row>();
+        boolean dates = steps.stream().filter(step -> step.subject() != Topic.PT_BALANCE).count() > 1;
+        for (int i = 0; i < parts.size(); i++) {
+            var part = parts.get(i);
+            String title = parts.size() == 1 ? null : CoachToolPeriods.title(steps.get(i), linkId != null);
+            // 기간이 있는 답이 둘 이상이거나, 값 없이 못 읽었다고만 한 답이면 무엇의 언제 답인지 앞에 적는다.
+            answers.add(title != null && (dates || part.rows().isEmpty()) ? "[" + title + "] " + part.answer() : part.answer());
+            for (Row row : part.rows()) rows.add(title == null ? row : new Row(title + " · " + row.label(), row.value()));
+        }
+        return new CoachAskResponse(String.join("\n\n", answers), end.topic(), end.period(), Mode.AI.name(),
+            parts.stream().flatMap(part -> part.sources().stream()).distinct().toList(), List.copyOf(rows), end.suggestions());
     }
 
     private Topic plan(CoachIntent intent) {
