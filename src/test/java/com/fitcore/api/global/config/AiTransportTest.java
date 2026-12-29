@@ -20,6 +20,7 @@ import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.domain.trainer.paid.PaidAiRoute;
 import com.fitcore.api.infrastructure.ai.client.AiClient;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
+import com.fitcore.api.infrastructure.ai.dto.RoutineContext;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 import com.fitcore.api.infrastructure.ai.fallback.AiFailureClassifier;
 
@@ -64,7 +65,8 @@ class AiTransportTest {
                     .andExpect(header("X-Fitcore-Max-Output", "4096"))
                     .andExpect(content().json("""
                         {"userId":"sample","timeAvailableMin":30,"equipment":["BARBELL"],
-                         "painAreas":[],"domsData":{},"targetMuscles":["chest"]}
+                         "painAreas":[],"domsData":{},"targetMuscles":["chest"],
+                         "routineContext":{"version":1,"actorId":"sample","profile":null,"recentSets":[]}}
                         """))
                     .andRespond(withSuccess("""
                         {"routineDraftId":"sample","generationStatus":"success","statusReasonCode":"none",
@@ -75,7 +77,8 @@ class AiTransportTest {
                          "setType":"working","targetReps":10,"targetWeightKg":null,"targetRir":null,"targetRestSec":90}]}]}
                         """, MediaType.APPLICATION_JSON).headers(receipt));
                 var result = new AiClient(builder.build()).generateRoutine(AiRoutineRequest.builder().userId("sample")
-                    .timeAvailableMin(30).targetMuscles(List.of("chest")).equipment(List.of("BARBELL")).build());
+                    .timeAvailableMin(30).targetMuscles(List.of("chest")).equipment(List.of("BARBELL")).build(),
+                    new RoutineContext("sample", null, List.of()));
                 assertThat(result.getIsFallback()).isFalse();
                 assertThat(result.getRoutineBlocks().getFirst().getPrescription().getFirst().getTargetRir()).isEqualTo(2);
                 server.verify();

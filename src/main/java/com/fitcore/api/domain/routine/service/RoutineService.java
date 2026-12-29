@@ -52,6 +52,7 @@ import com.fitcore.api.global.error.exception.BusinessException;
 import com.fitcore.api.infrastructure.ai.client.AiClient;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineRequest;
 import com.fitcore.api.infrastructure.ai.dto.AiRoutineResponse;
+import com.fitcore.api.infrastructure.ai.dto.RoutineContext;
 import com.fitcore.api.infrastructure.ai.enums.GenerationStatus;
 import com.fitcore.api.infrastructure.ai.enums.StatusReasonCode;
 import com.fitcore.api.infrastructure.ai.fallback.AiFailureClassifier;
@@ -69,6 +70,7 @@ public class RoutineService {
     private final AiQualityHook quality;
     private final UserComponent userComponent;
     private final ExerciseTierRepository exerciseTierRepository;
+    private final RoutineContextReader routineContexts;
 
     // Do not hold a database connection while waiting for the model. Repository saves
     // run in their own transaction and a failed write must never trigger a second save.
@@ -118,11 +120,18 @@ public class RoutineService {
     }
 
     private AiRoutineResponse requestRoutine(AiRoutineRequest aiRequest, Optional<UserProfileEntity> profile) {
+        // Read before the try and before the call: a failed query must not become a fallback routine or use up
+        // the caller's quota. The context is only sent; it never enters the snapshots or the response.
+        RoutineContext context = null;
+        if (!JwtFilter.DEMO_USER_ID.equals(securityUtils.getCurrentUserId())) {
+            context = routineContexts.forCurrentUser();
+            aiRequest.setUserId(context.actorId());
+        }
         long started = System.nanoTime();
         AiRoutineResponse result = null;
         StatusReasonCode reason = StatusReasonCode.ai_schema_mismatch;
         try {
-            result = aiClient.generateRoutine(aiRequest);
+            result = aiClient.generateRoutine(aiRequest, context);
         } catch (PaidAiException e) {
             throw e; // 승인·한도 거부는 AI 장애가 아니므로 기본 루틴으로 바꾸지 않는다.
         } catch (RuntimeException e) {

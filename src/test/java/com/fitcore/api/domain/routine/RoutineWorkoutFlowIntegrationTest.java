@@ -83,7 +83,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @Test
     void legacyPreviewBindsAuthenticatedUserAndValidatesUpstreamFallback() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("owner");
-        when(aiClient.generateRoutine(any())).thenThrow(new RuntimeException("timeout"));
+        when(aiClient.generateRoutine(any(), any())).thenThrow(new RuntimeException("timeout"));
         mockMvc.perform(post("/api/ai/generate-routine").contentType(MediaType.APPLICATION_JSON).content("""
             {"userId":"other","user_id":"other","timeAvailableMin":45,"targetMuscles":["chest"],
              "equipment":["BODYWEIGHT"],"painAreas":[],"domsData":{}}
@@ -92,7 +92,7 @@ class RoutineWorkoutFlowIntegrationTest {
             .andExpect(jsonPath("$.generationStatus").value("failed"))
             .andExpect(jsonPath("$.statusReasonCode").value("emptyCandidate"));
         var captor = ArgumentCaptor.forClass(AiRoutineRequest.class);
-        verify(aiClient).generateRoutine(captor.capture());
+        verify(aiClient).generateRoutine(captor.capture(), any());
         verify(quality).recordCall(eq("owner"), eq(AiFeature.ROUTINE), eq(GenerationStatus.failed),
             eq(StatusReasonCode.emptyCandidate), anyLong());
         Assertions.assertThat(captor.getValue().getUserId()).isEqualTo("owner");
@@ -101,7 +101,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @Test
     void generateFinalizeWorkoutFlowPersistsThroughPublicContract() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
-        when(aiClient.generateRoutine(any())).thenReturn(successAiResponse());
+        when(aiClient.generateRoutine(any(), any())).thenReturn(successAiResponse());
 
         String generateResponse = mockMvc.perform(post("/api/routines/generate")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -126,7 +126,7 @@ class RoutineWorkoutFlowIntegrationTest {
             .getContentAsString();
 
         ArgumentCaptor<AiRoutineRequest> aiRequestCaptor = ArgumentCaptor.forClass(AiRoutineRequest.class);
-        verify(aiClient).generateRoutine(aiRequestCaptor.capture());
+        verify(aiClient).generateRoutine(aiRequestCaptor.capture(), any());
         Assertions.assertThat(aiRequestCaptor.getValue().getTargetMuscles())
             .containsExactly("chest", "triceps");
 
@@ -229,7 +229,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @Test
     void aiFailureFallbackUsesSpreadsheetSlugs() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
-        when(aiClient.generateRoutine(any())).thenThrow(new RuntimeException("timeout"));
+        when(aiClient.generateRoutine(any(), any())).thenThrow(new RuntimeException("timeout"));
 
         mockMvc.perform(post("/api/routines/generate")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -313,7 +313,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @Test
     void missingEquipmentIsAnEmptyListAndDatedDomsSurvivePersistence() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
-        when(aiClient.generateRoutine(any())).thenReturn(successAiResponse());
+        when(aiClient.generateRoutine(any(), any())).thenReturn(successAiResponse());
         var result = generate("""
             ,"currentDoms":[{"bodyPart":"chest","level":"mild","recordedAt":"2026-05-18"}]
             """).andExpect(status().isOk()).andReturn().getResponse();
@@ -327,13 +327,13 @@ class RoutineWorkoutFlowIntegrationTest {
     @Test
     void demoCannotReuseSharedProfileOrPersistSensitiveDraft() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("demo-user-001");
-        when(aiClient.generateRoutine(any())).thenReturn(successAiResponse());
+        when(aiClient.generateRoutine(any(), any())).thenReturn(successAiResponse());
         var result = generate("").andExpect(status().isOk()).andExpect(jsonPath("$.routineDraftId").isNotEmpty())
             .andReturn().getResponse();
         var id = objectMapper.readTree(result.getContentAsByteArray()).path("routineDraftId").asText();
         Assertions.assertThat(drafts.existsById(id)).isFalse();
         var captor = ArgumentCaptor.forClass(AiRoutineRequest.class);
-        verify(aiClient).generateRoutine(captor.capture());
+        verify(aiClient).generateRoutine(captor.capture(), any());
         Assertions.assertThat(captor.getValue().getUserId()).isNull();
         Assertions.assertThat(captor.getValue().getPreferredExerciseIds()).isEmpty();
     }
@@ -357,7 +357,7 @@ class RoutineWorkoutFlowIntegrationTest {
     })
     void noSafeCatalogEntryCannotBeBypassedByTemplate(String extras) throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
-        when(aiClient.generateRoutine(any())).thenThrow(new RuntimeException("timeout"));
+        when(aiClient.generateRoutine(any(), any())).thenThrow(new RuntimeException("timeout"));
         generate(extras).andExpect(status().isOk())
             .andExpect(jsonPath("$.generationStatus").value("failed"))
             .andExpect(jsonPath("$.statusReasonCode").value("emptyCandidate"))
@@ -380,7 +380,7 @@ class RoutineWorkoutFlowIntegrationTest {
             case "rir" -> ai.getRoutineBlocks().getFirst().getPrescription().getFirst().setTargetRir(11);
             case "null" -> ai = null;
         }
-        when(aiClient.generateRoutine(any())).thenReturn(ai);
+        when(aiClient.generateRoutine(any(), any())).thenReturn(ai);
         generate(",\"unavailableEquipment\":[\"BARBELL\"]").andExpect(status().isOk())
             .andExpect(jsonPath("$.generationStatus").value("fallback"))
             .andExpect(jsonPath("$.statusReasonCode").value("ai_schema_mismatch"))
@@ -468,7 +468,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @Test
     void catalogFallbackDoesNotRepeatTheSameNamedExercise() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
-        when(aiClient.generateRoutine(any())).thenThrow(new RuntimeException("timeout"));
+        when(aiClient.generateRoutine(any(), any())).thenThrow(new RuntimeException("timeout"));
         var response = generate("").andExpect(status().isOk()).andReturn().getResponse();
         var names = objectMapper.readTree(response.getContentAsByteArray()).path("routineBlocks")
             .findValuesAsText("exerciseName");
@@ -479,7 +479,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @ValueSource(strings = {"어깨", "shoulders", "팔꿈치", "wrist"})
     void jointPainAliasesAreEnforcedEvenWhenTheModelIsOffline(String area) throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
-        when(aiClient.generateRoutine(any())).thenThrow(new RuntimeException("timeout"));
+        when(aiClient.generateRoutine(any(), any())).thenThrow(new RuntimeException("timeout"));
         generate(",\"currentPainAreas\":[\"" + area + "\"]").andExpect(status().isOk())
             .andExpect(jsonPath("$.generationStatus").value("failed"))
             .andExpect(jsonPath("$.statusReasonCode").value("emptyCandidate"));
@@ -490,7 +490,7 @@ class RoutineWorkoutFlowIntegrationTest {
         when(securityUtils.getCurrentUserId()).thenReturn("member-001");
         var result = successAiResponse();
         result.getRoutineBlocks().getFirst().setExerciseId("47");
-        when(aiClient.generateRoutine(any())).thenReturn(result);
+        when(aiClient.generateRoutine(any(), any())).thenReturn(result);
         generate(",\"currentPainAreas\":[\"forearm\"]").andExpect(status().isOk())
             .andExpect(jsonPath("$.statusReasonCode").value("emptyCandidate"));
     }
@@ -505,7 +505,7 @@ class RoutineWorkoutFlowIntegrationTest {
     @EnabledIf("hasWorkspaceExamples")
     void workspaceGoldenFlowMatchesAdapterAndHiddenWrite() throws Exception {
         when(securityUtils.getCurrentUserId()).thenReturn("user-demo-001");
-        when(aiClient.generateRoutine(any())).thenReturn(objectMapper.readValue(
+        when(aiClient.generateRoutine(any(), any())).thenReturn(objectMapper.readValue(
             GOLDEN.resolve("generate.response.success.golden.json").toFile(), AiRoutineResponse.class));
 
         var response = mockMvc.perform(post("/api/routines/generate").contentType(MediaType.APPLICATION_JSON)
@@ -513,7 +513,7 @@ class RoutineWorkoutFlowIntegrationTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.generationStatus").value("success"))
             .andExpect(jsonPath("$.isFallback").value(false)).andReturn().getResponse();
         var captor = ArgumentCaptor.forClass(AiRoutineRequest.class);
-        verify(aiClient).generateRoutine(captor.capture());
+        verify(aiClient).generateRoutine(captor.capture(), any());
         JsonNode adapter = objectMapper.valueToTree(captor.getValue());
         Assertions.assertThat(adapter).isEqualTo(objectMapper.readTree(GOLDEN.resolve("ai-adapter.request.golden.json").toFile()));
         String draftId = objectMapper.readTree(response.getContentAsByteArray()).path("routineDraftId").asText();

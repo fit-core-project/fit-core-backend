@@ -330,13 +330,13 @@ class PaidAiPreflightTest {
         AiRoutineRequest request = AiRoutineRequest.builder().timeAvailableMin(30).build();
         refuse(Refusal.FORBIDDEN, Route.GENERATE_ROUTINE);
 
-        assertThatThrownBy(() -> aiClient.generateRoutine(request)).isInstanceOfSatisfying(PaidAiException.class,
+        assertThatThrownBy(() -> aiClient.generateRoutine(request, null)).isInstanceOfSatisfying(PaidAiException.class,
             e -> assertThat(e.getCode()).isEqualTo("AI_NOT_READY"));
         assertThat(lines()).containsExactly(ASK);
         assertNothingWasSpentOrRecorded();
 
         readinessStatus = 200;
-        aiClient.generateRoutine(request);
+        aiClient.generateRoutine(request, null);
         assertThat(lines()).containsExactly(ASK, ASK, "POST /api/ai/generate-routine");
     }
 

@@ -485,12 +485,12 @@ class PaidAiIntegrationTest {
     @Test
     void callsThatSkipTheRoutesAreStillStoppedAtTheTransport() {
         AiRoutineRequest request = AiRoutineRequest.builder().timeAvailableMin(30).build();
-        assertThatThrownBy(() -> aiClient.generateRoutine(request)).isInstanceOf(PaidAiException.class);
+        assertThatThrownBy(() -> aiClient.generateRoutine(request, null)).isInstanceOf(PaidAiException.class);
 
         // 로컬 데모 관리자와 같은 인증 정보
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
             JwtFilter.DEMO_USER_ID, null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
-        assertThatThrownBy(() -> aiClient.generateRoutine(request)).isInstanceOf(PaidAiException.class);
+        assertThatThrownBy(() -> aiClient.generateRoutine(request, null)).isInstanceOf(PaidAiException.class);
 
         assertNothingSentOrCounted();
     }
