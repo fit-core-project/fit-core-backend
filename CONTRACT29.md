@@ -185,3 +185,6 @@ routes outside `/api/admin/**` and `/api/v1/admin/**`, which `SecurityConfig` cl
    deploy those together with or before this one.
 3. **`JWT_SECRET`:** authenticator secrets are encrypted with a key derived from it. Changing it means inviting delegates again.
 4. **Not wired on purpose:** `OPERATOR` opens nothing until a module asks `operatorGuard`.
+5. **Merging:** the existing files changed are `PrincipalDetails` and `TokenProvider` (the login's ID, also on refreshed
+   tokens), `WithdrawnUserDataPurger` and `OwnerLinkStore` (the new tables). `SandboxResetCoverageTest` and
+   `OwnerLinkFlowTest` list every table, so another module that adds one edits the same lists.
