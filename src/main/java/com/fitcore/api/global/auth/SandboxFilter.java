@@ -44,7 +44,7 @@ public class SandboxFilter extends OncePerRequestFilter {
     /** 회원과 트레이너가 쓰는 경로 전부. 여기 없는 경로는 새로 생겨도 막혀 있다. 탈퇴, 로그인 연결, 관리자 경로는 넣지 않는다. */
     private static final List<PathPatternRequestMatcher> ALLOWED = Stream.concat(
         Stream.of("/api/diet-logs/**", "/api/nutrition-targets/**", "/api/programs/**", "/api/routines/**",
-                "/api/workouts/**", "/api/ai/**", "/api/trainer/**")
+                "/api/workouts/**", "/api/ai/**", "/api/trainer/**", "/api/weight/**")
             .map(PathPatternRequestMatcher::pathPattern),
         Stream.of(
             PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/api/profile/me"),

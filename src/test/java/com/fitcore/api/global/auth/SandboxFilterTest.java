@@ -5,14 +5,20 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.DispatcherType;
 
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -22,6 +28,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
+import com.fitcore.api.domain.trainer.sandbox.SandboxException;
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.infrastructure.ai.AiRequestLimiter;
@@ -55,6 +62,72 @@ class SandboxFilterTest {
         }
     }
 
+    /** Every weight endpoint of the contract, as each persona. The handler must only ever see the synthetic account. */
+    @ParameterizedTest
+    @CsvSource({
+        "GET, equipment", "POST, equipment", "PUT, equipment/e1", "POST, equipment/e1/select", "DELETE, equipment/e1",
+        "GET, members/m1/equipment", "GET, sharing", "PUT, sharing", "GET, prescriptions",
+        "GET, members/m1/prescriptions", "PUT, members/m1/prescriptions/47", "DELETE, members/m1/prescriptions/47",
+        "GET, members/m1/feedback", "GET, analytics-consent", "PUT, analytics-consent", "GET, analytics",
+        "POST, feedback", "GET, feedback", "POST, recommend"
+    })
+    void weightRoutesRunAsTheChosenPersonaAndNeverAsTheOwner(String method, String path) throws Exception {
+        for (SandboxPersona key : SandboxPersona.values()) {
+            when(sandbox.requireOwner(any())).thenReturn("owner");
+            when(sandbox.principal("owner", key)).thenReturn(persona(key.name()));
+
+            Outcome outcome = send(method, "/api/weight/" + path, key.name());
+
+            assertThat(outcome.user()).as(key.name()).isEqualTo(key.name());
+            assertThat(outcome.response().getHeader(SandboxFilter.HEADER)).isEqualTo(key.name());
+        }
+    }
+
+    /** Opening one prefix must not open its neighbours or an administration route with the same word in it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/weights", "/api/weight-admin/equipment", "/api/weightless", "/api/Weight/equipment",
+        "/api/admin/weight/equipment", "/api/v1/weight/equipment", "/api/dev/weight/equipment", "/weight/equipment"})
+    void routesThatOnlyLookLikeWeightStayClosed(String path) throws Exception {
+        when(sandbox.requireOwner(any())).thenReturn("owner");
+        when(sandbox.principal(anyString(), any())).thenReturn(persona("member"));
+
+        expectRefused(send("GET", path, SandboxPersona.MEMBER_1.name()), 403, "SANDBOX_ROUTE_BLOCKED");
+
+        verify(sandbox, never()).principal(anyString(), any());
+    }
+
+    @Test
+    void aWeightRequestThatCannotBeAPersonaIsRefusedInsteadOfRunningAsTheCaller() throws Exception {
+        String path = "/api/weight/equipment";
+        when(sandbox.requireOwner(any())).thenThrow(SandboxException.ownerOnly());
+        expectRefused(send("POST", path, SandboxPersona.MEMBER_1.name()), 403, "SANDBOX_OWNER_ONLY");
+
+        SandboxFilterTest owned = new SandboxFilterTest();
+        when(owned.sandbox.requireOwner(any())).thenReturn("owner");
+        for (String value : new String[] {"", "member_1", "TRAINER,MEMBER_1", "OWNER", UUID.randomUUID().toString()}) {
+            expectRefused(owned.send("POST", path, value), 400, "SANDBOX_HEADER_INVALID");
+        }
+        expectRefused(owned.send("POST", path, "MEMBER_1", "MEMBER_2"), 400, "SANDBOX_HEADER_INVALID");
+        verify(owned.sandbox, never()).principal(anyString(), any());
+    }
+
+    /** Without the header nothing about a normal weight request changes, and without a login no persona is looked up. */
+    @Test
+    void theWeightRouteGrantsNothingOutsideTheSandbox() throws Exception {
+        assertThat(send("GET", "/api/weight/equipment").user()).isEqualTo("caller");
+
+        SecurityContextHolder.clearContext();
+        var request = new MockHttpServletRequest("GET", "/api/weight/equipment");
+        request.addHeader(SandboxFilter.HEADER, SandboxPersona.MEMBER_1.name());
+        var seen = new AtomicReference<Authentication>();
+        filter.doFilter(request, new MockHttpServletResponse(),
+            (req, res) -> seen.set(SecurityContextHolder.getContext().getAuthentication()));
+
+        assertThat(seen.get()).isNull();
+        verify(sandbox, never()).requireOwner(any());
+        verify(sandbox, never()).principal(anyString(), any());
+    }
+
     @Test
     void everyPersonaHasItsOwnPerMinuteLimitAndOnlyTheVerifiedOwnerHasNone() throws Exception {
         TrainerAccess access = mock(TrainerAccess.class);
@@ -85,6 +158,32 @@ class SandboxFilterTest {
         signIn(persona("member"));
         assertThat(SandboxPrincipal.payer("member")).isEqualTo("owner");
         assertThat(SandboxPrincipal.active()).isTrue();
+    }
+
+    /** @param user who the rest of the chain saw, or null when the filter stopped the request */
+    private record Outcome(String user, MockHttpServletResponse response) {
+    }
+
+    private Outcome send(String method, String path, String... header) throws Exception {
+        signIn(new PrincipalDetails(user("caller")));
+        var request = new MockHttpServletRequest(method, path);
+        for (String value : header) {
+            request.addHeader(SandboxFilter.HEADER, value);
+        }
+        var response = new MockHttpServletResponse();
+        var seen = new AtomicReference<String>();
+        filter.doFilter(request, response, (req, res) -> seen.set(
+            ((PrincipalDetails) SecurityContextHolder.getContext().getAuthentication().getPrincipal())
+                .getUser().getUserId()));
+        return new Outcome(seen.get(), response);
+    }
+
+    private static void expectRefused(Outcome outcome, int status, String code) throws Exception {
+        assertThat(outcome.user()).as("The request must stop at the filter").isNull();
+        assertThat(outcome.response().getStatus()).isEqualTo(status);
+        assertThat(outcome.response().getContentAsString()).contains("\"" + code + "\"");
+        assertThat(outcome.response().getHeader(SandboxFilter.HEADER)).isNull();
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).as("No login is left behind").isNull();
     }
 
     private static boolean allowed(AiRequestLimiter limiter, PrincipalDetails caller) throws Exception {
