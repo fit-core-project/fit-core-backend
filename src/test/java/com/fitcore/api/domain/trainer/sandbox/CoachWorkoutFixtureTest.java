@@ -186,7 +186,7 @@ class CoachWorkoutFixtureTest {
         seeded(4, 5);
         asCoach();
         CoachToolResult answer = roster.answer(trainerId, null, "INACTIVE", "LAST_14_DAYS");
-        assertThat(answer.answer()).contains("모두 없는 회원은 2명이에요").doesNotContain("확인할 수 없는 회원");
+        assertThat(answer.answer()).contains("모두 없는 회원은 2명이에요").contains("확인할 수 없는 회원 8명");
         assertThat(answer.rows()).hasSize(3);
     }
 
@@ -195,7 +195,7 @@ class CoachWorkoutFixtureTest {
         seeded(3, 6);
         asCoach();
         assertThat(roster.answer(trainerId, null, "INACTIVE", "LAST_14_DAYS").answer())
-            .contains("모두 없는 회원은 0명이에요").doesNotContain("확인할 수 없는 회원");
+            .contains("모두 없는 회원은 0명이에요").contains("확인할 수 없는 회원 8명");
     }
 
     /** 기록은 있지만 동의도 공유도 없다. 트레이너에게는 없는 것과 똑같이 보인다. */
@@ -213,7 +213,7 @@ class CoachWorkoutFixtureTest {
             assertThat(shares.received(trainerId, member.linkId())).isEmpty();
         }
         assertThat(roster.answer(trainerId, null, "INACTIVE", "LAST_14_DAYS").answer())
-            .contains("회원은 0명이에요", "확인할 수 없는 회원 2명");
+            .contains("회원은 0명이에요", "확인할 수 없는 회원 10명");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_shares s JOIN trainer_share_consents c"
             + " ON c.consent_id = s.consent_id WHERE c.trainer_id = ?", Integer.class, trainerId)).isZero();
         for (int i = 0; i < 2; i++) {
