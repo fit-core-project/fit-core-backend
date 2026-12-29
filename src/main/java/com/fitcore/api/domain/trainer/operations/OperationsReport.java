@@ -134,8 +134,9 @@ public record OperationsReport(
     }
 
     /**
-     * 실제 계정만 센다. activeMemberships 는 정원과 같은 기준의 활성 연결 수라 트레이너 둘과 이어진 회원은 두 번 센다.
-     * membersWithMultipleLinks 는 회원당 연결 하나를 고유키로 강제하기 전에 0 이어야 한다.
+     * 실제 계정만 세고 중지한 연결은 어디에도 넣지 않는다. activeMemberships 는 정원과 같은 기준의 활성 연결 수라 트레이너 둘과
+     * 이어진 회원은 두 번 센다. membersWithMultipleLinks 는 중지하지 않은 연결이 둘 이상인 회원 수다. 중지한 연결도 행은 열려
+     * 있으므로, 0 이라고 회원당 연결 하나를 고유키로 강제할 수 있다는 뜻은 아니다.
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Membership(OperationsLevel level, Integer activeTrainers, Integer activeMemberships,
@@ -146,7 +147,7 @@ public record OperationsReport(
         }
     }
 
-    /** 지금 유예 없이 SERVICE 안내문 버전을 올리면 끝나는 연결 수와, 이미 예전 버전에 머문 회원 수. */
+    /** 지금 유예 없이 SERVICE 안내문 버전을 올리면 끝나는 활성 연결 수(중지한 연결은 빼고)와, 이미 예전 버전에 머문 회원 수. */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record ConsentRevision(OperationsLevel level, String noticeVersion, Integer affectedMemberships,
                                   Integer outdatedConsents) {

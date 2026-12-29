@@ -43,6 +43,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.account.AccountAuditAction;
 import com.fitcore.api.domain.trainer.account.OperatorGuard;
+import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
@@ -76,6 +77,8 @@ class OperationsApiTest {
     private TokenProvider tokenProvider;
     @Autowired
     private UserRepository users;
+    @Autowired
+    private TrainerMemberships memberships;
     /** 따로 허용하지 않으면 false 다. 소유자는 OperatorGuard 없이도 통과해야 한다. */
     @MockitoBean
     private OperatorGuard operatorGuard;
@@ -296,6 +299,75 @@ class OperationsApiTest {
         assertThat(body).doesNotContain(personal).doesNotContain("@").doesNotContainIgnoringCase("usd");
     }
 
+    /** V38 전부터 트레이너가 둘인 회원. 중지한 연결은 어느 수에도 없고, 다시 시작하면 모두 돌아온다. */
+    @Test
+    void pausedLinksAreLeftOutOfEveryCount() throws Exception {
+        Login member = consented(ConsentPurpose.SERVICE.version());
+        Login first = login("TRAINER", subject());
+        Login second = login("TRAINER", subject());
+        for (Login trainer : List.of(first, second)) {
+            capacity(trainer, 1);
+            approve(trainer, member);
+        }
+        expectLinks(2, 1);
+
+        pause(first);
+        expectLinks(1, 0);
+        pause(second);
+        expectLinks(0, 0);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links WHERE active_marker = 1", Integer.class))
+            .as("Paused links stay open").isEqualTo(2);
+
+        jdbc.update("UPDATE trainer_links SET paused_at = NULL");
+        expectLinks(2, 1);
+    }
+
+    /** 활성 조건을 하나씩만 어긋나게 한 연결. 정원 조회가 세지 않는 것은 지표도 세지 않아야 한다. */
+    @Test
+    void theCountsMatchTheCapacityOfEveryTrainer() throws Exception {
+        List<String> endings = List.of(
+            "UPDATE trainer_links SET paused_at = CURRENT_TIMESTAMP WHERE member_id = ?",
+            "UPDATE trainer_links SET active_marker = NULL WHERE member_id = ?",
+            "UPDATE trainer_links SET revoked_at = CURRENT_TIMESTAMP WHERE member_id = ?",
+            "UPDATE trainer_links SET trainer_epoch = 1 WHERE member_id = ?",
+            "UPDATE trainer_links SET member_epoch = 1 WHERE member_id = ?",
+            "UPDATE trainer_memberships SET status = 'RELEASED', open_marker = NULL WHERE member_id = ?",
+            "UPDATE user_profiles SET access_epoch = 1 WHERE user_id = ?",
+            "UPDATE user_profiles SET access_epoch = 1"
+                + " WHERE user_id = (SELECT trainer_id FROM trainer_links WHERE member_id = ?)",
+            "UPDATE user_profiles SET status = 'BANNED' WHERE user_id = ?",
+            "UPDATE user_profiles SET is_deleted = 1 WHERE user_id = ?",
+            "UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?",
+            "UPDATE trainer_privacy_consents SET purpose = 'SENSITIVE' WHERE user_id = ?",
+            "UPDATE trainer_privacy_consents SET granted = 0 WHERE user_id = ?",
+            "UPDATE trainer_privacy_consents SET notice_version = '2026-01-01.1' WHERE user_id = ?",
+            "UPDATE trainer_privacy_consents SET access_epoch = 1 WHERE user_id = ?");
+        for (String ending : endings) {
+            Login trainer = login("TRAINER", subject());
+            capacity(trainer, 1);
+            Login member = consented(ConsentPurpose.SERVICE.version());
+            approve(trainer, member);
+            assertThat(memberships.capacity(trainer.userId()).activeCount()).as("before: " + ending).isOne();
+            assertThat(jdbc.update(ending, member.userId())).as(ending).isOne();
+            assertThat(memberships.capacity(trainer.userId()).activeCount()).as("after: " + ending).isZero();
+        }
+        Login full = login("TRAINER", subject());
+        capacity(full, 2);
+        Login unset = login("TRAINER", subject());
+        for (Login trainer : List.of(full, full, unset)) {
+            approve(trainer, consented(ConsentPurpose.SERVICE.version()));
+        }
+        assertThat(memberships.capacity(full.userId()).remaining()).isZero();
+        assertThat(memberships.capacity(unset.userId()).activeCount()).isOne();
+
+        read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.membership.activeTrainers").value(endings.size() + 2))
+            .andExpect(jsonPath("$.membership.activeMemberships").value(3))
+            .andExpect(jsonPath("$.membership.trainersAtCapacity").value(1))
+            .andExpect(jsonPath("$.membership.trainersWithoutCapacity").value(1))
+            .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(3));
+    }
+
     /** 화면 목록에 없던 역할 부여·회수도 0 건까지 모두 나오고, 정원 변경도 함께 보인다. */
     @Test
     void auditCountsCoverEveryActionInTheWindow() throws Exception {
@@ -338,9 +410,9 @@ class OperationsApiTest {
         read(owner).andExpect(jsonPath("$.backup.level").value("OK"));
     }
 
-    /** 정원 조회는 다른 빈의 트랜잭션을 거친다. 그 안의 실패도 이 항목에만 머물러야 한다. */
+    /** 활성 연결을 세지 못하면 그 수를 쓰는 두 항목만 UNKNOWN 이다. */
     @Test
-    void aFailureInsideTheMembershipModuleStaysInItsOwnSections() throws Exception {
+    void aFailureCountingMembershipsStaysInItsOwnSections() throws Exception {
         login("TRAINER", subject());
         withoutTable("trainer_member_capacities", () -> read(owner).andExpect(status().isOk())
             .andExpect(jsonPath("$.membership.level").value("UNKNOWN"))
@@ -395,6 +467,21 @@ class OperationsApiTest {
             + " active_marker, created_at) VALUES (?, ?, ?, 0, 0, 1, ?)", linkId, trainer.userId(), member.userId(),
             utc(Instant.now()));
         ApprovedLinkFixture.approve(jdbc, linkId);
+    }
+
+    private void pause(Login trainer) {
+        assertThat(jdbc.update("UPDATE trainer_links SET paused_at = ? WHERE trainer_id = ?", utc(Instant.now()),
+            trainer.userId())).isOne();
+    }
+
+    /** 트레이너 둘의 정원이 모두 1 이라 활성 연결 수가 곧 빈자리 없는 트레이너 수다. */
+    private void expectLinks(int active, int duplicated) throws Exception {
+        read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.membership.activeTrainers").value(2))
+            .andExpect(jsonPath("$.membership.activeMemberships").value(active))
+            .andExpect(jsonPath("$.membership.trainersAtCapacity").value(active))
+            .andExpect(jsonPath("$.membership.membersWithMultipleLinks").value(duplicated))
+            .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(active));
     }
 
     private void capacity(Login trainer, int maxMembers) {

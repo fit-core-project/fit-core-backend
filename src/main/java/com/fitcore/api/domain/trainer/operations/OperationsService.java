@@ -9,7 +9,6 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -27,8 +26,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.fitcore.api.domain.trainer.account.AccountAuditAction;
 import com.fitcore.api.domain.trainer.account.OperatorGuard;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
-import com.fitcore.api.domain.trainer.membership.Capacity;
-import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.trainer.operations.OperationsReport.AiSettlement;
 import com.fitcore.api.domain.trainer.operations.OperationsReport.AiUsage;
 import com.fitcore.api.domain.trainer.operations.OperationsReport.Audit;
@@ -39,6 +36,7 @@ import com.fitcore.api.domain.trainer.operations.OperationsReport.Membership;
 import com.fitcore.api.domain.trainer.operations.OperationsReport.Memory;
 import com.fitcore.api.domain.trainer.operations.OperationsReport.RestoreDrill;
 import com.fitcore.api.domain.trainer.operations.OperationsStore.Kind;
+import com.fitcore.api.domain.trainer.operations.OperationsStore.Seats;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.global.auth.SandboxPrincipal;
@@ -58,7 +56,6 @@ class OperationsService {
 
     private final TrainerAccess trainerAccess;
     private final ObjectProvider<OperatorGuard> operatorGuard;
-    private final TrainerMemberships memberships;
     private final OperationsStore store;
     private final MemoryGauge memory;
     private final TransactionTemplate snapshot;
@@ -67,19 +64,16 @@ class OperationsService {
 
     @Autowired
     OperationsService(TrainerAccess trainerAccess, ObjectProvider<OperatorGuard> operatorGuard,
-                      TrainerMemberships memberships, OperationsStore store, MemoryGauge memory,
-                      PlatformTransactionManager transactionManager,
+                      OperationsStore store, MemoryGauge memory, PlatformTransactionManager transactionManager,
                       @Value("${ai.paid.global-per-day:0}") int globalPerDay) {
-        this(trainerAccess, operatorGuard, memberships, store, memory, transactionManager, globalPerDay,
-            Clock.systemUTC());
+        this(trainerAccess, operatorGuard, store, memory, transactionManager, globalPerDay, Clock.systemUTC());
     }
 
     OperationsService(TrainerAccess trainerAccess, ObjectProvider<OperatorGuard> operatorGuard,
-                      TrainerMemberships memberships, OperationsStore store, MemoryGauge memory,
-                      PlatformTransactionManager transactionManager, int globalPerDay, Clock clock) {
+                      OperationsStore store, MemoryGauge memory, PlatformTransactionManager transactionManager,
+                      int globalPerDay, Clock clock) {
         this.trainerAccess = trainerAccess;
         this.operatorGuard = operatorGuard;
-        this.memberships = memberships;
         this.store = store;
         this.memory = memory;
         this.snapshot = new TransactionTemplate(transactionManager);
@@ -142,29 +136,13 @@ class OperationsService {
         return guard != null && guard.allowed(actorId);
     }
 
-    /**
-     * 활성 연결의 기준은 TrainerMemberships 하나뿐이다. 여기에 조건을 옮겨 적으면 기준이 바뀔 때 정원과 다른 수가 나온다.
-     * 그래서 트레이너마다 따로 묻는다.
-     */
     private Membership membership() {
-        List<String> trainerIds = store.activeTrainerIds();
-        int active = 0;
-        int full = 0;
-        int unset = 0;
-        for (String trainerId : trainerIds) {
-            Capacity capacity = memberships.capacity(trainerId);
-            active += capacity.activeCount();
-            if (capacity.maxMembers() == null) {
-                unset++;
-            } else if (capacity.remaining() == 0) {
-                full++;
-            }
-        }
-        return new Membership(OperationsLevel.OK, trainerIds.size(), active, full, unset,
-            store.membersWithMultipleLinks());
+        Seats seats = store.seats();
+        return new Membership(OperationsLevel.OK, seats.trainers(), seats.activeMemberships(), seats.atCapacity(),
+            seats.withoutCapacity(), store.membersWithMultipleLinks());
     }
 
-    /** 활성 연결은 모두 지금 버전의 SERVICE 동의에 기대고 있어, 유예 없이 버전을 올리면 전부 끝난다. */
+    /** 활성 연결은 모두 지금 버전의 SERVICE 동의에 기대고 있어, 유예 없이 버전을 올리면 전부 끝난다. 중지한 연결은 세지 않는다. */
     private ConsentRevision consentRevision(Membership membership) {
         String version = ConsentPurpose.SERVICE.version();
         ConsentRevision unreadable = new ConsentRevision(OperationsLevel.UNKNOWN, version, null, null);

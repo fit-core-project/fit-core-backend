@@ -24,7 +24,8 @@ class SandboxResetCoverageTest {
     private static final Set<String> CHILDREN = Set.of(
         "trainer_shares", "trainer_privacy_corrections", "trainer_coaching_schedule_days",
         "weight_feedback", "weight_trainer_prescriptions", "trainer_coach_metric_grants",
-        "trainer_sandbox_coach_fixture");
+        "trainer_sandbox_coach_fixture", "trainer_desk_series", "trainer_desk_series_lessons",
+        "trainer_desk_deliveries", "trainer_desk_notes");
     /** 초기화가 절대 지우지 않는다. */
     private static final Set<String> KEPT = Set.of(
         // 계정과 로그인, 관리 이력

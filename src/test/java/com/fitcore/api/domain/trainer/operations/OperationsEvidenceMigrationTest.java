@@ -104,15 +104,22 @@ class OperationsEvidenceMigrationTest {
         assertThat(store.lastRun(Kind.RESTORE_DRILL, notAfter)).isEmpty();
     }
 
-    /** 회원당 연결 하나를 고유키로 강제하기 전의 DB 에서만 만들 수 있는 상태라 V37 에서 확인한다. */
+    /** V38 전부터 트레이너가 둘인 회원. 중지한 연결은 active_marker 가 1 로 남아도 중복으로 세지 않는다. */
     @Test
-    void membersWithSeveralOpenLinksAreCountedOnce() {
-        assertThat(store.membersWithMultipleLinks()).isZero();
+    void membersWithSeveralLinksAreCountedOnceAndPausedLinksAreNot() {
         link("one", "member", 1);
+        link("two", "member", 1);
         link("one", "single", 1);
         link("two", "single", null);
+        migrate("51");
+        assertThat(store.membersWithMultipleLinks()).isOne();
+
+        jdbc.update("UPDATE trainer_links SET paused_at = ? WHERE trainer_id = 'two' AND member_id = 'member'", END);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links WHERE member_id = 'member'"
+            + " AND active_marker = 1", Integer.class)).isEqualTo(2);
         assertThat(store.membersWithMultipleLinks()).isZero();
-        link("two", "member", 1);
+
+        jdbc.update("UPDATE trainer_links SET paused_at = NULL");
         assertThat(store.membersWithMultipleLinks()).isOne();
     }
 

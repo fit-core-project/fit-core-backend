@@ -9,7 +9,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -18,7 +17,7 @@ import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 
-/** 운영 지표의 SQL. 조회만 있고 건수와 시각만 돌려준다. 계정 ID 는 정원을 셀 트레이너를 고를 때만 읽고 밖으로 내보내지 않는다. */
+/** 운영 지표의 SQL. 조회만 있고 건수와 시각만 돌려준다. 계정 ID 는 DB 안에서만 쓰고 읽어 오지 않는다. */
 @Component
 @RequiredArgsConstructor
 class OperationsStore {
@@ -33,6 +32,27 @@ class OperationsStore {
     /** @param oldest 기한을 넘긴 예약 중 가장 오래된 것의 시각. 없으면 null */
     record Settlement(int overdue, Instant oldest, int unknown) {
     }
+
+    /** 실제 트레이너 전체의 합계. atCapacity 는 빈자리가 없는 트레이너, withoutCapacity 는 정원을 정하지 않은 트레이너다. */
+    record Seats(int trainers, int activeMemberships, int atCapacity, int withoutCapacity) {
+    }
+
+    /**
+     * 트레이너별 활성 회원 수. 조건은 정원을 세는 MembershipStore.APPROVED 와 같아야 한다. 그쪽은 트레이너 한 명씩만 셀 수 있어
+     * 여기에 옮겨 적었으므로, 그 기준을 바꾸면 여기와 OperationsApiTest 의 비교도 함께 바꾼다.
+     */
+    private static final String ACTIVE_MEMBERS = "SELECT m.trainer_id, COUNT(DISTINCT m.member_id) AS active_members"
+        + " FROM trainer_memberships m JOIN user_profiles t ON t.user_id = m.trainer_id"
+        + " JOIN user_profiles u ON u.user_id = m.member_id JOIN trainer_links l ON l.link_id = m.link_id"
+        + " WHERE m.status = 'ACTIVE'"
+        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER' AND t.access_epoch = m.trainer_epoch"
+        + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER' AND u.access_epoch = m.member_epoch"
+        + " AND t.sandbox_owner_id IS NULL AND u.sandbox_owner_id IS NULL"
+        + " AND EXISTS (SELECT 1 FROM trainer_privacy_consents pc WHERE pc.user_id = m.member_id"
+        + " AND pc.purpose = 'SERVICE' AND pc.granted = 1 AND pc.access_epoch = m.member_epoch AND pc.notice_version = ?)"
+        + " AND l.trainer_id = m.trainer_id AND l.member_id = m.member_id AND l.active_marker = 1 AND l.revoked_at IS NULL"
+        + " AND l.trainer_epoch = m.trainer_epoch AND l.member_epoch = m.member_epoch AND l.paused_at IS NULL"
+        + " GROUP BY m.trainer_id";
 
     private final JdbcTemplate jdbc;
 
@@ -69,16 +89,24 @@ class OperationsStore {
             kind.name(), utc(notAfter)).stream().findFirst();
     }
 
-    /** 소유자 샌드박스의 합성 트레이너는 뺀다. */
-    List<String> activeTrainerIds() {
-        return jdbc.queryForList("SELECT user_id FROM user_profiles WHERE account_role = 'TRAINER'"
-            + " AND status = 'ACTIVE' AND is_deleted = 0 AND sandbox_owner_id IS NULL", String.class);
+    /** 트레이너 수와 관계없이 한 번에 센다. 소유자 샌드박스의 합성 트레이너는 뺀다. */
+    Seats seats() {
+        return jdbc.queryForObject("SELECT COUNT(*) AS trainers, COALESCE(SUM(a.active_members), 0) AS memberships,"
+                + " COUNT(CASE WHEN c.max_members <= COALESCE(a.active_members, 0) THEN 1 END) AS at_capacity,"
+                + " COUNT(CASE WHEN c.max_members IS NULL THEN 1 END) AS without_capacity"
+                + " FROM user_profiles p LEFT JOIN trainer_member_capacities c ON c.trainer_id = p.user_id"
+                + " LEFT JOIN (" + ACTIVE_MEMBERS + ") a ON a.trainer_id = p.user_id"
+                + " WHERE p.account_role = 'TRAINER' AND p.status = 'ACTIVE' AND p.is_deleted = 0"
+                + " AND p.sandbox_owner_id IS NULL",
+            (rs, row) -> new Seats(rs.getInt("trainers"), rs.getInt("memberships"), rs.getInt("at_capacity"),
+                rs.getInt("without_capacity")),
+            ConsentPurpose.SERVICE.version());
     }
 
-    /** 유효한지는 보지 않는다. 고유키는 닫지 않은 행이면 모두 거절한다. */
+    /** 중지한 연결은 active_marker 가 1 이어도 세지 않는다. 계정이나 동의가 유효한지는 보지 않는다. */
     int membersWithMultipleLinks() {
         return count("SELECT COUNT(*) FROM (SELECT member_id FROM trainer_links WHERE active_marker = 1"
-            + " GROUP BY member_id HAVING COUNT(*) > 1) duplicated");
+            + " AND paused_at IS NULL GROUP BY member_id HAVING COUNT(*) > 1) duplicated");
     }
 
     /** 안내문 버전만 아니면 지금도 유효했을 SERVICE 동의. */
