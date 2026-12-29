@@ -142,6 +142,11 @@ class CoachFirstPlanner {
      * 있는지다.
      */
     static List<String> terms(String dated, boolean continues) {
+        if (dated == null || dated.length() > 300) return List.of();
+        dated = dated.replaceAll("들어가 *있", "예정 있").replaceAll("보내는 *방법", "공유 방법")
+            .replaceAll("연결을? *끊(?:는|을) *수? *있는", "연결 철회 방법")
+            .replaceAll("하고 *(?=(?:이번|지난|다음|이달|저번|요즘|최근))", " 그리고 ")
+            .replaceAll("(?<=[가-힣])이?랑 *(?=(?:이번|지난|다음|이달|저번|요즘|최근))", " 그리고 ");
         List<String> exact = CoachLexemes.read(dated);
         if (!exact.isEmpty()) {
             if (dated.matches(".*(?:빼고\\s*있|지\\s*않|[?!.]\\s*[가-힣]).*")) {
@@ -153,7 +158,10 @@ class CoachFirstPlanner {
         var projected = project(dated, continues);
         if (!projected.isEmpty()) return projected;
         var spoken = CoachSpeech.parse(dated, continues);
-        return !spoken.isEmpty() && spoken.size() <= MAX_TERMS && spoken.stream().allMatch(w -> VOCABULARY.contains(w) || Set.of("미확인조건", "미확인수량").contains(w)) ? spoken : List.of();
+        // An isolated measurement is never a question for a model. A longer request can refer to a
+        // private criterion. It becomes a typed slot, without digits or units taken from the user.
+        if (spoken.isEmpty() && dated.strip().split("\\s+").length >= 5) spoken = CoachPrivateSlots.parse(dated);
+        return !spoken.isEmpty() && spoken.size() <= MAX_TERMS && spoken.stream().allMatch(w -> VOCABULARY.contains(w) || CoachPrivateSlots.privateTerm(w) || Set.of("미확인조건", "미확인수량").contains(w)) ? spoken : List.of();
     }
 
     /** 정해진 갈래 이름과 개수만 남긴다. */

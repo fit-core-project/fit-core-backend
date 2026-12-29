@@ -178,13 +178,14 @@ final class CoachSpeech {
             .replaceAll("(?<![가-힣])이번 *주", "이번주").replaceAll("다음 *주", "다음주")
             .replaceAll("이번 *달", "이번달").replaceAll("(?:저번|지난) *달", "지난달")
             .replaceAll("(?<![가-힣])(?:골격근|근육) *양", "근육량");
-        if (text.isBlank() || UNAVAILABLE.matcher(text).find() || CoachQuestionBoundary.outside(text)) return List.of();
+        if (text.isBlank() || !text.contains("조건") && UNAVAILABLE.matcher(text).find() || CoachQuestionBoundary.outside(text)) return List.of();
         if (!PURPOSE.matcher(text).find() && !continuation) return List.of();
         List<String> parsed = CoachFirstPlanner.project(text, continuation);
-        if (!parsed.isEmpty()) return parsed;
+        if (!parsed.isEmpty() && !text.contains("조건")) return parsed;
         List<String> words = new ArrayList<>();
         for (String word : text.split("[^a-z가-힣0-9]+")) {
             if (word.isEmpty()) continue;
+            if (CoachPrivateSlots.privateTerm(word)) { words.add(word); continue; }
             var exact = CoachLexemes.read(word);
             if (!exact.isEmpty()) { words.addAll(exact); continue; }
             if (CONNECTOR.matcher(word).matches()) { words.add("그리고"); continue; }
@@ -210,6 +211,11 @@ final class CoachSpeech {
                 if (word.endsWith("랑") || word.endsWith("와") || word.endsWith("과")) words.add("그리고");
                 if (word.endsWith("만")) words.add("만");
                 if (word.endsWith("보다")) words.add("보다");
+                continue;
+            }
+            if (word.matches("(?:날도|날은|날만|날들|며칠|일자별|날짜별|날짜만|몇일|언제쯤|날짜는)")) { words.add("날짜"); continue; }
+            if (word.matches("(?:단위|기준|치|동안|간|기간|현재|미리|사이|그때|우리|기록|최근|전체|내용|기존|정리|기준|해당|주로|저기|정보|현황|대상|지금|개인|요약|시간대|경우|중|실제|시점|구간|수치|비율)(?:이|가|도|에|나|는|은|만|로|의|를|야|지|인지|에서|으로|이면|에서만|까지|부터)?")) {
+                words.add("내용");
                 continue;
             }
             if (NAME.matcher(word).matches() || word.matches("[가-힣]{2,4}이?(?:의|이가|한테|에게|께|님|씨)(?:는|만|도)?")) return List.of();
@@ -244,6 +250,10 @@ final class CoachSpeech {
             } else if (QUESTION_END.matcher(word).find() && !words.isEmpty()) {
                 words.add("인지");
             } else {
+                if (word.matches("(?:이상|이하|미만|초과|넘는|넘긴|미만인|이상인|이하인|넘긴|넘은|안되는|적은|이후|이전에|넘게|대비|보다|많이|가량|이상으로|이하면|미만이면|이상이면|이상만|이하만).*")) {
+                    words.add(word.matches("(?:이하|미만|안되는|적은).*") ? "낮다" : "이상");
+                    continue;
+                }
                 if (word.matches(".*(?:보다|부터|까지|만|말고|이라도|제외)$")) return List.of();
                 if (word.matches("(?:뿐|대로|정보|결과|상태|최근|근황|현재|지금|쭉|표|요약|합|관련|총|추가|정확|각|별|한줄|최근|자체|정리|담당|추가|포함|가장|흐름|정도|변화|오늘|함께|기간|전체|그것|대상|현|실제|건수|세부|상세|같이|같은|참고|실적|요즘|기준|간단|얼마|최신|각각|모든|한데|일자|상태|진행|수치|추세|범위)(?:[가-힣]{0,3})")) {
                     words.add("내용");
