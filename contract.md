@@ -1,0 +1,122 @@
+# Owner role sandbox: backend contract
+
+Status: **PLANNED** (written before the code; the last section records what changed while building).
+
+The owner can use the app as one synthetic trainer or one of two synthetic members, without signing out and
+without becoming any real person. Nobody else can see or use it.
+
+## 1. How it works
+
+- The owner keeps their own login. The JWT never changes and no token is ever issued for a synthetic account.
+- One request header selects who a single request acts as. **No header = the real owner.** Leaving the sandbox is
+  therefore just "stop sending the header". There is nothing to undo on the server and it cannot fail.
+- The three accounts are ordinary rows with a permanent sandbox marker. They have no social login.
+- The three accounts can connect only to each other. Codes from outside are unknown inside, and the reverse.
+
+| Persona key | Role | Starting state |
+| --- | --- | --- |
+| `TRAINER` | TRAINER | capacity 10, both members approved and connected |
+| `MEMBER_1` | MEMBER | SERVICE consent given, connected to `TRAINER` |
+| `MEMBER_2` | MEMBER | SERVICE consent given, connected to `TRAINER` |
+
+SENSITIVE consent, trainer sharing consent and shares are **not** pre-given, so those screens can be tried for real.
+
+## 2. Control endpoints
+
+Always send `Authorization: Bearer <owner token>`. The sandbox header is ignored here: these always run as the owner.
+
+| Method and path | Body | Success |
+| --- | --- | --- |
+| `GET /api/v1/admin/sandbox` | none | `200` state |
+| `POST /api/v1/admin/sandbox` | none | `200` state. Creates the three accounts once. Repeating it changes nothing. |
+| `POST /api/v1/admin/sandbox/reset` | `{"confirmed": true}` | `200` state. Back to the starting state above. |
+
+State:
+
+```json
+{
+  "ready": true,
+  "personas": [
+    {"key": "TRAINER",  "role": "TRAINER", "nickname": "샌드박스 트레이너"},
+    {"key": "MEMBER_1", "role": "MEMBER",  "nickname": "샌드박스 회원 1"},
+    {"key": "MEMBER_2", "role": "MEMBER",  "nickname": "샌드박스 회원 2"}
+  ]
+}
+```
+
+Before the first `POST`: `{"ready": false, "personas": []}`. The order is always TRAINER, MEMBER_1, MEMBER_2.
+`nickname` is the current one, so it changes if a persona edits its profile.
+
+There is no switch or exit endpoint. Switching is a different header value and exiting is no header.
+
+## 3. The request header
+
+```
+X-FitCore-Sandbox: TRAINER | MEMBER_1 | MEMBER_2
+```
+
+- Exact upper-case key, exactly once. It is never an account ID.
+- When it was applied, the response carries the same header with the same value. **If a request sent the header and
+  the response does not echo it, the sandbox was not applied** (for example an older backend). Stop and leave the sandbox.
+- A signed-in request with this header either acts as that persona or fails. It never falls back to the owner.
+- CORS: the header is allowed on requests and exposed on responses.
+
+Works with the header (everything else is refused):
+
+- `GET|PUT /api/profile/me`, `GET /api/profile/check-nickname/{nickname}`, `GET /api/users/**`
+- `/api/diet-logs/**`, `/api/nutrition-targets/**`, `/api/programs/**`, `/api/routines/**`, `/api/workouts/**`
+- `GET /api/exercises/**`
+- `/api/ai/**`
+- `/api/trainer/**`, `GET|DELETE /api/trainer-applications/me`
+
+Refused with the header: `DELETE /api/profile/me` (withdrawal), `/api/admin/**`, `/api/dev/**`, `/api/v1/auth/**`
+(social linking, sign-up agreements) and any path not listed above. Ask for sign-up agreements as the owner, without
+the header.
+
+With the header, `GET /api/trainer/me` returns the persona's role and `owner: false`. Decide whether to show sandbox
+controls from the owner's own answer (no header), not from this one.
+
+## 4. Errors
+
+Same body as other errors: `{"status", "error", "code", "message"}`. None of these is a sign-out; only 401 is.
+
+| Status | code | When |
+| --- | --- | --- |
+| 403 | `SANDBOX_OWNER_ONLY` | Header sent by anyone who is not the verified owner, including delegated admins |
+| 403 | `SANDBOX_ROUTE_BLOCKED` | The path or method is not available inside the sandbox |
+| 400 | `SANDBOX_HEADER_INVALID` | Blank, repeated, wrong case or unknown value |
+| 409 | `SANDBOX_NOT_READY` | Not created yet: call `POST /api/v1/admin/sandbox`. Also returned by reset. |
+| 409 | `SANDBOX_BUSY` | Create or reset collided with another request. Nothing changed; retry. |
+| 400 | `C001` | Reset without `{"confirmed": true}` |
+| 401 | | Not signed in, as everywhere else |
+| 403 | | Control endpoints called by anyone who is not the owner |
+
+## 5. AI usage and money
+
+AI calls made as a persona are real calls and are charged to the real owner:
+
+- Daily counts, per-feature counts and the per-minute limit are the owner's own. Switching persona, leaving and
+  resetting never add quota or give any back.
+- The monetary budget is the same single ledger as before.
+- `GET /api/trainer/ai-budget/me` with the header therefore returns **the owner's** usage. All three personas and the
+  owner show the same numbers.
+- Errors are unchanged: 429 `AI_RATE_LIMIT`, 503 `AI_PAID_UNAVAILABLE`.
+
+## 6. Reset
+
+Deletes only what belongs to the three synthetic accounts: records, routines, programs, profile edits, connections,
+codes, shares, consents, coaching, PT schedule and sessions, challenge entries. Then it restores the starting state.
+
+It never deletes an account, so the accounts stay the same ones. It never touches AI counts, the budget ledger,
+dispatch records, admin audit logs, the owner's own data or any other person's data.
+
+## 7. What the frontend needs to do
+
+1. Show the entry only when `GET /api/trainer/me` (no header) returns `owner: true`.
+2. Call `GET /api/v1/admin/sandbox`. If it is 404 or 403, hide the feature and never send the header.
+3. Keep the chosen persona per tab (memory or `sessionStorage`), not in shared storage.
+4. Clear all cached user data whenever the persona changes, on exit and after a reset. IDs belong to one persona.
+5. Always show a visible "sandbox" banner with an exit button while the header is being sent.
+6. Trainer features still need their existing server flags. With `fit.trainer.enabled` off, trainer screens answer 404
+   in the sandbox too.
+7. The challenge ranking needs three members, so with two it stays `SUPPRESSED`.
