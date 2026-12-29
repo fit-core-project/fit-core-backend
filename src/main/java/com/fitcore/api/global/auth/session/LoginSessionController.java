@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.fitcore.api.global.auth.proof.LoginProofFilter;
 import com.fitcore.api.global.common.response.ErrorResponse;
 
 /**
@@ -47,9 +48,13 @@ public class LoginSessionController {
     public record AccessResponse(String accessToken, long expiresIn, Instant sessionExpiresAt) {
     }
 
+    /** 유효한 로그인 토큰이 있어도 LoginProofFilter 가 일회용 코드를 확인한 요청이 아니면 거부한다. */
     @PostMapping("/exchange")
     public ResponseEntity<AccessResponse> exchange(HttpServletRequest request, Authentication authentication,
         @CookieValue(name = COOKIE, required = false) String credential) {
+        if (!LoginProofFilter.isProven(request)) {
+            throw LoginSessionException.proofInvalid();
+        }
         requireTrustedOrigin(request);
         return issued(sessions.exchange(authentication, credential));
     }

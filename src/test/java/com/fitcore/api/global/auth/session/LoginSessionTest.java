@@ -1,6 +1,7 @@
 package com.fitcore.api.global.auth.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -13,6 +14,7 @@ import io.jsonwebtoken.security.Keys;
 
 import jakarta.servlet.http.Cookie;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.time.Duration;
@@ -48,10 +50,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -61,6 +65,8 @@ import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.global.auth.SandboxFilter;
 import com.fitcore.api.global.auth.jwt.OAuth2SuccessHandler;
+import com.fitcore.api.global.auth.jwt.TokenProvider;
+import com.fitcore.api.global.auth.proof.LoginProofStore;
 
 /** 실제 필터와 DB 를 거친다. 시간은 저장된 시각을 과거로 옮겨 흘려보낸다. 모든 식별자는 합성 값이다. */
 @SpringBootTest(properties = {
@@ -81,7 +87,13 @@ class LoginSessionTest {
     @Autowired
     private UserRepository users;
     @Autowired
+    private WebApplicationContext context;
+    @Autowired
     private OAuth2SuccessHandler loginHandler;
+    @Autowired
+    private LoginProofStore loginProofs;
+    @Autowired
+    private TokenProvider tokens;
     @Autowired
     private WithdrawnUserDataPurger purger;
     @Value("${jwt.secret}")
@@ -105,9 +117,9 @@ class LoginSessionTest {
     // ---------------------------------------------------------------- 교환
 
     @Test
-    void theLoginRedirectTokenBecomesASessionWhoseCredentialIsOnlyInTheCookie() throws Exception {
-        String login = login();
-        Reply session = exchange(login, null);
+    void theLoginRedirectCodeBecomesASessionWhoseCredentialIsOnlyInTheCookie() throws Exception {
+        Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS); // 토큰의 iat 는 초 단위다.
+        Reply session = exchange(login(), null);
 
         assertThat(session.status()).isEqualTo(200);
         assertThat(session.credential()).matches("[A-Za-z0-9_-]{64}");
@@ -115,7 +127,8 @@ class LoginSessionTest {
             .contains("; Secure", "; HttpOnly", "; SameSite=Lax").doesNotContain("Domain");
         assertThat(maxAge(session)).isBetween(Duration.ofDays(30).toSeconds() - 60, Duration.ofDays(30).toSeconds());
         assertThat(session.expiresIn()).isEqualTo(3600);
-        Instant loginAt = claims(login).getIssuedAt().toInstant();
+        Instant loginAt = Instant.ofEpochSecond(claims(session.accessToken()).get("auth_time", Long.class));
+        assertThat(loginAt).isBetween(before, Instant.now());
         assertThat(Instant.parse(session.sessionExpiresAt())).isEqualTo(loginAt.plus(30, ChronoUnit.DAYS));
 
         // 본문과 DB 어디에도 갱신 값이 없다.
@@ -145,8 +158,79 @@ class LoginSessionTest {
         assertThat(sessions()).isEqualTo(1);
     }
 
+    /** 코드 저장소가 같은 로그인을 두 번 내주더라도 DB 의 유일 제약이 세션을 하나만 만든다. */
     @Test
-    void onlyAFreshLoginTokenCanBeExchanged() throws Exception {
+    void twoCodesForTheSameLoginStillMakeOneSession() throws Exception {
+        String loginJwt = loginJwt();
+        assertThat(exchange(loginProofs.issue(loginJwt), null).status()).isEqualTo(200);
+
+        assertThat(exchange(loginProofs.issue(loginJwt), null).code()).isEqualTo("LOGIN_PROOF_USED");
+        assertThat(sessions()).isEqualTo(1);
+    }
+
+    /** 다른 API 에서 받아 주는 토큰이라도 그대로는 긴 세션으로 바꿀 수 없다. 주소를 다르게 적어도 같다. */
+    @Test
+    void noAccessTokenCanBeExchangedWithoutACode() throws Exception {
+        String renewed = exchange(login(), null).accessToken();
+        for (String token : List.of(loginJwt(), renewed)) {
+            assertThat(profile(token)).isEqualTo(200);
+            assertThat(exchange(token, null).code()).isEqualTo("LOGIN_PROOF_INVALID");
+            for (String path : List.of("/%65xchange", "/exchange/", "/exchange;a=b", "//exchange", "/./exchange",
+                "/Exchange", "/exchange?code=" + token)) {
+                MockHttpServletResponse response = mockMvc.perform(post(URI.create(API + path))
+                    .header("Origin", ORIGIN).header("Authorization", "Bearer " + token)).andReturn().getResponse();
+                assertThat(response.getStatus()).as(path).isBetween(400, 499);
+                assertThat(response.getHeader("Set-Cookie")).as(path).isNull();
+            }
+        }
+        assertThat(sessions()).isEqualTo(1);
+    }
+
+    /** 필터가 빠지거나 경로를 놓쳐도 컨트롤러가 막는다. 여기서는 Spring Security 필터만 거친다. */
+    @Test
+    void theControllerRefusesALoginThatDidNotPassTheProofFilter() throws Exception {
+        String loginJwt = loginJwt();
+        MockMvc withoutProofFilter = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+
+        MockHttpServletResponse response = withoutProofFilter.perform(
+            request("/exchange", loginJwt, null).header("Origin", ORIGIN)).andReturn().getResponse();
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(json.readTree(response.getContentAsString()).path("code").asText()).isEqualTo("LOGIN_PROOF_INVALID");
+        assertThat(response.getHeader("Set-Cookie")).isNull();
+        assertThat(sessions()).isZero();
+
+        // 같은 토큰을 코드로 받으면 교환된다. 위에서 거부한 이유는 코드가 없다는 것뿐이다.
+        assertThat(exchange(loginProofs.issue(loginJwt), null).status()).isEqualTo(200);
+    }
+
+    /** 로그인하지 않은 세션 요청은 JSON 오류를 받는다. 다른 API 는 예전처럼 본문이 없는 401 이다. */
+    @Test
+    void anonymousRequestsGetAnErrorCode() throws Exception {
+        for (String unknown : new String[] {null, "", "x".repeat(43)}) {
+            Reply reply = exchange(unknown, null);
+            assertThat(reply.status()).isEqualTo(401);
+            assertThat(reply.code()).isEqualTo("LOGIN_PROOF_INVALID");
+        }
+        Reply refresh = refresh(null);
+        assertThat(refresh.status()).isEqualTo(401);
+        assertThat(refresh.code()).isEqualTo("SESSION_INVALID");
+        assertThat(call("/logout", null, null).status()).isEqualTo(204);
+
+        String expired = signed(Instant.now(), socialId).setExpiration(Date.from(Instant.now().minusSeconds(1))).compact();
+        for (String authorization : new String[] {null, "Bearer not-a-jwt", "Bearer " + expired}) {
+            MockHttpServletRequestBuilder request = get("/api/profile/me");
+            if (authorization != null) {
+                request.header("Authorization", authorization);
+            }
+            MockHttpServletResponse response = mockMvc.perform(request).andReturn().getResponse();
+            assertThat(response.getStatus()).isEqualTo(401);
+            assertThat(response.getContentAsString()).isEmpty();
+        }
+    }
+
+    /** 코드가 있어도 로그인 자체가 조건에 맞아야 한다. */
+    @Test
+    void onlyAFreshLoginCanBeExchanged() throws Exception {
         Instant now = Instant.now();
         String renewed = exchange(login(), null).accessToken();
         for (String token : List.of(
@@ -155,9 +239,8 @@ class LoginSessionTest {
             signed(now, null).setId(UUID.randomUUID().toString()).compact(), // 어느 소셜 로그인인지 모른다.
             signed(now, socialId).compact())) { // 배포 전에 받았다.
             assertThat(profile(token)).isEqualTo(200);
-            assertThat(exchange(token, null).code()).isEqualTo("LOGIN_PROOF_INVALID");
+            assertThat(exchange(loginProofs.issue(token), null).code()).isEqualTo("LOGIN_PROOF_INVALID");
         }
-        assertThat(call("/exchange", null, null).status()).isEqualTo(401);
         assertThat(sessions()).isEqualTo(1);
     }
 
@@ -335,25 +418,37 @@ class LoginSessionTest {
         elapse(Duration.ofHours(1));
         refresh(session.credential());
 
+        String loginId = jdbc.queryForObject(
+            "SELECT login_id FROM login_sessions WHERE user_id = ?", String.class, userId);
         assertThat(output.getAll()).contains("reason=credential_reused")
             .doesNotContain(login, session.accessToken(), session.credential(),
-                renewed.accessToken(), renewed.credential(), claims(login).getId(), userId);
+                renewed.accessToken(), renewed.credential(), loginId, userId);
     }
 
     // ---------------------------------------------------------------- helpers
 
-    /** 소셜 로그인이 끝난 뒤 실제 처리기가 프론트 주소에 실어 보내는 토큰. */
+    /** 소셜 로그인이 끝난 뒤 실제 처리기가 프론트 주소의 # 뒤에 실어 보내는 일회용 코드. 주소에 토큰은 없다. */
     private String login() throws Exception {
-        PrincipalDetails principal = new PrincipalDetails(users.findById(userId).orElseThrow(), Map.of(), socialId);
         MockHttpServletResponse response = new MockHttpServletResponse();
-        loginHandler.onAuthenticationSuccess(new MockHttpServletRequest(), response,
-            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
-        return UriComponentsBuilder.fromUriString(response.getRedirectedUrl()).build()
-            .getQueryParams().getFirst("token");
+        loginHandler.onAuthenticationSuccess(new MockHttpServletRequest(), response, socialLogin());
+        URI redirect = URI.create(response.getRedirectedUrl());
+        assertThat(redirect.getQuery()).isNull();
+        assertThat(redirect.getFragment()).matches("code=[A-Za-z0-9_-]{43}");
+        return redirect.getFragment().substring("code=".length());
     }
 
-    private Reply exchange(String token, String credential) throws Exception {
-        return call("/exchange", token, credential);
+    /** 처리기가 서버에만 두는 로그인 토큰. */
+    private String loginJwt() {
+        return tokens.createToken(socialLogin(), null);
+    }
+
+    private Authentication socialLogin() {
+        PrincipalDetails principal = new PrincipalDetails(users.findById(userId).orElseThrow(), Map.of(), socialId);
+        return new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+    }
+
+    private Reply exchange(String code, String credential) throws Exception {
+        return call("/exchange", code, credential);
     }
 
     private Reply refresh(String credential) throws Exception {

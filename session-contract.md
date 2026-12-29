@@ -61,10 +61,23 @@ JSON errors are `{"status", "error", "code", "message"}`.
 | --- | --- | --- | --- |
 | any | `403` `ORIGIN_NOT_ALLOWED`, or a plain-text 403 from the CORS filter | Wrong origin | Configuration error. Keep the cookie |
 | `exchange` | `409` `LOGIN_PROOF_USED` | This code was already exchanged (double effect, reload) | Go on. Keep the cookie |
-| `exchange` | `401` `LOGIN_PROOF_INVALID`, any other code or an empty body | The code is missing, wrong or older than 2 minutes, a JWT was sent instead, or the account is inactive | No session. Call `logout`, then sign in |
+| `exchange` | `401` `LOGIN_PROOF_INVALID`, or `U003` for an inactive account | The code is missing, wrong or older than 2 minutes, a JWT was sent instead, or the account is inactive | No session. Call `logout`, then sign in |
 | `exchange` | `409` `SESSION_BUSY`, `5xx`, network failure | The code may be spent and there may be no session | **Do not send the code again.** Keep the cookie and start a new social login |
 | `refresh` | `401` `SESSION_INVALID` | Ended, revoked, reused, or the account changed | Signed out. Show the login |
 | `refresh`, `logout` | `409` `SESSION_BUSY`, `5xx`, network failure | Nothing is decided | Retry with the same cookie. **Not a logout** |
+
+Without a login, every session endpoint still answers in this format, never with an empty body or a login page:
+
+| Anonymous call | Answer |
+| --- | --- |
+| `exchange` without `Authorization`, or with anything that is not a code | `401` `LOGIN_PROOF_INVALID` |
+| `refresh` without the cookie, or with an unknown one | `401` `SESSION_INVALID` |
+| `logout` without the cookie, or with an unknown one | `204`, and the cookie is deleted |
+| Any other `/api/**` call without a JWT, or with an expired or malformed one | `401` with an **empty body**, as today |
+| Any call with a correctly signed JWT whose login has ended | `401` `U003` |
+
+So check the status before parsing the body of an API error. The last row also applies to `refresh` and `logout`: a dead JWT in
+`Authorization` is refused before the cookie is read, which is why section 6 says not to send one.
 
 Only `logout` deletes the cookie. Do not delete it on a `refresh` 401: another tab may have just signed in. A dead cookie
 is harmless, and the next login overwrites it.
