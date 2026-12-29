@@ -49,8 +49,9 @@ class CoachPtFixture {
             IntStream.rangeClosed(1, CoachPtPlan.MEMBERS).boxed().collect(Collectors.toSet())), "Ten members are required.");
         requireSyntheticAccounts(data);
         requireOpenLinks(data);
-        requireNoHistory(data);
-        data.members().forEach(member -> insert(data, member, CoachPtPlan.of(member.number(), data.baseDate())));
+        Set<String> preserved = preservedRegistrations(data);
+        data.members().stream().filter(member -> !preserved.contains(member.linkId()))
+            .forEach(member -> insert(data, member, CoachPtPlan.of(member.number(), data.baseDate())));
     }
 
     /** 실제 계정과 다른 소유자의 계정은 sandbox_owner_id 가 달라 여기서 걸린다. 소유자 본인도 그렇다. */
@@ -79,17 +80,36 @@ class CoachPtFixture {
         require(expected.size() == CoachPtPlan.MEMBERS && found.equals(expected), "Open links are required.");
     }
 
-    /** 끝난 연결에 남은 기록이 하나만 있어도 거절한다. 트레이너의 기록까지 비어 있어야 겹치는 예약도 없다. */
-    private void requireNoHistory(CoachFixture data) {
-        List<String> ids = data.members().stream().map(CoachFixture.Member::userId).collect(Collectors.toList());
+    /**
+     * V36 이전에도 쓸 수 있었던 두 회원의 첫 등록은 그대로 둔다. 과거 수업을 뒤늦게 끼우거나
+     * 잔여를 임의로 바꿀 수 없으므로 해당 회원은 PT 일정과 원장 전체를 생성 대상에서 뺀다.
+     * 예약, 차감, 정정, 추가 등록, 당사자가 다른 원장은 하나라도 있으면 전체를 거절한다.
+     */
+    private Set<String> preservedRegistrations(CoachFixture data) {
+        var ids = data.members().stream().map(CoachFixture.Member::userId).collect(Collectors.toList());
         ids.add(data.trainerId());
         MapSqlParameterSource params = new MapSqlParameterSource("ids", ids)
             .addValue("links", data.members().stream().map(CoachFixture.Member::linkId).toList());
-        for (String table : List.of("trainer_pt_appointments", "trainer_pt_session_events")) {
-            Long rows = jdbc.queryForObject("SELECT COUNT(*) FROM " + table
-                + " WHERE trainer_id IN (:ids) OR member_id IN (:ids) OR link_id IN (:links)", params, Long.class);
-            require(rows != null && rows == 0, "PT history must be empty.");
-        }
+        String scope = " WHERE trainer_id IN (:ids) OR member_id IN (:ids) OR link_id IN (:links)";
+        Long rows = jdbc.queryForObject("SELECT COUNT(*) FROM trainer_pt_appointments" + scope, params, Long.class);
+        require(rows != null && rows == 0, "PT schedule must be empty.");
+        Map<String, String> legacy = data.members().stream().filter(member -> member.number() <= 2)
+            .collect(Collectors.toMap(CoachFixture.Member::linkId, CoachFixture.Member::userId));
+        List<String> keep = jdbc.query("SELECT link_id, member_id, trainer_id, ledger_version, kind, quantity,"
+            + " deducted, appointment_id, appointment_version, lesson_ended_at, reverses_id, reason"
+            + " FROM trainer_pt_session_events" + scope + " FOR UPDATE", params, (rs, row) -> {
+                String link = rs.getString("link_id");
+                if (!data.trainerId().equals(rs.getString("trainer_id"))
+                    || !rs.getString("member_id").equals(legacy.get(link)) || rs.getLong("ledger_version") != 1
+                    || !"GRANT".equals(rs.getString("kind")) || rs.getInt("quantity") <= 0
+                    || rs.getInt("deducted") != 0 || rs.getObject("appointment_id") != null
+                    || rs.getObject("appointment_version") != null || rs.getObject("lesson_ended_at") != null
+                    || rs.getObject("reverses_id") != null || rs.getObject("reason") != null) {
+                    throw SandboxException.seedConflict();
+                }
+                return link;
+            });
+        return Set.copyOf(keep);
     }
 
     private void insert(CoachFixture data, CoachFixture.Member member, CoachPtPlan plan) {

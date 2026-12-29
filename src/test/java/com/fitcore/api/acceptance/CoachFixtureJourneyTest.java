@@ -104,6 +104,31 @@ class CoachFixtureJourneyTest extends SandboxJourneySupport {
         reset().andExpect(status().isOk());
     }
 
+    @Test
+    void preserveLegacyRegistrationAndOnlyCreatePtForTheOthers() throws Exception {
+        String link = onlyLink(first);
+        String event = java.util.UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO trainer_pt_session_events (event_id, link_id, ledger_version, request_id,"
+            + " member_id, trainer_id, kind, quantity, deducted, created_at)"
+            + " VALUES (?, ?, 1, ?, ?, ?, 'GRANT', 10, 0, CURRENT_TIMESTAMP)", event, link,
+            java.util.UUID.randomUUID().toString(), first.id, coach.id);
+        var original = jdbc.queryForList("SELECT * FROM trainer_pt_session_events WHERE link_id = ?", link);
+        owner.call(post(SEED)).andExpect(status().isOk());
+        owner.call(post(SEED)).andExpect(status().isOk());
+        assertThat(jdbc.queryForList("SELECT * FROM trainer_pt_session_events WHERE link_id = ?", link))
+            .isEqualTo(original);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_pt_appointments WHERE member_id = ?",
+            Integer.class, first.id)).isZero();
+        assertThat(query("PT 몇 회 남았어?", link, "PT_BALANCE")).contains("남은 PT는 10회");
+        assertThat(query("PT 몇 회 남았어?", onlyLink(second), "PT_BALANCE")).contains("남은 PT는 2회");
+        assertThat(query("다음주 월요일에 잡혀 있는 PT 수업 좀 보여줄래?", null, "AGENDA"))
+            .contains("11:00").doesNotContain("10:00");
+        assertThat(query("최근 3개월 체중 변화 알려줘", link, "BODY_TREND")).contains("74.2kg");
+        assertThat(query("이번 주 단백질 목표 달성 알려줘", link, "PROTEIN_GOAL")).contains("110g");
+        assertThat(query("최근 3개월 벤치프레스 정체인지 알려줘", link, "PLATEAU")).contains("72.5kg");
+        reset().andExpect(status().isOk());
+    }
+
     private String query(String question, String link, String expectedTopic) throws Exception {
         JsonNode response = body(coach.call(submit("/api/trainer/help/ask", json.createObjectNode()
             .put("question", question).put("linkId", link))).andExpect(status().isOk()));
