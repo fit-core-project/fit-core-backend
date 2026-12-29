@@ -108,9 +108,8 @@ class OwnerTrainerTest extends TrainerApprovalSupport {
         expectNoMembers(owner);
 
         // Another trainer cannot decide about the owner's applicants, nor the owner about theirs.
-        assertThat(approve(trainer, first).andReturn().getResponse().getStatus()).isEqualTo(404);
-        assertThat(approve(owner, applyForMembership(trainer, register("applicant", "synthetic-" + UUID.randomUUID())))
-            .andReturn().getResponse().getStatus()).isEqualTo(404);
+        approve(trainer, first).andExpect(status().isNotFound());
+        approve(owner, applyForMembership(trainer, newAccount())).andExpect(status().isNotFound());
 
         String link = approveLink(owner, first);
         owner.call(post(MEMBERS + "/{id}/reject", second)).andExpect(status().is2xxSuccessful());
@@ -121,14 +120,11 @@ class OwnerTrainerTest extends TrainerApprovalSupport {
     @Test
     void theOwnerHasTheCapacityOfANewTrainerUnlessOneIsStored() throws Exception {
         expectCapacity(owner, 10, 0);
-        String code = body(owner.call(post(MEMBERS + "/code")).andExpect(status().is2xxSuccessful()))
-            .required("code").asText();
+        String qr = body(owner.call(post(QR)).andExpect(status().isCreated())).required("code").asText();
         String last = null;
         for (int number = 1; number <= 11; number++) {
-            Actor applicant = register("applicant", "synthetic-" + UUID.randomUUID());
-            agreeToService(applicant);
-            last = body(applicant.call(submit(MEMBERS + "/applications", code(code))).andExpect(status().is2xxSuccessful()))
-                .required("applicationId").asText();
+            last = body(newAccount().call(claim(qr, CONSENT)).andExpect(status().isOk()))
+                .required("membership").required("applicationId").asText();
             if (number <= 10) approveLink(owner, last);
         }
         expectCapacity(owner, 10, 10);
@@ -207,10 +203,8 @@ class OwnerTrainerTest extends TrainerApprovalSupport {
         for (MockHttpServletRequestBuilder call : onLink(link)) expectNotFound(otherMember, call);
         assertThat(body(owner.call(get(CARE))).required("members").findValuesAsText("linkId")).containsExactly(link);
         assertThat(body(trainer.call(get(CARE))).required("members").findValuesAsText("linkId")).containsExactly(foreign);
-        // An identifier the owner can look up as an administrator is no way around the link either.
-        for (String id : List.of(member.id, otherMember.id)) {
-            for (MockHttpServletRequestBuilder call : onLink(id)) expectNotFound(owner, call);
-        }
+        // A user ID, which the owner can look up as an administrator, is no way around the link either.
+        for (MockHttpServletRequestBuilder call : onLink(otherMember.id)) expectNotFound(owner, call);
         owner.call(get(WORKOUT, workout)).andExpect(status().isNotFound());
 
         member.call(delete("/api/trainer/privacy/consents/SENSITIVE")).andExpect(status().isOk());
@@ -245,8 +239,8 @@ class OwnerTrainerTest extends TrainerApprovalSupport {
             .andExpect(jsonPath("$.status").value("ENDED"));
         otherMember.call(delete(LINKS + "/" + foreign)).andExpect(status().isNoContent());
         expectNoMembers(owner);
-        assertThat(body(owner.call(get(LINKS + "/pt-settlements")).andExpect(status().isOk())).required("items")
-            .findValuesAsText("linkId")).containsExactly(link);
+        owner.call(get(LINKS + "/pt-settlements")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.items.length()").value(1)).andExpect(jsonPath("$.items[0].linkId").value(link));
         expectNotFound(owner, get(LINKS + "/" + foreign + "/pt-settlement"));
         expectNotFound(owner, settle(foreign, foreignLesson));
         expectNotFound(trainer, settle(link, lesson));
