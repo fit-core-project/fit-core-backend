@@ -37,31 +37,41 @@ public class MasterBootstrapService {
                 .filter(application -> application.status() == TrainerApplicationStatus.PENDING).isPresent()) {
             return false;
         }
-        return !masterIdentity.configured()
-            || accounts.findSocialIdentity(masterIdentity.provider(), masterIdentity.subject())
-                .filter(identity -> identity.userId().equals(existingUserId))
-                .isEmpty();
+        return !masterIdentity.lists(existingUserId) && masterIdentity.owners().stream()
+            .flatMap(owner -> accounts.findSocialIdentity(owner.provider(), owner.subject()).stream())
+            .noneMatch(identity -> identity.userId().equals(existingUserId));
     }
 
-    /** 소셜 제공자가 확인한 일반 로그인(연동 모드 제외) 직후에 호출한다. */
+    /**
+     * 소셜 제공자가 확인한 일반 로그인(연동 모드 제외) 직후에 호출한다.
+     * identities 설정이면 함께 적힌 다른 관리자는 잠그지도 내리지도 않으므로 동시에 로그인해도 서로를 내리지 않는다.
+     */
     @Transactional
     public void onVerifiedLogin(SocialAccountEntity login) {
-        if (!masterIdentity.matches(login.getProvider(), login.getProviderId())) {
+        String userId = login.getUser().getUserId();
+        if (!masterIdentity.matches(login.getProvider(), login.getProviderId(), userId)) {
             return;
         }
-        String userId = login.getUser().getUserId();
         socialAccountRepository.flush(); // 첫 로그인이면 사용자 행이 아직 INSERT 전일 수 있다.
         AccountSnapshot before = accounts.lock(userId).orElseThrow(AccountAccessException::accountNotFound);
-        if (!before.active() || before.role() == AccountRole.ADMIN) {
+        boolean alreadyAdmin = before.role() == AccountRole.ADMIN;
+        // identities 에서 빠진 관리자는 남은 관리자가 이미 ADMIN 이어도 다음 로그인 때 정리한다.
+        if (!before.active() || (alreadyAdmin && !masterIdentity.userBound())) {
             return;
         }
 
         for (String otherId : accounts.findOtherAdminIds(userId)) {
+            if (masterIdentity.lists(otherId)) {
+                continue;
+            }
             accounts.lock(otherId).filter(other -> other.role() == AccountRole.ADMIN).ifPresent(other -> {
                 AccountSnapshot demoted = accounts.change(other, AccountRole.MEMBER, other.status(), true);
                 audit.record(null, otherId, AccountAuditAction.MASTER_REPLACED, null,
                     other.state(), demoted.state(), demoted.epoch());
             });
+        }
+        if (alreadyAdmin) {
+            return;
         }
 
         applications.deletePending(userId);

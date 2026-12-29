@@ -65,10 +65,11 @@ public class TrainerAccess {
         }
         String userId = details.getUser().getUserId();
         return hasActiveRole(userId, AccountRole.ADMIN)
-            && accounts.findSocialIdentity(masterIdentity.provider(), masterIdentity.subject())
-                .filter(identity -> identity.userId().equals(userId)
-                    && identity.socialAccountId().equals(details.getSocialAccountId()))
-                .isPresent();
+            && masterIdentity.owners().stream()
+                .filter(owner -> owner.allows(userId))
+                .flatMap(owner -> accounts.findSocialIdentity(owner.provider(), owner.subject()).stream())
+                .anyMatch(identity -> identity.userId().equals(userId)
+                    && identity.socialAccountId().equals(details.getSocialAccountId()));
     }
 
     /** 역할이나 상태가 바뀔 때마다 증가한다. 없거나 탈퇴한 사용자는 NO_EPOCH. */

@@ -78,16 +78,19 @@ class AccountAccessStore {
 
     List<String> findOtherAdminIds(String userId) {
         return jdbc.queryForList(
-            "SELECT user_id FROM user_profiles WHERE account_role = 'ADMIN' AND is_deleted = 0 AND user_id <> :userId",
+            // 동시에 여러 행을 잠글 때 순서가 같아야 교착이 없다.
+            "SELECT user_id FROM user_profiles WHERE account_role = 'ADMIN' AND is_deleted = 0 AND user_id <> :userId"
+                + " ORDER BY user_id",
             new MapSqlParameterSource("userId", userId), String.class);
     }
 
-    /** DB collation 이 대소문자를 구분하지 않을 수 있어 subject 는 Java 에서 한 번 더 정확히 비교한다. */
+    /** DB collation 이 대소문자를 구분하지 않을 수 있어 provider 와 subject 는 Java 에서 한 번 더 정확히 비교한다. */
     Optional<SocialIdentity> findSocialIdentity(String provider, String subject) {
         return jdbc.query(
-            "SELECT id, user_id, provider_id FROM social_accounts WHERE provider = :provider AND provider_id = :subject",
+            "SELECT id, user_id, provider, provider_id FROM social_accounts"
+                + " WHERE provider = :provider AND provider_id = :subject",
             new MapSqlParameterSource().addValue("provider", provider).addValue("subject", subject),
-            (rs, row) -> subject.equals(rs.getString("provider_id"))
+            (rs, row) -> provider.equals(rs.getString("provider")) && subject.equals(rs.getString("provider_id"))
                 ? Optional.of(new SocialIdentity(rs.getString("id"), rs.getString("user_id")))
                 : Optional.<SocialIdentity>empty())
             .stream().flatMap(Optional::stream).findFirst();
