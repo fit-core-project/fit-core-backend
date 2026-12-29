@@ -100,8 +100,10 @@ public class CoachComposition {
                 return fallback;
             }
             Composed composed = ask(request);
-            return composed == null || !access.sameEpoch(trainerId, epoch) ? fallback
-                : compose(composed, places, fallback);
+            if (composed == null || !access.sameEpoch(trainerId, epoch)) return fallback;
+            var rendered = compose(composed, places, fallback);
+            log.info("event=coach_composition stage=GROUNDED slots={}", parts.size());
+            return rendered;
         } catch (RuntimeException e) {
             // 예외 메시지에는 주소나 응답이 섞일 수 있어 종류만 남긴다.
             refused(e.getClass().getSimpleName());

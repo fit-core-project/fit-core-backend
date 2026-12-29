@@ -186,8 +186,11 @@ public class CoachAskService {
             if (!party.equals(enter(userId, linkId, null))) throw notFound();
             if (tools != null) {
                 CoachAskResponse held = tools.isEmpty() ? null : held(usage, dated, intent, tools);
-                route(tools.isEmpty() ? Exit.PLAN_REFUSED : held != null ? Exit.PLAN_HELD : Exit.PLAN_RUN);
-                return held != null ? held : execute(userId, linkId, dated, intent, tools, last, lastPeriod, party, first == null ? null : first.template());
+                var response = held != null ? held : execute(userId, linkId, dated, intent, tools, last, lastPeriod,
+                    party, first == null ? null : first.template());
+                route(tools.isEmpty() ? Exit.PLAN_REFUSED : held != null || firstEnabled && "CLARIFY".equals(response.mode())
+                    ? Exit.PLAN_HELD : Exit.PLAN_RUN);
+                return response;
             }
         }
         if (usage) return localGuide(userId, linkId, question, true, party);
@@ -246,8 +249,12 @@ public class CoachAskService {
     private CoachAskResponse execute(String userId, String linkId, String dated, CoachIntent input,
                                      List<CoachIntentPlanner.Tool> tools, Subject last, When lastPeriod, Party party, String template) {
         if (tools.isEmpty()) return clarify(UNKNOWN, List.of());
-        if (firstEnabled && CoachSpeech.uncertain(CoachFirstPlanner.terms(dated, last != null))) {
-            route(Exit.PLAN_HELD);
+        String source = dated;
+        var terms = firstEnabled ? CoachFirstPlanner.terms(dated, last != null) : CoachLexemes.read(dated);
+        boolean typed = firstEnabled && CoachPrivateSlots.restricted(terms);
+        boolean partial = firstEnabled && (typed || CoachSpeech.uncertain(terms));
+        boolean guideOnly = tools.size() == 1 && tools.getFirst().subject() == Topic.GUIDE;
+        if (partial && !guideOnly && !CoachLocalCondition.bounded(source, linkId, input, tools)) {
             return clarify("조건을 정확히 확인하지 못했어요. 조회할 항목과 기간을 하나씩 알려 주세요.", input.subjects());
         }
         if (tools.stream().anyMatch(tool -> tool.subject() == Topic.GUIDE)) {
@@ -261,9 +268,9 @@ public class CoachAskService {
             }
             return help;
         }
-        var terms = firstEnabled ? CoachFirstPlanner.terms(dated, last != null) : CoachLexemes.read(dated);
         if (firstEnabled && CoachLexemes.read(dated).isEmpty()) {
-            dated = String.join(" ", terms);
+            dated = terms.stream().filter(w -> !CoachPrivateSlots.privateTerm(w)
+                && !w.startsWith("미확인")).collect(java.util.stream.Collectors.joining(" "));
         }
         final var grounded = terms;
         var asked = tools.stream().map(CoachIntentPlanner.Tool::subject).distinct().toList();
@@ -303,7 +310,10 @@ public class CoachAskService {
             if (subject instanceof Topic topic) {
                 if (needsMember(topic, intent.who(), linkId)) return clarify(NO_MEMBER, List.of(topic));
                 if (period == Period.NEXT_WEEK && !topic.future()) return clarify(NOT_YET, List.of(topic));
-                requests.add(() -> answer(userId, linkId, intent, topic));
+                requests.add(() -> {
+                    var part = answer(userId, linkId, intent, topic);
+                    return partial ? CoachLocalCondition.explain(source, part, typed && tools.size() == 1) : part;
+                });
             } else {
                 requests.add(() -> rank(userId, linkId, intent));
             }
