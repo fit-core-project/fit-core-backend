@@ -32,6 +32,7 @@ import com.fitcore.api.global.common.response.ErrorResponse;
 
 /**
  * 회원은 허락을 켜고 끄며 자기 처방을 읽는다. 트레이너는 허락한 회원의 처방만 읽고 쓴다. 관리자용 조회는 없다.
+ * {memberId} 와 본문의 trainerId 자리에는 상대와의 linkId 를 보내도 된다.
  *
  * <p>fit.trainer.enabled 를 조건으로 걸지 않는다. 꺼 둔 동안 끄지 못하면 다시 켰을 때 허락이 되살아난다.
  */
@@ -41,6 +42,7 @@ import com.fitcore.api.global.common.response.ErrorResponse;
 class WeightPrescriptionController {
     private final WeightTrainerPermissions permissions;
     private final WeightPrescriptionService prescriptions;
+    private final WeightMemberAlias alias;
 
     /** 모든 처리보다 먼저 실행되므로 오류 응답에도 남는다. */
     @ModelAttribute
@@ -85,18 +87,18 @@ class WeightPrescriptionController {
 
     @GetMapping("/members/{memberId}/prescriptions")
     List<Prescription> ofMember(@PathVariable String memberId) {
-        return prescriptions.ofMember(memberId);
+        return prescriptions.ofMember(alias.memberId(memberId));
     }
 
     @PutMapping("/members/{memberId}/prescriptions/{exerciseId}")
     Prescription save(@PathVariable String memberId, @PathVariable String exerciseId,
                       @Valid @RequestBody PrescriptionRequest request) {
-        return prescriptions.save(memberId, exerciseId, request);
+        return prescriptions.save(alias.memberId(memberId), exerciseId, request);
     }
 
     @DeleteMapping("/members/{memberId}/prescriptions/{exerciseId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(@PathVariable String memberId, @PathVariable String exerciseId) {
-        prescriptions.delete(memberId, exerciseId);
+        prescriptions.delete(alias.memberId(memberId), exerciseId);
     }
 }

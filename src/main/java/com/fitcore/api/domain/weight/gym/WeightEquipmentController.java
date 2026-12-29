@@ -17,12 +17,18 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 본인 경로는 사용자 ID 를 받지 않는다. 회원 ID 를 받는 것은 트레이너의 조회뿐이고 서비스가 요청마다 권한을 확인한다. */
+import com.fitcore.api.domain.weight.trainer.WeightMemberAlias;
+
+/**
+ * 본인 경로는 사용자 ID 를 받지 않는다. 회원 ID 나 그 회원과의 linkId 를 받는 것은 트레이너의 조회뿐이고 서비스가 요청마다 권한을
+ * 확인한다.
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/weight")
 public class WeightEquipmentController {
     private final WeightEquipmentService service;
+    private final WeightMemberAlias alias;
 
     @GetMapping("/equipment")
     public List<WeightEquipment> list() {
@@ -52,6 +58,6 @@ public class WeightEquipmentController {
 
     @GetMapping("/members/{memberId}/equipment")
     public List<WeightEquipment> sharedBy(@PathVariable String memberId) {
-        return service.sharedBy(memberId);
+        return service.sharedBy(alias.memberId(memberId));
     }
 }

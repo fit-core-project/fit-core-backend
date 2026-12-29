@@ -66,12 +66,12 @@ class WeightTrainerPermissions {
     /**
      * 이미 유효한 같은 허락이면 그대로 둔다. 다른 트레이너로 바꾸거나 무효가 된 허락을 다시 켜면 이전 허락과 그 처방은 지운다.
      *
-     * @param trainerId null 이면 연결된 트레이너가 한 명일 때만 그 사람으로 정한다.
+     * @param trainerOrLinkId 트레이너의 계정 ID 나 그 트레이너와의 linkId. null 이면 연결된 트레이너가 한 명일 때만 그 사람으로 정한다.
      */
-    Sharing enable(String trainerId) {
+    Sharing enable(String trainerOrLinkId) {
         String memberId = securityUtils.getCurrentUserId();
         access.requireMember(memberId);
-        String linkId = chooseLink(memberId, trainerId);
+        String linkId = chooseLink(memberId, trainerOrLinkId);
         String consentId = store.shareConsentId(linkId).orElseThrow(WeightSharingException::workoutShareRequired);
         Permission wanted = new Permission(UUID.randomUUID().toString(), memberId, links.trainerId(linkId), linkId, consentId);
         String shareId = workoutShare(wanted).orElseThrow(WeightSharingException::workoutShareRequired);
@@ -142,11 +142,15 @@ class WeightTrainerPermissions {
             .filter(shareId -> shares.active(permission.linkId(), shareId)).findFirst();
     }
 
-    /** 활성 회원의 유효한 연결은 모두 회원 쪽 연결이다. 트레이너의 계정 ID 는 연결 하나에 하나뿐이다. */
-    private String chooseLink(String memberId, String trainerId) {
+    /**
+     * 본인의 유효한 연결 중에서만 고르므로 남의 연결이나 끝난 연결의 ID 는 없는 값과 같다. 트레이너의 계정 ID 는 연결 하나에
+     * 하나뿐이고, 한 연결의 ID 가 다른 트레이너의 계정 ID 와 같으면 둘 다 후보가 되어 정하지 않는다.
+     */
+    private String chooseLink(String memberId, String trainerOrLinkId) {
         List<String> candidates = links.activeLinkIds(memberId).stream()
             .filter(linkId -> links.memberId(linkId).equals(memberId))
-            .filter(linkId -> trainerId == null || links.trainerId(linkId).equals(trainerId)).toList();
+            .filter(linkId -> trainerOrLinkId == null || linkId.equals(trainerOrLinkId)
+                || links.trainerId(linkId).equals(trainerOrLinkId)).toList();
         if (candidates.isEmpty()) {
             throw denied();
         }

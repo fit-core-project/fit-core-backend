@@ -27,7 +27,7 @@ final class WeightPrescriptionDtos {
     private WeightPrescriptionDtos() {
     }
 
-    /** trainerId 는 끌 때 보지 않는다. 그래서 형식도 검증하지 않는다. */
+    /** trainerId 는 트레이너의 계정 ID 나 그 트레이너와의 linkId. 끌 때는 보지 않으므로 형식도 검증하지 않는다. */
     record SharingRequest(@NotNull Boolean enabled, String trainerId) {
         @Override
         public String toString() {
