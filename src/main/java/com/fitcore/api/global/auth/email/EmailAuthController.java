@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.fitcore.api.domain.trainer.account.OwnerLinkService;
-import com.fitcore.api.global.common.util.NetworkUtil;
 import com.fitcore.api.global.error.ErrorCode;
 import com.fitcore.api.global.error.exception.BusinessException;
 
@@ -26,8 +25,6 @@ import com.fitcore.api.global.error.exception.BusinessException;
 @RequiredArgsConstructor
 class EmailAuthController {
     private static final int MAX_NAME_LENGTH = 50;
-    /** user_profiles.created_ip 의 길이 */
-    private static final int MAX_CLIENT_LENGTH = 255;
 
     private final EmailAuthService emailAuth;
     private final OwnerLinkService links;
@@ -137,8 +134,7 @@ class EmailAuthController {
     }
 
     static String client(HttpServletRequest request) {
-        String client = NetworkUtil.getClientIp(request);
-        return client == null ? "" : client.substring(0, Math.min(client.length(), MAX_CLIENT_LENGTH));
+        return ClientAddress.of(request);
     }
 
     private static String name(String raw) {
