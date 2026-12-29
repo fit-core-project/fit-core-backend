@@ -51,6 +51,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -225,7 +226,7 @@ class WeightPrescriptionIntegrationTest {
     @Test
     void withTwoTrainersTheMemberMustChooseAndOnlyThatOneIsLetIn() throws Exception {
         String second = user("TRAINER");
-        String secondLink = connect(second, member);
+        String secondLink = ApprovedLinkFixture.earlierTrainer(jdbc, second, member);
         assertRefused(enable(member, null), 400, "WEIGHT_TRAINER_REQUIRED");
         assertRefused(enable(member, second), 409, "WEIGHT_WORKOUT_SHARE_REQUIRED");
         assertThat(enable(member, user("TRAINER")).getStatus()).as("연결되지 않은 트레이너").isEqualTo(404);

@@ -57,6 +57,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -99,6 +101,8 @@ class OwnerLinkFlowTest {
     private TokenProvider tokenProvider;
     @Autowired
     private ClientRegistrationRepository registrations;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private final ObjectMapper json = new ObjectMapper();
 
@@ -531,7 +535,9 @@ class OwnerLinkFlowTest {
             // 가입 동의 기록은 그 계정에 그대로 남는 영수증이라 연결을 막는 계정 데이터로 보지 않는다.
             "signup_agreements.user_id",
             // 로그인만 해도 생긴다. 빈 계정인지와 상관없다.
-            "login_sessions.user_id",
+            "login_sessions.user_id", "auth_login_states.user_id",
+            // 권한의 인증 앱과 이력. 권한 자체(delegation_grants)는 USER_RECORDS 로 확인한다.
+            "delegation_mfa.user_id", "delegation_audit.actor_user_id", "delegation_audit.target_user_id",
             // 샌드박스의 합성 트레이너에게만 있고, 이미 확인하는 정원 행의 FK 없이는 존재할 수 없다.
             "trainer_sandbox_coach_fixture.trainer_id"));
         Class<?> store = Class.forName("com.fitcore.api.domain.trainer.account.OwnerLinkStore");
@@ -696,9 +702,11 @@ class OwnerLinkFlowTest {
             }
         };
         service.setOwnerLinks(ownerLinks);
+        InvitedLogin.prepare(service, provider, session);
         Instant now = Instant.now();
-        return service.loadUser(new OAuth2UserRequest(registrations.findByRegistrationId(provider),
-            new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "synthetic", now, now.plusSeconds(60))));
+        OAuth2UserRequest userRequest = new OAuth2UserRequest(registrations.findByRegistrationId(provider),
+            new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "synthetic", now, now.plusSeconds(60)));
+        return new TransactionTemplate(transactionManager).execute(status -> service.loadUser(userRequest));
     }
 
     private void setClock(Clock clock) {

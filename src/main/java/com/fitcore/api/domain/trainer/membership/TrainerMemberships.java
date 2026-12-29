@@ -4,12 +4,14 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -79,7 +81,29 @@ public class TrainerMemberships {
         return Capacity.of(store.maxMembers(trainerId).orElse(null), store.activeCount(trainerId));
     }
 
-    /** 이 연결이 트레이너의 승인으로 만들어졌고 양쪽 역할·상태·epoch 가 그대로이며 해제되지 않았는지 */
+    /** 정원 행을 잠근 뒤에 부른다. 중지한 회원은 자리를 차지하지 않으므로 새 승인과 재개가 모두 여기를 지나야 한다. */
+    void requireSeat(String trainerId, Optional<Integer> lockedMaxMembers) {
+        if (store.activeCount(trainerId) >= lockedMaxMembers.orElseThrow(MembershipException::capacityNotSet)) {
+            throw MembershipException.capacityFull();
+        }
+    }
+
+    /**
+     * MembershipService 의 승인을 거치지 않고 연결을 만드는 모듈이 만들기 직전에 부른다. 두 계정을 커밋까지 잠그므로 그 사이
+     * 다른 트레이너가 이 회원을 승인할 수 없다. 부르는 쪽 트랜잭션은 READ_COMMITTED 여야 한다. REPEATABLE READ 면 잠금을
+     * 기다린 뒤에도 MariaDB 가 방금 커밋된 다른 연결을 보여 주지 않는다. 역할, 동의, 정원은 확인하지 않는다.
+     *
+     * @throws MembershipException 409 TRAINER_MEMBER_HAS_TRAINER. 일시 중지한 연결도 트레이너가 있는 것으로 본다.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireNoOtherTrainer(String trainerId, String memberId) {
+        store.lockAccounts(trainerId, memberId);
+        if (!store.otherTrainers(trainerId, memberId).isEmpty()) {
+            throw MembershipException.memberHasTrainer();
+        }
+    }
+
+    /** 이 연결이 트레이너의 승인으로 만들어졌고 양쪽 역할·상태·epoch 가 그대로이며 해제되거나 중지되지 않았는지 */
     @Transactional(readOnly = true)
     public boolean approved(String linkId) {
         return enabled && linkId != null && store.approved(linkId);

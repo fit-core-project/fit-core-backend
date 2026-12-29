@@ -41,9 +41,11 @@ import com.fitcore.api.domain.routine.entity.RoutineFinalEntity;
 import com.fitcore.api.domain.routine.repository.RoutineDraftRepository;
 import com.fitcore.api.domain.routine.repository.RoutineFinalRepository;
 import com.fitcore.api.domain.routine.request.RoutineGenerateRequest;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.account.MasterBootstrapService;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.link.TrainerLinks;
+import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.purge.WithdrawnUserDataPurger;
@@ -84,6 +86,8 @@ class LinkAcceptedCopiesIntegrationTest {
     private AcceptedCopies acceptedCopies;
     @Autowired
     private TrainerLinks links;
+    @Autowired
+    private TrainerMemberships memberships;
     @Autowired
     private com.fitcore.api.domain.trainer.privacy.PrivacyConsentService privacy;
     @Autowired
@@ -418,9 +422,14 @@ class LinkAcceptedCopiesIntegrationTest {
 
     // ------------------------------------------------------------ 연결과 계정
 
+    /** 새 규칙으로는 둘째 트레이너를 승인할 수 없으므로, 둘째부터는 예전에 만들어진 연결로 둔다. */
     private void approveMember(Login member, Login trainer) throws Exception {
         var service = com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE;
         privacy.grant(member.userId(), service, service.version());
+        if (memberships.approvedTrainerIds(member.userId()).stream().anyMatch(id -> !id.equals(trainer.userId()))) {
+            ApprovedLinkFixture.earlierTrainer(jdbc, trainer.userId(), member.userId());
+            return;
+        }
         var code = body(call(trainer, post("/api/trainer/members/code")), 200).required("code");
         var application = body(call(member, post("/api/trainer/members/applications"),
             "{\"code\":" + code + "}"), 200);

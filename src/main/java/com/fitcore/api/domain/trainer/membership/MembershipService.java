@@ -83,6 +83,9 @@ public class MembershipService {
     /**
      * 정원 안에서 신청을 승인하고 연결을 만든다. 정원 행을 잠그므로 마지막 한 자리를 두고 동시에 승인해도 하나만 된다.
      * 이미 활성인 신청을 다시 승인하면 정원과 관계없이 같은 결과를 돌려준다.
+     *
+     * <p>회원의 트레이너는 한 명이다. 회원 계정을 잠그므로 두 트레이너가 동시에 승인해도 하나만 된다. 다른 트레이너가 있으면
+     * 회원이 바로 그 연결을 끝내도 된다고 승인한 때에만, 예전 연결을 끝내고 새 연결을 만드는 일을 한 트랜잭션에서 한다.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Membership approve(String applicationId) {
@@ -96,14 +99,20 @@ public class MembershipService {
         if (application.status() == MembershipStatus.ACTIVE) {
             return view(application, trainerId);
         }
+        if (application.status() == MembershipStatus.PAUSED) {
+            throw MembershipException.relationshipPaused();
+        }
         if (application.status() != MembershipStatus.PENDING) {
             throw MembershipException.invalidState();
         }
-        if (store.activeCount(trainerId) >= maxMembers.orElseThrow(MembershipException::capacityNotSet)) {
-            throw MembershipException.capacityFull();
+        List<MembershipStore.Connection> replaced = store.otherTrainers(trainerId, memberId);
+        if (!replaced.isEmpty() && !transferApproved(application, replaced)) {
+            throw MembershipException.memberHasTrainer();
         }
+        memberships.requireSeat(trainerId, maxMembers);
 
         LocalDateTime now = utcNow();
+        replaced.forEach(previous -> store.endLink(previous.linkId(), now));
         store.activate(applicationId, openLink(application, now).getId(), now);
         return view(store.find(applicationId).orElseThrow(MembershipService::notFound), trainerId);
     }
@@ -186,6 +195,11 @@ public class MembershipService {
 
     // ----
 
+    /** 회원이 승인한 연결 하나뿐일 때만. 그 사이 다른 트레이너로 바뀌었거나 여럿이면 승인한 적이 없는 것과 같다. */
+    private static boolean transferApproved(MembershipStore.Row application, List<MembershipStore.Connection> others) {
+        return others.size() == 1 && others.getFirst().linkId().equals(application.transferLinkId());
+    }
+
     /**
      * 승인 전부터 열려 있던 연결은 이어받지 않고 닫는다. 승인 없이 만들어졌거나 epoch 가 지난 연결이라, 재사용하면
      * 거기에 붙은 예전 공유 동의까지 되살아난다.
@@ -221,13 +235,23 @@ public class MembershipService {
      */
     private static Membership view(MembershipStore.Row row, String viewerId) {
         boolean trainerView = row.trainerId().equals(viewerId);
-        String nickname = !trainerView ? row.trainerNickname() : row.status().open() ? row.memberNickname() : null;
-        // 제어 문자, 방향 전환 문자, 보이지 않는 문자로 이름을 속이지 못하게 한 줄로 정리한다.
-        String alias = nickname == null ? "" : nickname.replaceAll("[\\p{C}\\s]+", " ").strip();
-        return new Membership(row.applicationId(), row.status(),
-            !alias.isEmpty() ? alias : trainerView ? "회원" : "트레이너",
+        return new Membership(row.applicationId(), row.status(), trainerView ? memberAlias(row) : trainerAlias(row),
             row.status() == MembershipStatus.ACTIVE ? row.linkId() : null,
             row.createdAt().toInstant(ZoneOffset.UTC));
+    }
+
+    static String trainerAlias(MembershipStore.Row row) {
+        return alias(row.trainerNickname(), "트레이너");
+    }
+
+    static String memberAlias(MembershipStore.Row row) {
+        return alias(row.status().open() ? row.memberNickname() : null, "회원");
+    }
+
+    /** 제어 문자, 방향 전환 문자, 보이지 않는 문자로 이름을 속이지 못하게 한 줄로 정리한다. */
+    private static String alias(String nickname, String neutral) {
+        String alias = nickname == null ? "" : nickname.replaceAll("[\\p{C}\\s]+", " ").strip();
+        return alias.isEmpty() ? neutral : alias;
     }
 
     private String currentTrainer() {

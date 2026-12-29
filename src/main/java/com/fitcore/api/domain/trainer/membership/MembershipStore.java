@@ -24,7 +24,8 @@ import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.AccountAcces
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.ServiceConsentStarting;
 
 /**
- * V20 테이블의 SQL. 잠금 순서는 항상 계정(ID 순), 정원, 신청, 연결이다. 코드 행은 계정을 잠근 뒤에만 바꾼다.
+ * V20 테이블과 V38 의 일시 중지 SQL. 잠금 순서는 항상 계정(ID 순), 정원, 신청, 연결이다. 코드 행은 계정을 잠근 뒤에만
+ * 바꾼다.
  *
  * <p>계정·연결과 조인해도 되는 이유: V15 와 V20 의 FK 가 만들어졌다면 user_id 의 콜레이션이 서로 같다.
  */
@@ -46,24 +47,35 @@ class MembershipStore {
             + " AND EXISTS (SELECT 1 FROM trainer_privacy_consents pc WHERE pc.user_id = m.member_id"
             + " AND pc.purpose = 'SERVICE' AND pc.granted = 1 AND pc.access_epoch = m.member_epoch"
             + " AND pc.notice_version = '" + ConsentPurpose.SERVICE.version() + "')";
-    /** 승인할 때 만든 바로 그 연결이 아직 열려 있다. */
-    private static final String LINK_VALID =
+    /** 승인할 때 만든 바로 그 연결이 아직 끝나지 않았다. 일시 중지한 연결도 여기에 든다. */
+    private static final String LINK_OPEN =
         "l.trainer_id = m.trainer_id AND l.member_id = m.member_id AND l.active_marker = 1 AND l.revoked_at IS NULL"
             + " AND l.trainer_epoch = m.trainer_epoch AND l.member_epoch = m.member_epoch";
-    private static final String APPROVED = "m.status = 'ACTIVE' AND " + ACCOUNTS_VALID + " AND " + LINK_VALID;
+    /** 회원의 트레이너로 세는 연결. 중지한 것도 들어 있으므로 열람 권한이나 정원에는 APPROVED 를 쓴다. */
+    private static final String CONNECTED = "m.status = 'ACTIVE' AND " + ACCOUNTS_VALID + " AND " + LINK_OPEN;
+    private static final String APPROVED = CONNECTED + " AND l.paused_at IS NULL";
     private static final String SELECT_ROW = "SELECT m.application_id, m.trainer_id, m.member_id, m.trainer_epoch,"
-        + " m.member_epoch, m.status, m.code_hash, m.link_id, m.created_at,"
+        + " m.member_epoch, m.status, m.code_hash, m.link_id, m.transfer_link_id, m.created_at,"
+        + " l.created_at AS linked_at, l.paused_at, l.revoked_at,"
         + " t.nickname AS trainer_nickname, u.nickname AS member_nickname,"
-        + " CASE WHEN " + ACCOUNTS_VALID + " AND (m.status = 'PENDING' OR (" + LINK_VALID + "))"
+        + " CASE WHEN " + ACCOUNTS_VALID + " AND (m.status = 'PENDING' OR (" + LINK_OPEN + "))"
         + " THEN 1 ELSE 0 END AS still_valid" + FROM;
 
     private final NamedParameterJdbcTemplate jdbc;
     private final TrainerShareCleanup shareCleanup;
 
-    /** status 는 저장된 값이 아니라 계정과 연결까지 본 실제 상태다. */
+    /**
+     * status 는 저장된 값이 아니라 계정과 연결까지 본 실제 상태다. transferLinkId 는 이 신청이 승인되면 끝내도 된다고 회원이
+     * 승인한 연결이다.
+     */
     record Row(String applicationId, String trainerId, String memberId, long trainerEpoch, long memberEpoch,
-               MembershipStatus status, String codeHash, String linkId, LocalDateTime createdAt,
+               MembershipStatus status, String codeHash, String linkId, String transferLinkId, LocalDateTime createdAt,
+               LocalDateTime linkedAt, LocalDateTime pausedAt, LocalDateTime revokedAt,
                String trainerNickname, String memberNickname) {
+    }
+
+    /** 회원의 끝나지 않은 연결 하나 */
+    record Connection(String linkId, String trainerId, boolean paused) {
     }
 
     record Code(String hash, long trainerEpoch, LocalDateTime expiresAt) {
@@ -140,6 +152,60 @@ class MembershipStore {
             + " ORDER BY m.trainer_id", new MapSqlParameterSource("memberId", memberId), String.class);
     }
 
+    // ---- 회원마다 트레이너 한 명 ----
+
+    /**
+     * 이 회원과 이어진 다른 트레이너. 중지한 연결도 나온다. 이 규칙이 생기기 전의 회원은 둘 이상일 수 있다.
+     *
+     * <p>연결을 새로 만들거나 다시 시작하기 전에는 lockAccounts 로 회원을 잠근 뒤에 부른다. 그래야 다른 트레이너의 승인이
+     * 끼어들지 않는다 (READ_COMMITTED).
+     */
+    List<Connection> otherTrainers(String trainerId, String memberId) {
+        return jdbc.query("SELECT m.link_id, m.trainer_id, l.paused_at" + FROM
+                + " WHERE m.member_id = :memberId AND m.trainer_id <> :trainerId AND " + CONNECTED
+                + " ORDER BY l.created_at, m.link_id", pair(trainerId, memberId),
+            (rs, row) -> new Connection(rs.getString("link_id"), rs.getString("trainer_id"),
+                rs.getObject("paused_at", LocalDateTime.class) != null));
+    }
+
+    /** 이 신청이 승인되면 linkId 연결을 끝내도 된다는 회원의 승인. null 이면 승인을 거둔다. */
+    void saveTransfer(String applicationId, String linkId) {
+        jdbc.update("UPDATE trainer_memberships SET transfer_link_id = :linkId WHERE application_id = :id",
+            new MapSqlParameterSource("id", applicationId).addValue("linkId", linkId, Types.VARCHAR));
+    }
+
+    // ---- 연결 행 ----
+
+    /** 기본 키로만 잠근다. 해제와 같은 행을 같은 순서로 잠가 서로 기다리게 한다. */
+    void lockLink(String linkId) {
+        jdbc.queryForList("SELECT link_id FROM trainer_links WHERE link_id = :linkId FOR UPDATE",
+            new MapSqlParameterSource("linkId", linkId), String.class);
+    }
+
+    /** lockLink 를 먼저 불러야 한다. active_marker 는 1 로 남는다. */
+    void pauseLink(String linkId, LocalDateTime now) {
+        jdbc.update("UPDATE trainer_links SET paused_at = :now WHERE link_id = :linkId AND active_marker = 1",
+            new MapSqlParameterSource("linkId", linkId).addValue("now", now));
+    }
+
+    /** lockLink 를 먼저 불러야 한다. */
+    void resumeLink(String linkId) {
+        jdbc.update("UPDATE trainer_links SET paused_at = NULL WHERE link_id = :linkId AND active_marker = 1",
+            new MapSqlParameterSource("linkId", linkId));
+    }
+
+    /**
+     * 연결과 그 공유를 끝낸다. 그 사이 상대가 먼저 끝냈으면 그대로 둔다. 계정 열은 건드리지 않아야 외래 키 확인으로 예전
+     * 트레이너의 계정을 기다리지 않는다.
+     */
+    void endLink(String linkId, LocalDateTime now) {
+        lockLink(linkId);
+        jdbc.update("UPDATE trainer_links SET revoked_at = :now, active_marker = NULL"
+                + " WHERE link_id = :linkId AND active_marker = 1",
+            new MapSqlParameterSource("linkId", linkId).addValue("now", now));
+        shareCleanup.endLink(linkId);
+    }
+
     // ---- 참여 코드 ----
 
     /**
@@ -184,6 +250,12 @@ class MembershipStore {
     Optional<Row> find(String applicationId) {
         return jdbc.query(SELECT_ROW + " WHERE m.application_id = :id",
             new MapSqlParameterSource("id", applicationId), (rs, row) -> row(rs)).stream().findFirst();
+    }
+
+    /** 승인으로 만든 연결만 나온다. 부른 사람이 당사자인지는 확인하지 않는다. */
+    Optional<Row> findByLink(String linkId) {
+        return jdbc.query(SELECT_ROW + " WHERE m.link_id = :linkId",
+            new MapSqlParameterSource("linkId", linkId), (rs, row) -> row(rs)).stream().findFirst();
     }
 
     /** 잠근 뒤에 다시 읽으므로 기다리는 동안 바뀐 상태가 보인다 (READ_COMMITTED). */
@@ -275,12 +347,16 @@ class MembershipStore {
 
     private static Row row(ResultSet rs) throws SQLException {
         MembershipStatus status = MembershipStatus.valueOf(rs.getString("status"));
+        LocalDateTime pausedAt = rs.getObject("paused_at", LocalDateTime.class);
         if (status.open() && rs.getInt("still_valid") == 0) {
             status = status == MembershipStatus.PENDING ? MembershipStatus.CANCELED : MembershipStatus.RELEASED;
+        } else if (status == MembershipStatus.ACTIVE && pausedAt != null) {
+            status = MembershipStatus.PAUSED;
         }
         return new Row(rs.getString("application_id"), rs.getString("trainer_id"), rs.getString("member_id"),
             rs.getLong("trainer_epoch"), rs.getLong("member_epoch"), status, rs.getString("code_hash"),
-            rs.getString("link_id"), rs.getObject("created_at", LocalDateTime.class),
+            rs.getString("link_id"), rs.getString("transfer_link_id"), rs.getObject("created_at", LocalDateTime.class),
+            rs.getObject("linked_at", LocalDateTime.class), pausedAt, rs.getObject("revoked_at", LocalDateTime.class),
             rs.getString("trainer_nickname"), rs.getString("member_nickname"));
     }
 }

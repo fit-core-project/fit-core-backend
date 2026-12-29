@@ -38,10 +38,23 @@ public class TrainerShareCleanup {
         endLink(linkId, EndReason.WITHDRAWN);
     }
 
+    /**
+     * 연결을 잠시 중지할 때. 공유 동의, 공유와 거기에 딸린 글, 코치 도우미 허락을 끝내므로 다시 시작해도 회원이 새로 동의해야
+     * 한다. 연결은 끝나지 않았으므로 일정은 지우지 않는다.
+     */
+    public void pauseLink(String linkId) {
+        endConsent(linkId, EndReason.ACCESS_ENDED);
+        store.deleteMetricGrants(linkId);
+    }
+
     private void endLink(String linkId, EndReason reason) {
+        endConsent(linkId, reason);
+        store.deleteCoachingForLink(linkId);
+    }
+
+    private void endConsent(String linkId, EndReason reason) {
         store.activeConsent(linkId, true)
             .ifPresent(consent -> store.endConsent(consent.consentId(), reason, now()));
-        store.deleteCoachingForLink(linkId);
     }
 
     private static LocalDateTime now() {

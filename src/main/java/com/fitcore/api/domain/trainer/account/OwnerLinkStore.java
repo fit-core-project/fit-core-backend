@@ -42,13 +42,16 @@ class OwnerLinkStore {
         Map.entry("trainer_capacity_audit", List.of("trainer_id", "actor_id")),
         Map.entry("trainer_member_codes", List.of("trainer_id")),
         Map.entry("trainer_memberships", List.of("trainer_id", "member_id")),
+        Map.entry("invitations", List.of("actor_id", "user_id")),
         Map.entry("trainer_pt_participants", List.of("user_id")),
         Map.entry("trainer_pt_appointments", List.of("trainer_id", "member_id")),
         Map.entry("trainer_pt_session_events", List.of("trainer_id", "member_id")),
         Map.entry("weight_equipment", List.of("user_id")),
         Map.entry("weight_recommendations", List.of("user_id")),
         Map.entry("weight_analytics_consents", List.of("user_id")),
-        Map.entry("weight_trainer_permissions", List.of("trainer_id", "member_id")));
+        Map.entry("weight_trainer_permissions", List.of("trainer_id", "member_id")),
+        // 권한을 받은 계정의 로그인을 다른 계정으로 옮기면 그 권한이 말없이 끝난다.
+        Map.entry("delegation_grants", List.of("user_id")));
 
     private final NamedParameterJdbcTemplate jdbc;
 

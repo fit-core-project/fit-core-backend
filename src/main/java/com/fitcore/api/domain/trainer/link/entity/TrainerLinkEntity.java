@@ -56,6 +56,10 @@ public class TrainerLinkEntity {
     @Column(name = "revoked_at")
     private LocalDateTime revokedAt;
 
+    /** UTC. Set while paused. The link stays open, so activeMarker alone never proves access. */
+    @Column(name = "paused_at")
+    private LocalDateTime pausedAt;
+
     public boolean involves(String userId) {
         return trainerId.equals(userId) || memberId.equals(userId);
     }

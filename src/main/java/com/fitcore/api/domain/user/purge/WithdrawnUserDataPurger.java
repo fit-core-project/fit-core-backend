@@ -73,6 +73,10 @@ public class WithdrawnUserDataPurger {
             "UPDATE account_audit_logs SET target_user_id = NULL WHERE target_user_id = :userId"),
         Map.entry("account_audit_actors",
             "UPDATE account_audit_logs SET actor_user_id = NULL WHERE actor_user_id = :userId"),
+        Map.entry("delegation_audit_targets",
+            "UPDATE delegation_audit SET target_user_id = NULL WHERE target_user_id = :userId"),
+        Map.entry("delegation_audit_actors",
+            "UPDATE delegation_audit SET actor_user_id = NULL WHERE actor_user_id = :userId"),
         Map.entry("social_accounts",
             "DELETE FROM social_accounts WHERE user_id = :userId"),
         // 소유자의 샌드박스 계정은 스스로 탈퇴할 수 없다. 여기서 탈퇴 처리하면 다음 정리 때 다른 계정과 똑같이 지워진다.

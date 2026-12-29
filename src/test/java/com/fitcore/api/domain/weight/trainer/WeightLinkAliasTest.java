@@ -31,6 +31,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -116,7 +117,7 @@ class WeightLinkAliasTest {
     @Test
     void theLinkIdChoosesOneOfTwoTrainersAndOnlyThatOneIsLetIn() throws Exception {
         String second = user("TRAINER");
-        String secondLink = connect(second, member);
+        String secondLink = ApprovedLinkFixture.earlierTrainer(jdbc, second, member);
         assertRefused(share(member, null), 400, "WEIGHT_TRAINER_REQUIRED");
         assertRefused(share(member, secondLink), 409, "WEIGHT_WORKOUT_SHARE_REQUIRED");
         assertThat(permissions(member)).isZero();
@@ -179,7 +180,7 @@ class WeightLinkAliasTest {
     // ------------------------------------------------------------ 끝난 연결
 
     private enum Ending {
-        DISCONNECTED, SERVICE_WITHDRAWN, TRAINER_EPOCH_CHANGED, MEMBER_EPOCH_CHANGED, TRAINER_DEMOTED, APPROVAL_MISSING,
+        DISCONNECTED, PAUSED, SERVICE_WITHDRAWN, TRAINER_EPOCH_CHANGED, MEMBER_EPOCH_CHANGED, TRAINER_DEMOTED, APPROVAL_MISSING,
         SENSITIVE_WITHDRAWN, SHARE_CONSENT_WITHDRAWN, WORKOUT_SHARE_REVOKED
     }
 
@@ -191,6 +192,7 @@ class WeightLinkAliasTest {
 
         switch (ending) {
             case DISCONNECTED -> assertThat(call(member, delete(LINKS + "/" + link)).getStatus()).isEqualTo(204);
+            case PAUSED -> ok(call(trainer, post("/api/trainer/relationships/{id}/pause", link)));
             case SERVICE_WITHDRAWN -> privacy.withdraw(member, ConsentPurpose.SERVICE);
             case TRAINER_EPOCH_CHANGED -> role(trainer, "TRAINER");
             case MEMBER_EPOCH_CHANGED -> role(member, "MEMBER");
@@ -262,7 +264,7 @@ class WeightLinkAliasTest {
     @Test
     void aValueThatNamesTwoOfTheMembersTrainersTurnsNothingOn() throws Exception {
         String twin = user("TRAINER", link);
-        String twinLink = connect(twin, member);
+        String twinLink = ApprovedLinkFixture.earlierTrainer(jdbc, twin, member);
         shareWorkout(member, twinLink);
         assertRefused(share(member, link), 400, "WEIGHT_TRAINER_REQUIRED");
         assertThat(permissions(member)).isZero();

@@ -316,6 +316,7 @@ class CustomOAuth2UserServiceTest {
                 };
             }
         };
+        InvitedLogin.prepare(service, provider, session);
         return (PrincipalDetails) new TransactionTemplate(transactionManager)
             .execute(status -> service.loadUser(userRequest(provider)));
     }

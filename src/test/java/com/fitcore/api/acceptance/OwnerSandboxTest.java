@@ -332,6 +332,8 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         "DELETE, /api/profile/me", "GET, /api/admin/audit-logs", "POST, /api/admin/accounts/search",
         "GET, /api/admin/ai-budget", "GET, /api/admin/exercises", "GET, /api/dev/anything",
         "POST, /api/v1/auth/agreements", "GET, /api/v1/auth/social-accounts", "POST, /api/v1/auth/owner-link/open",
+        "POST, /api/v1/auth/email/login", "POST, /api/v1/auth/email/signup/complete",
+        "POST, /api/v1/auth/email/link/start", "GET, /api/v1/auth/email/link", "DELETE, /api/v1/auth/email/link",
         "GET, /api/v1/admin/other", "POST, /api/trainer-applications/me", "PATCH, /api/profile/me",
         "GET, /api/profile/me/", "GET, /api/some-later-feature", "GET, /swagger-ui.html", "GET, /"
     })

@@ -29,13 +29,18 @@ class SandboxResetCoverageTest {
     private static final Set<String> KEPT = Set.of(
         // 계정과 로그인, 관리 이력
         "user_profiles", "social_accounts", "login_sessions", "account_audit_logs",
+        // 합성 계정은 초대를 만들거나 쓸 수 없어 지울 행이 없다 (InvitationIntegrationTest).
+        "invitations",
+        // 소유자가 실제 계정에 준 권한. 합성 계정은 로그인할 수 없어 여기에 행이 생기지 않는다.
+        "delegation_invites", "delegation_grants", "delegation_mfa", "delegation_audit", "auth_login_states",
+        "email_credentials", "email_challenges",
         // 실제 AI 사용량과 금액
         "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
         // 사용자를 가리키지 않는 집계와 기준 자료
         "trainer_privacy_ai_daily", "trainer_privacy_ai_contributors", "trainer_privacy_reports",
-        "weight_feedback_weekly", "exercise_tier", "flyway_schema_history",
-        // 백업과 복원 연습 기록
-        "operations_evidence");
+        "weight_feedback_weekly", "exercise_tier", "flyway_schema_history", "research_reports", "operations_evidence",
+        // 합성 계정은 연구에 동의할 수 없어 행이 생기지 않는다(ResearchConsentApiTest)
+        "research_consents");
 
     @Autowired
     private JdbcTemplate jdbc;

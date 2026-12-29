@@ -59,6 +59,9 @@ public class SandboxMemberships {
     private void link(String trainerId, List<String> memberIds, LocalDateTime now) {
         long trainerEpoch = trainerAccess.epoch(trainerId);
         for (String memberId : memberIds) {
+            if (!store.otherTrainers(trainerId, memberId).isEmpty()) {
+                throw new IllegalStateException("A sandbox member already has a trainer.");
+            }
             long memberEpoch = trainerAccess.epoch(memberId);
             String linkId = links.saveAndFlush(TrainerLinkEntity.builder()
                 .trainerId(trainerId)

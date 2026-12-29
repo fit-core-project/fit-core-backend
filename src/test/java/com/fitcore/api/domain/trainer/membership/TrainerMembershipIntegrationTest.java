@@ -279,15 +279,22 @@ class TrainerMembershipIntegrationTest {
     }
 
     @Test
-    void twoTrainersCanApproveTheSameMemberAtOnce() throws Exception {
+    void onlyOneOfTwoTrainersApprovingTheSameMemberAtOnceSucceeds() throws Exception {
         setCapacity(trainerA, 1);
         setCapacity(trainerB, 1);
         String first = pending(trainerA, memberA);
         String second = pending(trainerB, memberA);
 
-        assertThat(race(List.<Callable<Integer>>of(
-            () -> approveStatus(trainerA, first), () -> approveStatus(trainerB, second)))).containsOnly(200);
-        assertThat(memberships.approvedTrainerIds(memberA)).containsExactlyInAnyOrder(trainerA, trainerB);
+        List<Integer> statuses = race(List.<Callable<Integer>>of(
+            () -> approveStatus(trainerA, first), () -> approveStatus(trainerB, second)));
+
+        assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+        boolean firstWon = statuses.getFirst() == 200;
+        assertThat(memberships.approvedTrainerIds(memberA)).containsExactly(firstWon ? trainerA : trainerB);
+        assertThat(count("trainer_links", "member_id", memberA)).isEqualTo(1);
+        // 진 쪽의 신청은 대기 중으로 남고, 이미 다른 트레이너가 있다는 이유로만 거절된다.
+        assertError(firstWon ? approve(trainerB, second) : approve(trainerA, first), 409, "TRAINER_MEMBER_HAS_TRAINER");
+        assertThat(statusSeenBy(firstWon ? trainerB : trainerA, firstWon ? second : first)).isEqualTo("PENDING");
     }
 
     @Test
