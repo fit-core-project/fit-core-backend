@@ -37,13 +37,15 @@ record Exercise(String id, String nameKr, String nameEn, String primaryMuscle, S
         return Set.of("static", "cardio").contains(key(movementType));
     }
 
+    /** 적힌 kg 은 몸무게에 더한 무게일 수 있다. 그러면 추정 1RM 이나 증가율을 계산할 수 없다. */
     boolean usesBodyweight() {
         return tokens(equipment).contains("bodyweight");
     }
 
-    /** 적힌 kg 이 몸무게에 더한 무게뿐이다. 추정 1RM 을 계산할 수 없다. */
-    boolean bodyweightOnly() {
-        return tokens(equipment).equals(List.of("bodyweight"));
+    /** 박스, 밴드, 공은 kg 으로 고르는 기구가 아니다. */
+    boolean takesWeight() {
+        return tokens(equipment).stream()
+            .anyMatch(Set.of("barbell", "dumbbell", "cable", "machine", "plate")::contains);
     }
 
     boolean named(String name) {

@@ -22,6 +22,10 @@ class HistoryFactsTest {
         new Exercise("47", "푸시업", "Push-up", "chest", null, "BODYWEIGHT", "COMPOUND", "chest");
     private static final Exercise DIP =
         new Exercise("50", "딥스", "Dips", "chest", null, "BODYWEIGHT, MACHINE", "COMPOUND", "chest");
+    private static final Exercise BOX_JUMP =
+        new Exercise("161", "박스 점프", "Box Jump", "chest", null, "BOX", "PLYOMETRIC", "knees");
+    private static final Exercise PINCH =
+        new Exercise("140", "플레이트 핀치 홀드", "Plate Pinch Hold", "chest", null, "PLATE", "STATIC", "forearm");
     private static final Exercise PLANK =
         new Exercise("26", "플랭크", "Plank", "abs", null, "BODYWEIGHT", "STATIC", "abs");
 
@@ -36,7 +40,7 @@ class HistoryFactsTest {
     }
 
     private static HistoryFacts facts(Exercise exercise, SetRow... rows) {
-        return new HistoryFacts(exercise, List.of(BENCH, MACHINE, PUSH_UP, DIP), List.of(rows), TODAY);
+        return new HistoryFacts(exercise, List.of(BENCH, MACHINE, PUSH_UP, DIP, PINCH), List.of(rows), TODAY);
     }
 
     @SuppressWarnings("unchecked")
@@ -140,14 +144,15 @@ class HistoryFactsTest {
     void muscleGrowthComparesEachExerciseOnlyWithItself() {
         HistoryFacts facts = facts(BENCH,
             set("30", 1, "working", 110.0, 5), set("40", 2, "working", 60.0, 5), set("47", 3, "working", 20.0, 5),
+            set("50", 3, "working", 10.0, 5), set("50", 62, "working", 5.0, 5),
             set("30", 60, "working", 100.0, 5), set("40", 61, "working", 50.0, 5), set("47", 62, "working", 5.0, 5),
             set("40", 400, "working", 120.0, 5));
 
-        assertThat(facts.muscle()).as("+10% and +20%; added load on a push-up is not a maximum")
+        assertThat(facts.muscle()).as("+10% and +20%; load added to a push-up or a dip is not a maximum")
             .containsEntry("growth90dPct", 15.0).containsEntry("growth365dPct", null)
             .containsEntry("nowVsAllTimePct", 75.0);
         assertThat(facts.history(Set.of())).as("Other exercises never become sessions").hasSize(2);
-        assertThat(map(map(facts.volume().get("muscle")).get("days7"))).containsEntry("sets", 3);
+        assertThat(map(map(facts.volume().get("muscle")).get("days7"))).containsEntry("sets", 4);
         assertThat(facts.sameMuscleMaintained()).isTrue();
         assertThat(facts(BENCH, set("40", 28, "working", 50.0, 5)).sameMuscleMaintained()).isFalse();
         assertThat(facts(BENCH, set("40", 27, "working", 50.0, 5)).sameMuscleMaintained()).isTrue();
@@ -163,18 +168,39 @@ class HistoryFactsTest {
         assertThat(unweighted.trend()).as("Repetitions").isEqualTo(Map.of("direction", "UP", "changePct", 50.0));
         assertThat(unweighted.representative()).containsEntry("reps", 10).containsEntry("estimatedMaxKg", null);
 
-        HistoryFacts added = facts(PUSH_UP, set("47", 1, "working", 10.0, 8), set("47", 2, "working", null, 20));
-        assertThat(added.unit()).isEqualTo("KG");
-        assertThat(added.history(Set.of())).hasSize(1);
-        assertThat(added.recent()).hasSize(1);
-        assertThat(added.representative()).as("10 kg on top of the body is not the whole load").isNull();
-        assertThat(added.best()).containsEntry("allTime", null);
-        assertThat(added.strongest()).isEmpty();
+        for (Exercise exercise : List.of(PUSH_UP, DIP)) {
+            HistoryFacts added = facts(exercise, set(exercise.id(), 1, "working", 10.0, 8),
+                set(exercise.id(), 2, "working", null, 20));
+            assertThat(added.unit()).isEqualTo("KG");
+            assertThat(added.history(Set.of())).hasSize(1);
+            assertThat(added.recent()).hasSize(1);
+            assertThat(added.representative()).as("10 kg on top of the body is not the whole load").isNull();
+            assertThat(added.best()).containsEntry("allTime", null);
+            assertThat(added.strongest()).isEmpty();
+        }
 
         assertThat(facts(PUSH_UP).unit()).isEqualTo("BODYWEIGHT");
         assertThat(facts(BENCH).unit()).isEqualTo("KG");
         assertThat(facts(Exercise.unknown("my-lift")).unit()).isNull();
         assertThat(facts(Exercise.unknown("my-lift"), set("my-lift", 1, "working", 30.0, 5)).unit()).isEqualTo("KG");
+    }
+
+    @Test
+    void trainingWithoutAWrittenWeightIsNotAnEmptyHistory() {
+        for (Exercise exercise : List.of(BOX_JUMP, BENCH)) {
+            HistoryFacts facts = facts(exercise, set(exercise.id(), 1, "working", null, 8),
+                set(exercise.id(), 2, "working", null, 8), set(exercise.id(), 3, "working", null, 6));
+            assertThat(facts.unit()).isNull();
+            assertThat(facts.history(Set.of())).hasSize(3);
+            assertThat(facts.recent()).hasSize(3);
+            assertThat(facts.recent().getFirst()).containsEntry("weightKg", null).containsEntry("reps", 8);
+            assertThat(facts.trend()).isNull();
+        }
+        assertThat(facts(BOX_JUMP).unit()).isNull();
+        HistoryFacts forgotten = facts(BENCH, set("30", 1, "working", null, 5), set("30", 2, "working", 80.0, 5));
+        assertThat(forgotten.unit()).as("One session without a weight does not hide the others").isEqualTo("KG");
+        assertThat(forgotten.history(Set.of())).hasSize(1);
+        assertThat(forgotten.excludedSets()).containsEntry("other", 1);
     }
 
     @Test
@@ -184,6 +210,10 @@ class HistoryFactsTest {
         assertThat(facts.unit()).isEqualTo("SECONDS");
         assertThat(map(((List<?>) facts.history(Set.of()).getFirst().get("sets")).getFirst()))
             .containsEntry("kg", null).containsEntry("reps", null);
+        assertThat(facts.recent().getFirst()).as("60 seconds are not 60 repetitions")
+            .containsEntry("weightKg", null).containsEntry("reps", null);
+        assertThat(map(map(facts(BENCH, set("140", 1, "working", 20.0, 30)).volume().get("muscle")).get("days7")))
+            .isEqualTo(Map.of("sets", 1, "kg", 0.0));
         assertThat(facts.trend()).isNull();
         assertThat(facts.representative()).isNull();
         assertThat(facts.excludedSets().values()).containsOnly(0);

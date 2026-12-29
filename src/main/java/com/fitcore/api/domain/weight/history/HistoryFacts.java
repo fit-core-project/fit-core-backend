@@ -41,8 +41,9 @@ final class HistoryFacts {
     private final LocalDate today;
     private final List<SetRow> rows;
     private final List<SetRow> own;
-    /** 추정 1RM 을 서로 비교할 수 있는 운동. 버티는 운동과 맨몸 전용 운동은 빠진다. */
+    /** 추정 1RM 을 계산할 수 있는 운동. 버티는 운동과 맨몸으로도 하는 운동은 빠진다. */
     private final Set<String> comparable;
+    private final Set<String> timed;
     private final String unit;
     private final Map<String, Session> sessions;
 
@@ -52,24 +53,28 @@ final class HistoryFacts {
         this.rows = rows;
         this.own = rows.stream().filter(row -> row.exerciseId().equals(exercise.id())).toList();
         this.comparable = Stream.concat(Stream.of(exercise), sameMuscle.stream())
-            .filter(other -> !other.timed() && !other.bodyweightOnly()).map(Exercise::id).collect(Collectors.toSet());
+            .filter(other -> !other.timed() && !other.usesBodyweight()).map(Exercise::id).collect(Collectors.toSet());
+        this.timed = Stream.concat(Stream.of(exercise), sameMuscle.stream())
+            .filter(Exercise::timed).map(Exercise::id).collect(Collectors.toSet());
         this.unit = findUnit();
         this.sessions = findSessions();
     }
 
-    /** 맨몸으로도 하는 운동은 가장 최근 세션에 무게를 적었는지로 정한다. */
+    /**
+     * 맨몸으로도 하는 운동은 가장 최근 세션에 무게를 적었는지로 정한다. 다른 운동은 무게를 한 번도 적지 않았으면 단위를 모르는
+     * 것으로 둔다. kg 으로 보면 무게 없는 세트가 모두 빠져 운동한 적이 없는 것처럼 보인다.
+     */
     private String findUnit() {
         if (exercise.timed()) {
             return "SECONDS";
         }
-        String latest = own.stream().filter(SetRow::effort).map(SetRow::sessionId).findFirst().orElse(null);
-        if (own.stream().anyMatch(row -> row.effort() && row.sessionId().equals(latest) && row.kg() != null)) {
-            return "KG";
-        }
+        List<SetRow> efforts = own.stream().filter(SetRow::effort).toList();
         if (exercise.usesBodyweight()) {
-            return "BODYWEIGHT";
+            return efforts.stream().anyMatch(row -> row.kg() != null
+                && row.sessionId().equals(efforts.getFirst().sessionId())) ? "KG" : "BODYWEIGHT";
         }
-        return exercise.equipment() == null ? null : "KG";
+        return efforts.isEmpty() ? exercise.takesWeight() ? "KG" : null
+            : efforts.stream().anyMatch(row -> row.kg() != null) ? "KG" : null;
     }
 
     /** 준비 세트만 한 날은 한 번으로 세지 않는다. */
@@ -134,8 +139,8 @@ final class HistoryFacts {
         return sessions.values().stream().map(this::top).map(set -> {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("date", set.date().toString());
-            entry.put("weightKg", set.kg());
-            entry.put("reps", set.reps());
+            entry.put("weightKg", exercise.timed() ? null : set.kg());
+            entry.put("reps", exercise.timed() ? null : set.reps());
             entry.put("rir", set.rir());
             return entry;
         }).toList();
@@ -213,7 +218,8 @@ final class HistoryFacts {
         for (int days : List.of(DAYS_WEEK, DAYS_MONTH)) {
             List<SetRow> done = source.stream().filter(row -> row.kind().work() && within(row, days)).toList();
             volume.put("days" + days, Map.of("sets", done.size(), "kg", round(done.stream()
-                .filter(row -> row.kg() != null).mapToDouble(row -> row.kg() * row.reps()).sum(), 1)));
+                .filter(row -> row.kg() != null && !timed.contains(row.exerciseId()))
+                .mapToDouble(row -> row.kg() * row.reps()).sum(), 1)));
         }
         return volume;
     }
