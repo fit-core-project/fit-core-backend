@@ -18,12 +18,16 @@ import com.fitcore.api.domain.trainer.cost.BudgetPosition.State;
  *
  * <p>선불은 85%·95% 차단선이 없어 remainingUsd 가 승인 금액에서 남은 전부다. 두 풀이 한 금액을 함께 쓰므로 pools 의
  * limitUsd 와 remainingUsd 는 양쪽에 같은 공용 값이 나오며 더하면 안 된다. committedUsd 와 heldUsd 만 풀별 값이다.
+ *
+ * <p>externalTestReservationUsd 는 선불 원장에 실제로 적힌 외부 시험 몫이고 없으면 필드도 없다. externalUsd 에 이미 들어 있고
+ * remainingUsd 에서 이미 빠져 있으므로 다시 빼면 안 된다.
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record AdminAiBudget(boolean enabled, String cycleId, String expiresAt, String grantUsd, String externalUsd,
                             String qaHeldUsd, String reserveUsd, String committedUsd, String heldUsd,
                             String remainingUsd, BigDecimal usedPercent, State state, List<Pool> pools,
-                            BudgetBlock blockReason, @JsonInclude(JsonInclude.Include.NON_NULL) String mode) {
+                            BudgetBlock blockReason, @JsonInclude(JsonInclude.Include.NON_NULL) String mode,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String externalTestReservationUsd) {
     private static final BigDecimal PREPAID_WARN_PERCENT = BigDecimal.valueOf(70);
 
     public record Pool(String pool, String limitUsd, String committedUsd, String heldUsd, String remainingUsd) {
@@ -35,7 +39,7 @@ public record AdminAiBudget(boolean enabled, String cycleId, String expiresAt, S
         return new AdminAiBudget(config.enabled(), null, null, zero, zero, zero, zero, zero, zero, zero,
             BigDecimal.ZERO, State.OFF,
             Stream.of(BudgetPool.values()).map(pool -> new Pool(pool.name(), zero, zero, zero, zero)).toList(),
-            config.problem(), mode(config));
+            config.problem(), mode(config), null);
     }
 
     static AdminAiBudget of(AiBudgetConfig config, BudgetPosition position, Optional<BudgetBlock> closed) {
@@ -56,7 +60,8 @@ public record AdminAiBudget(boolean enabled, String cycleId, String expiresAt, S
             BudgetMoney.usd(cycle.grant()), BudgetMoney.usd(cycle.external()), BudgetMoney.usd(cycle.qaHeld()),
             BudgetMoney.usd(cycle.reserve()), BudgetMoney.usd(position.committed()), BudgetMoney.usd(position.held()),
             BudgetMoney.usd(closed.isPresent() ? 0 : remaining), position.usedPercent(), state, pools,
-            closed.orElseGet(() -> limitReason(config, position, state)), mode(config));
+            closed.orElseGet(() -> limitReason(config, position, state)), mode(config),
+            prepaid && cycle.external() > 0 ? BudgetMoney.usd(cycle.external()) : null);
     }
 
     /** 비율로 막지 않으므로 STOP 은 어떤 기능도, LIMIT 은 일부 기능이 남은 금액에 들어가지 않을 때만 나온다. */
