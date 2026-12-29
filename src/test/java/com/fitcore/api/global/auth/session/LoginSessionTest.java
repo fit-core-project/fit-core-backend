@@ -249,6 +249,8 @@ class LoginSessionTest {
         Reply old = exchange(login(), null);
         Reply renewed = exchange(login(), old.credential());
 
+        assertThat(profile(old.accessToken())).isEqualTo(401);
+        assertThat(profile(renewed.accessToken())).isEqualTo(200);
         assertThat(refresh(old.credential()).code()).isEqualTo("SESSION_INVALID");
         assertThat(refresh(renewed.credential()).status()).isEqualTo(200);
     }
@@ -280,10 +282,14 @@ class LoginSessionTest {
     void anOldCredentialEndsTheWholeSessionForGood(int generations) throws Exception {
         String stolen = exchange(login(), null).credential();
         String current = stolen;
+        String accessToken = null;
         for (int i = 0; i < generations; i++) {
             elapse(Duration.ofHours(1));
-            current = refresh(current).credential();
+            Reply renewed = refresh(current);
+            current = renewed.credential();
+            accessToken = renewed.accessToken();
         }
+        assertThat(profile(accessToken)).isEqualTo(200);
         elapse(Duration.ofSeconds(61));
 
         Reply reused = refresh(stolen);
@@ -292,6 +298,7 @@ class LoginSessionTest {
         assertThat(reused.setCookie()).isNull(); // 다른 탭이 방금 받은 쿠키를 지우지 않는다.
         assertThat(revoked()).isTrue();
         assertThat(refresh(current).code()).isEqualTo("SESSION_INVALID");
+        assertThat(profile(accessToken)).isEqualTo(401);
     }
 
     @Test
@@ -384,6 +391,34 @@ class LoginSessionTest {
         for (String cookie : new String[] {null, "", "x".repeat(64), "bad value"}) {
             assertThat(refresh(cookie).code()).isEqualTo("SESSION_INVALID");
         }
+    }
+
+    /** 로그인 리다이렉트의 코드부터 로그아웃까지. 이미 받은 토큰도 만료를 기다리지 않고 거부한다. */
+    @Test
+    void logoutEndsEveryAccessTokenOfTheLoginAtOnce() throws Exception {
+        Reply first = exchange(login(), null);
+        Reply second = refresh(first.credential());
+        Reply otherDevice = exchange(login(), null);
+        for (Reply reply : List.of(first, second, otherDevice)) {
+            assertThat(profile(reply.accessToken())).isEqualTo(200);
+        }
+
+        assertThat(call("/logout", null, second.credential()).status()).isEqualTo(204);
+
+        for (Reply reply : List.of(first, second)) {
+            assertThat(claims(reply.accessToken()).getExpiration()).isAfter(Date.from(Instant.now().plusSeconds(3000)));
+            assertThat(profile(reply.accessToken())).isEqualTo(401);
+        }
+        assertThat(profile(otherDevice.accessToken())).isEqualTo(200);
+
+        // 끝난 토큰을 함께 보내면 쿠키를 보기 전에 거부한다. 그래서 두 요청에는 Authorization 을 보내지 않는다.
+        for (String path : List.of("/refresh", "/logout")) {
+            Reply reply = call(path, first.accessToken(), otherDevice.credential());
+            assertThat(reply.status()).isEqualTo(401);
+            assertThat(reply.code()).isEqualTo("U003");
+            assertThat(reply.setCookie()).isNull();
+        }
+        assertThat(refresh(otherDevice.credential()).status()).isEqualTo(200);
     }
 
     @Test

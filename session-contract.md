@@ -2,7 +2,8 @@
 
 Base `e279d3e`, branch `feature/session-30d-1229`, 2026-12-29. Migration `V29`. No new environment variable.
 
-- The access JWT stays a 1-hour Bearer token, used exactly as today.
+- The access JWT stays a 1-hour Bearer token, used exactly as today. One from a session stops working **at once** when that
+  session ends, for example at logout, even if its hour is not over.
 - A refresh credential in an HttpOnly cookie gets new access JWTs until **30 days after the social login**. Refreshing
   never moves that end. After it, the person signs in again.
 - **The social login redirect changes** to `{FE}/oauth2/redirect#code=<code>`, or `{FE}/oauth2/redirect?mode=<mode>#code=<code>`
@@ -101,12 +102,17 @@ is harmless, and the next login overwrites it.
   state and reload.
 - Linking a social login still needs a real login from the last 5 minutes. A refresh does not count: `REAUTH_REQUIRED`
   means a new social login, followed by `exchange`.
-- After `logout`, drop the access JWT in every tab. One that was already issued stays valid until it expires, up to 1 hour.
+- After `logout`, drop the access JWT in every tab. The backend refuses it from then on with `401` `U003`, in every tab and for
+  every JWT of that login. Other logins of the same person, for example on another device, go on.
 
 ## 7. What ends a session
 
-Checked against the database on every refresh: logout, 30 days, reuse of an old credential, withdrawal, suspension (also
-after a later restore), a role change, and unlinking or moving the social login that was used. The new JWT carries the
-login's original permission epoch, so a refresh never gives more than that login had. Roles are read on every request.
+Checked against the database on every refresh: logout, 30 days, reuse of an old credential, a new login in the same browser,
+withdrawal, suspension (also after a later restore), a role change, and unlinking or moving the social login that was used.
+The new JWT carries the login's original permission epoch, so a refresh never gives more than that login had. Roles are read
+on every request.
+
+Every API request with a session's JWT makes the same checks, so all of these take effect on the next request, not after the
+hour. The JWT names its session in the `ls` claim by the login's id, never by anything from the refresh cookie.
 
 Logins made before this release have no session. They work until their JWT expires, as today.

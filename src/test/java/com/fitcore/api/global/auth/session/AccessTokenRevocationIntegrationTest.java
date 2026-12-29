@@ -43,6 +43,7 @@ import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.global.auth.jwt.TokenProvider;
+import com.fitcore.api.global.auth.proof.LoginProofStore;
 
 /** 로그인 세션이 끝나면 이미 발급한 액세스 토큰도 만료를 기다리지 않고 거부된다. 실제 필터와 API, H2 를 쓴다. */
 @SpringBootTest(properties = "app.frontend-url=http://localhost:3000")
@@ -57,6 +58,8 @@ class AccessTokenRevocationIntegrationTest {
     private MockMvc mockMvc;
     @Autowired
     private TokenProvider tokens;
+    @Autowired
+    private LoginProofStore loginProofs;
     @Autowired
     private UserRepository users;
     @Autowired
@@ -134,7 +137,7 @@ class AccessTokenRevocationIntegrationTest {
         }
     }
 
-    /** 아직 로그인한 지 5분이 안 됐으므로, 거부되는 이유는 갱신한 토큰이라는 것뿐이다. */
+    /** 아직 로그인한 지 5분이 안 됐고 일회용 코드도 있으므로, 거부되는 이유는 갱신한 토큰이라는 것뿐이다. */
     @Test
     void aRenewedTokenCannotBeExchangedEvenRightAfterTheLogin() throws Exception {
         String access = exchange(login(account)).access();
@@ -143,7 +146,7 @@ class AccessTokenRevocationIntegrationTest {
         assertThat(principal.hasFreshLogin()).isTrue();
         assertThat(principal.getLoginId()).isNull();
         mockMvc.perform(post(SESSION_API + "exchange").header(HttpHeaders.ORIGIN, ORIGIN)
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginProofs.issue(access)))
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("LOGIN_PROOF_INVALID"));
         assertAccepted(access);
@@ -210,6 +213,7 @@ class AccessTokenRevocationIntegrationTest {
         return new Account(user, socialAccountId);
     }
 
+    /** 서버에만 두는 로그인 토큰. */
     private String login(Account who) {
         PrincipalDetails login = new PrincipalDetails(who.user(), Map.of(), who.socialAccountId());
         return tokens.createToken(new UsernamePasswordAuthenticationToken(login, null, login.getAuthorities()), null);
@@ -217,7 +221,7 @@ class AccessTokenRevocationIntegrationTest {
 
     private Session exchange(String proof) throws Exception {
         return session(mockMvc.perform(post(SESSION_API + "exchange").header(HttpHeaders.ORIGIN, ORIGIN)
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + proof))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginProofs.issue(proof)))
             .andExpect(status().isOk()).andReturn().getResponse());
     }
 

@@ -107,12 +107,6 @@ public class TokenProvider {
             .compact();
     }
 
-    /** 로그인 세션과 이어지지 않아 로그아웃해도 만료될 때까지 유효하다. 세션의 토큰은 loginId 를 받는 쪽으로 만든다. */
-    public AccessToken renew(
-        String userId, String socialAccountId, long epoch, Instant loginAt, Instant notAfter) {
-        return renew(userId, socialAccountId, epoch, loginAt, notAfter, null);
-    }
-
     /**
      * 로그인 세션으로 새 토큰을 만든다. 로그인이 더는 유효하지 않으면 getAuthentication 과 같은 예외로 거부한다.
      * epoch 와 loginAt 은 로그인 당시 값이라, 그 뒤에 바뀐 권한을 얻거나 방금 로그인한 것으로 보이지 않는다.
