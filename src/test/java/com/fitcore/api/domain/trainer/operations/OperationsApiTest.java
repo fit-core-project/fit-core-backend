@@ -1,0 +1,418 @@
+package com.fitcore.api.domain.trainer.operations;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
+import com.fitcore.api.domain.trainer.account.AccountAuditAction;
+import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
+import com.fitcore.api.domain.user.entity.UserProfileEntity;
+import com.fitcore.api.domain.user.enums.UserStatus;
+import com.fitcore.api.domain.user.repository.UserRepository;
+import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.SandboxFilter;
+import com.fitcore.api.global.auth.jwt.JwtFilter;
+import com.fitcore.api.global.auth.jwt.TokenProvider;
+
+/** 실제 보안 필터, Flyway, H2 로 확인한다. 모든 식별자와 수치는 합성 값이다. */
+@SpringBootTest(properties = {
+    "fit.trainer.enabled=true",
+    "app.trainer.master.enabled=true",
+    "app.trainer.master.provider=kakao",
+    "app.trainer.master.subject=" + OperationsApiTest.OWNER_SUBJECT,
+    "ai.paid.account-per-day=40",
+    "ai.paid.global-per-day=1000"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class OperationsApiTest {
+    static final String OWNER_SUBJECT = "synthetic-owner-operations-test";
+    private static final String PATH = "/api/trainer/admin/operations";
+    private static final String SHA = "ab".repeat(32);
+
+    @Autowired
+    private MockMvc mockMvc;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private TokenProvider tokenProvider;
+    @Autowired
+    private UserRepository users;
+
+    private Login owner;
+
+    private record Login(String userId, String token) {
+    }
+
+    @BeforeEach
+    void startEmpty() {
+        for (String table : List.of("operations_evidence", "ai_budget_reservations", "ai_budget_cycles",
+            "ai_request_limits", "account_audit_logs", "trainer_capacity_audit", "trainer_memberships", "trainer_links",
+            "trainer_member_capacities", "trainer_privacy_consents", "social_accounts")) {
+            jdbc.update("DELETE FROM " + table);
+        }
+        jdbc.update("DELETE FROM user_profiles");
+        owner = login("ADMIN", OWNER_SUBJECT);
+    }
+
+    // ---- 권한 ----
+
+    @Test
+    void onlyTheOwnerAndDelegatedAdminsCanRead() throws Exception {
+        mockMvc.perform(get(PATH)).andExpect(status().isUnauthorized());
+        Login legacyAdmin = login("MEMBER", subject());
+        jdbc.update("UPDATE user_profiles SET role = 'ROLE_ADMIN' WHERE user_id = ?", legacyAdmin.userId());
+        Login adminWithoutDelegation = login("ADMIN", subject());
+        for (Login other : List.of(login("MEMBER", subject()), login("TRAINER", subject()), legacyAdmin,
+            adminWithoutDelegation)) {
+            read(other).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCOUNT_ACCESS_DENIED"))
+                .andExpect(jsonPath("$.backup").doesNotExist());
+        }
+
+        Login delegate = delegate();
+        for (Login admin : List.of(owner, delegate)) {
+            read(admin).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")));
+        }
+    }
+
+    /** /api/trainer/** 는 샌드박스에서 열려 있으므로 합성 계정으로 바뀐 요청이 관리자로 통과하면 안 된다. */
+    @Test
+    void aSandboxPersonaIsNeverAnAdmin() throws Exception {
+        createSandbox();
+        for (String persona : List.of("TRAINER", "MEMBER_1")) {
+            mockMvc.perform(authorized(get(PATH), owner).header(SandboxFilter.HEADER, persona))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string(SandboxFilter.HEADER, persona))
+                .andExpect(jsonPath("$.code").value("ACCOUNT_ACCESS_DENIED"));
+        }
+    }
+
+    @Test
+    void thereIsNoWayToChangeAnythingHere() throws Exception {
+        for (HttpMethod method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE)) {
+            mockMvc.perform(authorized(request(method, PATH), owner)).andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value("HTTP_405"));
+        }
+        Map<String, Integer> before = rowCounts();
+        read(owner).andExpect(status().isOk());
+        assertThat(rowCounts()).isEqualTo(before);
+    }
+
+    // ---- 내용 ----
+
+    /** 기록이 없는 새 서버. 백업이 있다는 근거가 없으므로 정상으로 보이면 안 된다. */
+    @Test
+    void anEmptyServerReportsZerosAndNoProofOfABackup() throws Exception {
+        read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.generatedAt").isString())
+            .andExpect(jsonPath("$.level").value("CRITICAL"))
+            .andExpect(jsonPath("$.aiUsage.level").value("OK"))
+            .andExpect(jsonPath("$.aiUsage.date").value(today().toString()))
+            .andExpect(jsonPath("$.aiUsage.usedCalls").value(0))
+            .andExpect(jsonPath("$.aiUsage.limitCalls").value(1000))
+            .andExpect(jsonPath("$.aiUsage.usedPercent").value(0))
+            .andExpect(jsonPath("$.aiSettlement.level").value("OK"))
+            .andExpect(jsonPath("$.aiSettlement.overdueCount").value(0))
+            .andExpect(jsonPath("$.aiSettlement.oldestOverdueMinutes").value(nullValue()))
+            .andExpect(jsonPath("$.memory.lowBelowMiB").value(400))
+            .andExpect(jsonPath("$.memory.criticalAfterSeconds").value(300))
+            .andExpect(jsonPath("$.backup.level").value("CRITICAL"))
+            .andExpect(jsonPath("$.backup.lastSucceededAt").value(nullValue()))
+            .andExpect(jsonPath("$.backup.lastRunFailed").value(false))
+            .andExpect(jsonPath("$.restoreDrill.level").value("WARNING"))
+            .andExpect(jsonPath("$.restoreDrill.lastPassedAt").value(nullValue()))
+            .andExpect(jsonPath("$.membership.activeTrainers").value(0))
+            .andExpect(jsonPath("$.membership.activeMemberships").value(0))
+            .andExpect(jsonPath("$.consentRevision.noticeVersion").value(ConsentPurpose.SERVICE.version()))
+            .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(0));
+    }
+
+    @Test
+    void usageSettlementAndEvidenceAreRead() throws Exception {
+        aiCalls("GLOBAL", null, today(), 720);
+        aiCalls("GLOBAL", null, today().minusDays(1), 999);
+        aiCalls("ACCOUNT:" + owner.userId(), owner.userId(), today(), 500);
+        Instant now = Instant.now();
+        jdbc.update("INSERT INTO ai_budget_cycles (cycle_id, starts_at, expires_at, grant_micro, external_micro,"
+                + " qa_held_micro, reserve_micro, member_limit_micro, trainer_limit_micro, created_at)"
+                + " VALUES ('synthetic', ?, ?, 100000000, 0, 20000000, 10000000, 60000000, 10000000, ?)",
+            utc(now.minus(Duration.ofDays(1))), utc(now.plus(Duration.ofDays(1))), utc(now));
+        hold("HELD", now.minus(Duration.ofMinutes(9)));
+        hold("HELD", now.minus(Duration.ofSeconds(11 * 60 + 30)));
+        hold("HELD", now.minus(Duration.ofSeconds(14 * 60 + 30)));
+        hold("SETTLED", now.minus(Duration.ofHours(5)));
+        hold("UNUSED", now.minus(Duration.ofHours(5)));
+        hold("UNKNOWN", now.minus(Duration.ofHours(5)));
+        evidence("BACKUP", true, now.minus(Duration.ofMinutes(5 * 60 + 30)), Duration.ofMinutes(3));
+        evidence("BACKUP", false, now.minus(Duration.ofHours(1)), Duration.ofMinutes(1));
+        evidence("BACKUP", true, now.plus(Duration.ofDays(3)), Duration.ofMinutes(1));
+        evidence("RESTORE_DRILL", true, now.minus(Duration.ofHours(9 * 24 + 1)), Duration.ofMinutes(21));
+
+        read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.aiUsage.level").value("WARNING"))
+            .andExpect(jsonPath("$.aiUsage.usedCalls").value(720))
+            .andExpect(jsonPath("$.aiUsage.usedPercent").value(72))
+            .andExpect(jsonPath("$.aiSettlement.level").value("WARNING"))
+            .andExpect(jsonPath("$.aiSettlement.overdueCount").value(2))
+            .andExpect(jsonPath("$.aiSettlement.oldestOverdueMinutes").value(14))
+            .andExpect(jsonPath("$.aiSettlement.unknownCount").value(1))
+            .andExpect(jsonPath("$.backup.level").value("WARNING"))
+            .andExpect(jsonPath("$.backup.ageHours").value(5))
+            .andExpect(jsonPath("$.backup.lastRunFailed").value(true))
+            .andExpect(jsonPath("$.restoreDrill.level").value("OK"))
+            .andExpect(jsonPath("$.restoreDrill.ageDays").value(9))
+            .andExpect(jsonPath("$.restoreDrill.durationSeconds").value(1260));
+    }
+
+    /** 정원과 같은 기준으로 세고, 샌드박스의 합성 연결 열 개와 그 정원 이력은 세지 않는다. */
+    @Test
+    void onlyRealActiveMembershipsAreCounted() throws Exception {
+        createSandbox();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links WHERE active_marker = 1", Integer.class))
+            .as("The sandbox really is connected").isEqualTo(10);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_capacity_audit", Integer.class)).isPositive();
+
+        Login full = login("TRAINER", subject());
+        capacity(full, 1);
+        approve(full, consented(ConsentPurpose.SERVICE.version()));
+        Login open = login("TRAINER", subject());
+        capacity(open, 5);
+        approve(open, consented(ConsentPurpose.SERVICE.version()));
+        // 승인한 뒤 회원 쪽이 바뀌어 더는 활성이 아닌 연결
+        Login changed = consented(ConsentPurpose.SERVICE.version());
+        approve(open, changed);
+        jdbc.update("UPDATE user_profiles SET access_epoch = access_epoch + 1 WHERE user_id = ?", changed.userId());
+        login("TRAINER", subject());
+        Login suspended = login("TRAINER", subject());
+        jdbc.update("UPDATE user_profiles SET status = 'BANNED' WHERE user_id = ?", suspended.userId());
+        // 연결이 없는 회원의 예전 버전 동의. 철회한 동의는 세지 않는다.
+        consented("2026-01-01.1");
+        Login withdrawn = consented("2026-01-01.1");
+        jdbc.update("UPDATE trainer_privacy_consents SET granted = 0 WHERE user_id = ?", withdrawn.userId());
+
+        String body = read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.membership.level").value("OK"))
+            .andExpect(jsonPath("$.membership.activeTrainers").value(3))
+            .andExpect(jsonPath("$.membership.activeMemberships").value(2))
+            .andExpect(jsonPath("$.membership.trainersAtCapacity").value(1))
+            .andExpect(jsonPath("$.membership.trainersWithoutCapacity").value(1))
+            .andExpect(jsonPath("$.membership.membersWithMultipleLinks").value(0))
+            .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(2))
+            .andExpect(jsonPath("$.consentRevision.outdatedConsents").value(1))
+            .andExpect(jsonPath("$.audit.counts[?(@.action == 'CAPACITY_CHANGED')].count").value(0))
+            .andReturn().getResponse().getContentAsString();
+
+        List<String> personal = new ArrayList<>(jdbc.queryForList("SELECT user_id FROM user_profiles", String.class));
+        personal.addAll(jdbc.queryForList("SELECT email FROM user_profiles WHERE email IS NOT NULL", String.class));
+        personal.addAll(jdbc.queryForList("SELECT nickname FROM user_profiles WHERE nickname IS NOT NULL", String.class));
+        personal.addAll(jdbc.queryForList("SELECT link_id FROM trainer_links", String.class));
+        assertThat(personal).hasSizeGreaterThan(20);
+        assertThat(body).doesNotContain(personal).doesNotContain("@").doesNotContainIgnoringCase("usd");
+    }
+
+    /** 화면 목록에 없던 역할 부여·회수도 0 건까지 모두 나오고, 정원 변경도 함께 보인다. */
+    @Test
+    void auditCountsCoverEveryActionInTheWindow() throws Exception {
+        Instant now = Instant.now();
+        for (Duration age : List.of(Duration.ZERO, Duration.ofDays(29), Duration.ofDays(31))) {
+            jdbc.update("INSERT INTO account_audit_logs (actor_user_id, target_user_id, audit_action, created_at)"
+                + " VALUES (?, ?, 'TRAINER_GRANTED', ?)", owner.userId(), subject(), utc(now.minus(age)));
+            // 계정이 지워지면 trainer_id 가 비지만 이력은 남는다.
+            jdbc.update("INSERT INTO trainer_capacity_audit (trainer_id, actor_id, old_max, new_max, created_at)"
+                + " VALUES (NULL, ?, 5, 6, ?)", owner.userId(), utc(now.minus(age)));
+        }
+
+        ResultActions response = read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.audit.windowDays").value(30))
+            .andExpect(jsonPath("$.audit.counts[?(@.action == 'TRAINER_GRANTED')].count").value(2))
+            .andExpect(jsonPath("$.audit.counts[?(@.action == 'ADMIN_REVOKED')].count").value(0))
+            .andExpect(jsonPath("$.audit.counts[?(@.action == 'CAPACITY_CHANGED')].count").value(2));
+        List<String> expected = Stream.concat(
+            Stream.of(AccountAuditAction.values()).map(Enum::name), Stream.of("CAPACITY_CHANGED")).toList();
+        response.andExpect(jsonPath("$.audit.counts.length()").value(expected.size()));
+        for (int i = 0; i < expected.size(); i++) {
+            response.andExpect(jsonPath("$.audit.counts[" + i + "].action").value(expected.get(i)));
+        }
+    }
+
+    // ---- 장애 ----
+
+    @Test
+    void anUnreadableSectionIsUnknownAndTheRestStillWorks() throws Exception {
+        evidence("BACKUP", true, Instant.now().minus(Duration.ofHours(1)), Duration.ofMinutes(3));
+        withoutTable("operations_evidence", () -> read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.backup.level").value("UNKNOWN"))
+            .andExpect(jsonPath("$.backup.lastSucceededAt").value(nullValue()))
+            .andExpect(jsonPath("$.backup.lastRunFailed").value(nullValue()))
+            .andExpect(jsonPath("$.backup.maxAgeHours").value(26))
+            .andExpect(jsonPath("$.restoreDrill.level").value("UNKNOWN"))
+            .andExpect(jsonPath("$.aiUsage.level").value("OK"))
+            .andExpect(jsonPath("$.membership.level").value("OK"))
+            .andExpect(jsonPath("$.level").value("UNKNOWN")));
+        read(owner).andExpect(jsonPath("$.backup.level").value("OK"));
+    }
+
+    /** 정원 조회는 다른 빈의 트랜잭션을 거친다. 그 안의 실패도 이 항목에만 머물러야 한다. */
+    @Test
+    void aFailureInsideTheMembershipModuleStaysInItsOwnSections() throws Exception {
+        login("TRAINER", subject());
+        withoutTable("trainer_member_capacities", () -> read(owner).andExpect(status().isOk())
+            .andExpect(jsonPath("$.membership.level").value("UNKNOWN"))
+            .andExpect(jsonPath("$.membership.activeMemberships").value(nullValue()))
+            .andExpect(jsonPath("$.consentRevision.level").value("UNKNOWN"))
+            .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(nullValue()))
+            .andExpect(jsonPath("$.consentRevision.noticeVersion").value(ConsentPurpose.SERVICE.version()))
+            .andExpect(jsonPath("$.audit.level").value("OK")));
+        read(owner).andExpect(jsonPath("$.membership.activeTrainers").value(1));
+    }
+
+    // ---- helpers ----
+
+    private interface Check {
+        void run() throws Exception;
+    }
+
+    /** 표를 잠시 감춰 실제 SQL 오류를 낸다. */
+    private void withoutTable(String table, Check check) throws Exception {
+        jdbc.execute("ALTER TABLE " + table + " RENAME TO hidden_by_test");
+        try {
+            check.run();
+        } finally {
+            jdbc.execute("ALTER TABLE hidden_by_test RENAME TO " + table);
+        }
+    }
+
+    private void createSandbox() throws Exception {
+        mockMvc.perform(authorized(post("/api/v1/admin/sandbox"), owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.ready").value(true));
+    }
+
+    private Login delegate() {
+        Login delegate = login("ADMIN", subject());
+        jdbc.update("INSERT INTO account_audit_logs (actor_user_id, target_user_id, audit_action, access_epoch,"
+                + " created_at) VALUES (?, ?, 'ADMIN_GRANTED', 0, ?)",
+            owner.userId(), delegate.userId(), utc(Instant.now()));
+        return delegate;
+    }
+
+    private Login consented(String version) {
+        Login member = login("MEMBER", subject());
+        jdbc.update("INSERT INTO trainer_privacy_consents (user_id, purpose, granted, notice_version, generation,"
+            + " access_epoch, granted_at) VALUES (?, 'SERVICE', 1, ?, 1, 0, ?)", member.userId(), version,
+            utc(Instant.now()));
+        return member;
+    }
+
+    private void approve(Login trainer, Login member) {
+        String linkId = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO trainer_links (link_id, trainer_id, member_id, trainer_epoch, member_epoch,"
+            + " active_marker, created_at) VALUES (?, ?, ?, 0, 0, 1, ?)", linkId, trainer.userId(), member.userId(),
+            utc(Instant.now()));
+        ApprovedLinkFixture.approve(jdbc, linkId);
+    }
+
+    private void capacity(Login trainer, int maxMembers) {
+        jdbc.update("INSERT INTO trainer_member_capacities (trainer_id, max_members, updated_at) VALUES (?, ?, ?)",
+            trainer.userId(), maxMembers, utc(Instant.now()));
+    }
+
+    private void aiCalls(String key, String userId, LocalDate day, int calls) {
+        jdbc.update("INSERT INTO ai_request_limits (bucket_key, usage_date, user_id, reserved_calls) VALUES (?, ?, ?, ?)",
+            key, day, userId, calls);
+    }
+
+    private void hold(String status, Instant createdAt) {
+        jdbc.update("INSERT INTO ai_budget_reservations (reservation_id, request_id, cycle_id, pool, feature, model,"
+                + " max_input, max_output, input_price_micro, output_price_micro, reserved_micro, status, created_at)"
+                + " VALUES (?, ?, 'synthetic', 'MEMBER', 'DIET', 'synthetic', 10, 10, 1, 1, 100, ?, ?)",
+            UUID.randomUUID().toString(), UUID.randomUUID().toString(), status, utc(createdAt));
+    }
+
+    private void evidence(String kind, boolean succeeded, Instant finishedAt, Duration took) {
+        Instant finished = finishedAt.truncatedTo(ChronoUnit.SECONDS);
+        jdbc.update("INSERT INTO operations_evidence (run_id, kind, succeeded, started_at, finished_at, archive_sha256,"
+                + " archive_bytes, tables_checked, tables_mismatched) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            UUID.randomUUID().toString(), kind, succeeded ? 1 : 0, utc(finished.minus(took)), utc(finished),
+            succeeded ? SHA : null, succeeded ? 1024L : null, succeeded ? 60 : null, succeeded ? 0 : null);
+    }
+
+    private Map<String, Integer> rowCounts() {
+        Map<String, Integer> counts = new java.util.TreeMap<>();
+        for (String table : jdbc.queryForList("SELECT table_name FROM information_schema.tables"
+            + " WHERE table_schema = 'PUBLIC' AND table_type = 'BASE TABLE'", String.class)) {
+            counts.put(table, jdbc.queryForObject("SELECT COUNT(*) FROM \"" + table + "\"", Integer.class));
+        }
+        return counts;
+    }
+
+    private Login login(String accountRole, String subject) {
+        String userId = users.saveAndFlush(UserProfileEntity.builder()
+            .email(UUID.randomUUID() + "@fitcore.test")
+            .nickname("n-" + UUID.randomUUID())
+            .status(UserStatus.ACTIVE)
+            .build()).getUserId();
+        jdbc.update("UPDATE user_profiles SET account_role = ? WHERE user_id = ?", accountRole, userId);
+        String socialAccountId = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
+            socialAccountId, userId, subject);
+        UserProfileEntity user = users.findById(userId).orElseThrow();
+        return new Login(userId, tokenProvider.createToken(new UsernamePasswordAuthenticationToken(
+            new PrincipalDetails(user, Map.of(), socialAccountId), null, List.of()), null));
+    }
+
+    private ResultActions read(Login login) throws Exception {
+        return mockMvc.perform(authorized(get(PATH), login));
+    }
+
+    private static MockHttpServletRequestBuilder authorized(MockHttpServletRequestBuilder request, Login login) {
+        return request.header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + login.token());
+    }
+
+    private static String subject() {
+        return UUID.randomUUID().toString();
+    }
+
+    private static LocalDate today() {
+        return LocalDate.now(ZoneId.of("Asia/Seoul"));
+    }
+
+    private static LocalDateTime utc(Instant value) {
+        return LocalDateTime.ofInstant(value, ZoneOffset.UTC);
+    }
+}
