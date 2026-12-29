@@ -77,17 +77,14 @@ class OwnerLinkStore {
     }
 
     /**
-     * lock() 으로 읽은 계정의 epoch 만 1 올린다. 역할·상태·동의는 그대로 둔다.
-     *
-     * @param endSessions true 면 지금까지 발급된 토큰을 모두 무효로 만든다.
+     * 로그인을 넘겨준 예전 계정의 epoch 를 1 올려 지금까지 발급된 토큰을 모두 무효로 만든다.
+     * lock() 으로 읽은 계정이어야 하며, 역할·상태·동의는 그대로 둔다.
      */
-    void advanceEpoch(AccountSnapshot before, boolean endSessions) {
-        long epoch = before.epoch() + 1;
-        jdbc.update("UPDATE user_profiles SET access_epoch = :epoch, min_token_epoch = :minTokenEpoch"
+    void invalidate(AccountSnapshot source) {
+        jdbc.update("UPDATE user_profiles SET access_epoch = :epoch, min_token_epoch = :epoch"
                 + " WHERE user_id = :userId AND is_deleted = 0",
-            new MapSqlParameterSource().addValue("epoch", epoch)
-                .addValue("minTokenEpoch", endSessions ? epoch : before.minTokenEpoch())
-                .addValue("userId", before.userId()));
+            new MapSqlParameterSource().addValue("epoch", source.epoch() + 1)
+                .addValue("userId", source.userId()));
     }
 
     private List<Social> socials(String userId, String suffix) {

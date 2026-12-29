@@ -116,9 +116,9 @@ public class OwnerLinkService {
             || !store.move(sourceSocials.getFirst(), owner.userId())) {
             throw AccountAccessException.invalidState();
         }
-        // 확정한 카카오 로그인은 유지하고, 로그인 수단이 없어진 예전 계정의 토큰은 끝낸다.
-        store.advanceEpoch(target, false);
-        store.advanceEpoch(source, true);
+        // 로그인 수단이 없어진 예전 계정만 끝낸다. 카카오 계정은 권한이 그대로라 epoch 를 올리지 않는다.
+        // 올리면 epoch 로 묶인 트레이너 연결과 공유가 끊긴다.
+        store.invalidate(source);
         log.info("event=owner_link_confirmed provider={}", provider);
     }
 

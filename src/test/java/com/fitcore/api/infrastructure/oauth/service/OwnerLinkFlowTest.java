@@ -120,6 +120,10 @@ class OwnerLinkFlowTest {
         String oldToken = tokenFor(OLD_GOOGLE, socialId(GOOGLE));
         jdbc.update("INSERT INTO trainer_privacy_consents (user_id, purpose, granted, notice_version)"
             + " VALUES (?, 'SERVICE', 1, 't')", OWNER);
+        jdbc.update("UPDATE user_profiles SET access_epoch = 3 WHERE user_id = ?", OWNER);
+        jdbc.update("INSERT INTO trainer_links (link_id, trainer_id, member_id, trainer_epoch, member_epoch, created_at)"
+            + " VALUES (?, ?, ?, 0, 3, CURRENT_TIMESTAMP)", UUID.randomUUID().toString(), newUser(), OWNER);
+        assertThat(currentLinks(OWNER)).isEqualTo(1);
         Map<String, Object> oldProfile = profile(OLD_GOOGLE);
         assertThat(providers(jwt)).isEqualTo("{\"providers\":[\"google\",\"naver\"]}");
 
@@ -128,7 +132,8 @@ class OwnerLinkFlowTest {
         assertThat(confirm("google", ticket, jwt)).isEqualTo(204);
 
         assertThat(ownerOf(GOOGLE)).isEqualTo(OWNER);
-        assertThat(epochs(OWNER)).containsExactly(1L, 0L);
+        assertThat(epochs(OWNER)).containsExactly(3L, 0L);
+        assertThat(currentLinks(OWNER)).isEqualTo(1);
         assertThat(epochs(OLD_GOOGLE)).containsExactly(1L, 1L);
         assertThat(profile(OLD_GOOGLE)).isEqualTo(oldProfile);
         assertThat(status(get("/api/v1/auth/owner-link/providers"), oldToken)).isEqualTo(401);
@@ -142,6 +147,9 @@ class OwnerLinkFlowTest {
         assertThat(providers(jwt)).isEqualTo("{\"providers\":[\"naver\"]}");
         assertThat(confirm("naver", verifiedTicket("naver", NAVER), jwt)).isEqualTo(204);
         assertThat(ownerOf(NAVER)).isEqualTo(OWNER);
+        assertThat(epochs(OWNER)).containsExactly(3L, 0L);
+        assertThat(currentLinks(OWNER)).isEqualTo(1);
+        assertThat(epochs(OLD_NAVER)).containsExactly(1L, 1L);
         assertThat(providers(jwt)).isEqualTo("{\"providers\":[]}");
     }
 
@@ -263,7 +271,8 @@ class OwnerLinkFlowTest {
         } finally {
             pool.shutdownNow();
         }
-        assertThat(epochs(OWNER)).containsExactly(2L, 0L);
+        assertThat(epochs(OWNER)).containsExactly(1L, 0L);
+        assertThat(epochs(OLD_GOOGLE)).containsExactly(1L, 1L);
     }
 
     @Test
@@ -424,6 +433,13 @@ class OwnerLinkFlowTest {
     private List<Long> epochs(String userId) {
         return jdbc.queryForObject("SELECT access_epoch, min_token_epoch FROM user_profiles WHERE user_id = ?",
             (rs, row) -> List.of(rs.getLong(1), rs.getLong(2)), userId);
+    }
+
+    /** 회원의 지금 epoch 와 맞아 아직 유효한 트레이너 연결 수. */
+    private Integer currentLinks(String memberId) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links l JOIN user_profiles u ON u.user_id = l.member_id"
+            + " AND u.access_epoch = l.member_epoch WHERE l.member_id = ? AND l.active_marker = 1",
+            Integer.class, memberId);
     }
 
     private Map<String, Object> profile(String userId) {
