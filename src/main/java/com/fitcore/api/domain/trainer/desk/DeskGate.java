@@ -18,6 +18,7 @@ import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.desk.DeskException.Reason;
 import com.fitcore.api.domain.trainer.link.TrainerLinks;
 import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
+import com.fitcore.api.domain.trainer.sessions.PtSettlementTrainerLogin;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
 import com.fitcore.api.global.error.exception.BusinessException;
@@ -52,7 +53,7 @@ class DeskGate {
     /** 회원 전체를 보는 요청. 연결을 고르지 않으므로 역할만 확인한다. */
     String requireTrainer() {
         String userId = currentUser();
-        if (!access.activeTrainer(userId) || access.outsideOwnSandbox(userId)) {
+        if (!trainerRequest(userId)) {
             throw new DeskException(Reason.FORBIDDEN);
         }
         return userId;
@@ -61,11 +62,14 @@ class DeskGate {
     /** 없는 연결, 끝난 연결, 남의 연결은 똑같이 404 다. 유효한 연결의 상대방만 403 을 받는다. */
     Party require(String linkId, Role role) {
         Party party = party(linkId);
-        if (party.role() != role
-            || role == Role.TRAINER && access.outsideOwnSandbox(party.trainerId())) {
+        if (party.role() != role || role == Role.TRAINER && !trainerRequest(party.trainerId())) {
             throw new DeskException(Reason.FORBIDDEN);
         }
         return party;
+    }
+
+    private boolean trainerRequest(String userId) {
+        return PtSettlementTrainerLogin.active(access, userId) && !access.outsideOwnSandbox(userId);
     }
 
     /**

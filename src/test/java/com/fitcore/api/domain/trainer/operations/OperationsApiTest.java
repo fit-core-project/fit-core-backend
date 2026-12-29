@@ -368,6 +368,36 @@ class OperationsApiTest {
             .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(3));
     }
 
+    /** 소유자는 ADMIN 인 채로 트레이너를 겸한다. 회원이나 정원이 생긴 뒤부터 다른 트레이너와 같은 기준으로 센다. */
+    @Test
+    void theOwnerIsCountedOnlyOnceTheyCoach() throws Exception {
+        expectSeats(owner, 0, 0, 0, 0);
+        approve(owner, consented(ConsentPurpose.SERVICE.version()));
+        expectSeats(owner, 1, 1, 0, 1);
+        capacity(owner, 1);
+        expectSeats(owner, 1, 1, 1, 0);
+        assertThat(memberships.capacity(owner.userId()).activeCount()).as("same rule as the capacity").isOne();
+
+        pause(owner);
+        expectSeats(owner, 1, 0, 0, 0);
+        assertThat(memberships.capacity(owner.userId()).activeCount()).isZero();
+    }
+
+    /** 회원과 정원이 있어도 ADMIN 역할이나 소유자의 위임만으로는 트레이너가 아니다. 소유자도 카카오 계정이 떨어지면 빠진다. */
+    @Test
+    void noOtherAdministratorIsCountedAsATrainer() throws Exception {
+        Login operator = login("MEMBER", subject());
+        allow(operator);
+        for (Login admin : List.of(owner, login("ADMIN", subject()), delegate())) {
+            capacity(admin, 1);
+            approve(admin, consented(ConsentPurpose.SERVICE.version()));
+        }
+        expectSeats(operator, 1, 1, 1, 0);
+
+        jdbc.update("UPDATE social_accounts SET provider_id = ? WHERE user_id = ?", subject(), owner.userId());
+        expectSeats(operator, 0, 0, 0, 0);
+    }
+
     /** 화면 목록에 없던 역할 부여·회수도 0 건까지 모두 나오고, 정원 변경도 함께 보인다. */
     @Test
     void auditCountsCoverEveryActionInTheWindow() throws Exception {
@@ -481,6 +511,16 @@ class OperationsApiTest {
             .andExpect(jsonPath("$.membership.activeMemberships").value(active))
             .andExpect(jsonPath("$.membership.trainersAtCapacity").value(active))
             .andExpect(jsonPath("$.membership.membersWithMultipleLinks").value(duplicated))
+            .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(active));
+    }
+
+    private void expectSeats(Login reader, int trainers, int active, int atCapacity, int withoutCapacity) throws Exception {
+        read(reader).andExpect(status().isOk())
+            .andExpect(jsonPath("$.membership.level").value("OK"))
+            .andExpect(jsonPath("$.membership.activeTrainers").value(trainers))
+            .andExpect(jsonPath("$.membership.activeMemberships").value(active))
+            .andExpect(jsonPath("$.membership.trainersAtCapacity").value(atCapacity))
+            .andExpect(jsonPath("$.membership.trainersWithoutCapacity").value(withoutCapacity))
             .andExpect(jsonPath("$.consentRevision.affectedMemberships").value(active));
     }
 

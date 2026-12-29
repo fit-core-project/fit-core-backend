@@ -9,6 +9,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -17,7 +18,10 @@ import org.springframework.stereotype.Component;
 
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 
-/** 운영 지표의 SQL. 조회만 있고 건수와 시각만 돌려준다. 계정 ID 는 DB 안에서만 쓰고 읽어 오지 않는다. */
+/**
+ * 운영 지표의 SQL. 조회만 있고 건수와 시각만 돌려준다. 계정 ID 는 DB 안에서만 쓰고 읽어 오지 않는다. 트레이너를 겸하는 소유자를
+ * TrainerAccess 에 물을 때 쓰는 {@link #otherTrainerCandidates()} 만 예외이고, 그 값도 지표에는 나가지 않는다.
+ */
 @Component
 @RequiredArgsConstructor
 class OperationsStore {
@@ -39,13 +43,15 @@ class OperationsStore {
 
     /**
      * 트레이너별 활성 회원 수. 조건은 정원을 세는 MembershipStore.APPROVED 와 같아야 한다. 그쪽은 트레이너 한 명씩만 셀 수 있어
-     * 여기에 옮겨 적었으므로, 그 기준을 바꾸면 여기와 OperationsApiTest 의 비교도 함께 바꾼다.
+     * 여기에 옮겨 적었으므로, 그 기준을 바꾸면 여기와 OperationsApiTest 의 비교도 함께 바꾼다. 첫 번째 값은 트레이너를 겸하는
+     * 소유자이고, 없으면 null 이라 아무도 더해지지 않는다.
      */
     private static final String ACTIVE_MEMBERS = "SELECT m.trainer_id, COUNT(DISTINCT m.member_id) AS active_members"
         + " FROM trainer_memberships m JOIN user_profiles t ON t.user_id = m.trainer_id"
         + " JOIN user_profiles u ON u.user_id = m.member_id JOIN trainer_links l ON l.link_id = m.link_id"
         + " WHERE m.status = 'ACTIVE'"
-        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER' AND t.access_epoch = m.trainer_epoch"
+        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND (t.account_role = 'TRAINER' OR t.user_id = ?)"
+        + " AND t.access_epoch = m.trainer_epoch"
         + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER' AND u.access_epoch = m.member_epoch"
         + " AND t.sandbox_owner_id IS NULL AND u.sandbox_owner_id IS NULL"
         + " AND EXISTS (SELECT 1 FROM trainer_privacy_consents pc WHERE pc.user_id = m.member_id"
@@ -89,18 +95,34 @@ class OperationsStore {
             kind.name(), utc(notAfter)).stream().findFirst();
     }
 
-    /** 트레이너 수와 관계없이 한 번에 센다. 소유자 샌드박스의 합성 트레이너는 뺀다. */
-    Seats seats() {
+    /**
+     * TRAINER 가 아닌데 정원이나 지금 epoch 의 승인된 회원이 있는 실제 계정. 정말 트레이너인지는 TrainerAccess 가 정한다. 트레이너
+     * 기능을 쓴 적이 없는 소유자는 여기에 없으므로 트레이너 수에도 들어가지 않는다.
+     */
+    List<String> otherTrainerCandidates() {
+        return jdbc.queryForList("SELECT p.user_id FROM user_profiles p WHERE p.account_role <> 'TRAINER'"
+            + " AND p.status = 'ACTIVE' AND p.is_deleted = 0 AND p.sandbox_owner_id IS NULL"
+            + " AND (EXISTS (SELECT 1 FROM trainer_member_capacities c WHERE c.trainer_id = p.user_id)"
+            + " OR EXISTS (SELECT 1 FROM trainer_memberships m WHERE m.trainer_id = p.user_id"
+            + " AND m.status = 'ACTIVE' AND m.trainer_epoch = p.access_epoch))", String.class);
+    }
+
+    /**
+     * 트레이너 수와 관계없이 한 번에 센다. 소유자 샌드박스의 합성 트레이너는 뺀다.
+     *
+     * @param ownerTrainerId 트레이너를 겸하는 소유자. 없으면 null
+     */
+    Seats seats(String ownerTrainerId) {
         return jdbc.queryForObject("SELECT COUNT(*) AS trainers, COALESCE(SUM(a.active_members), 0) AS memberships,"
                 + " COUNT(CASE WHEN c.max_members <= COALESCE(a.active_members, 0) THEN 1 END) AS at_capacity,"
                 + " COUNT(CASE WHEN c.max_members IS NULL THEN 1 END) AS without_capacity"
                 + " FROM user_profiles p LEFT JOIN trainer_member_capacities c ON c.trainer_id = p.user_id"
                 + " LEFT JOIN (" + ACTIVE_MEMBERS + ") a ON a.trainer_id = p.user_id"
-                + " WHERE p.account_role = 'TRAINER' AND p.status = 'ACTIVE' AND p.is_deleted = 0"
+                + " WHERE (p.account_role = 'TRAINER' OR p.user_id = ?) AND p.status = 'ACTIVE' AND p.is_deleted = 0"
                 + " AND p.sandbox_owner_id IS NULL",
             (rs, row) -> new Seats(rs.getInt("trainers"), rs.getInt("memberships"), rs.getInt("at_capacity"),
                 rs.getInt("without_capacity")),
-            ConsentPurpose.SERVICE.version());
+            ownerTrainerId, ConsentPurpose.SERVICE.version(), ownerTrainerId);
     }
 
     /** 중지한 연결은 active_marker 가 1 이어도 세지 않는다. 계정이나 동의가 유효한지는 보지 않는다. */

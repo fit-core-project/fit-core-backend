@@ -136,8 +136,10 @@ class OperationsService {
         return guard != null && guard.allowed(actorId);
     }
 
+    /** 소유자는 한 명뿐이다. 자기 회원이나 정원이 있을 때만 트레이너로 함께 센다. */
     private Membership membership() {
-        Seats seats = store.seats();
+        Seats seats = store.seats(store.otherTrainerCandidates().stream()
+            .filter(trainerAccess::activeTrainer).findFirst().orElse(null));
         return new Membership(OperationsLevel.OK, seats.trainers(), seats.activeMemberships(), seats.atCapacity(),
             seats.withoutCapacity(), store.membersWithMultipleLinks());
     }

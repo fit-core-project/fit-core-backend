@@ -10,7 +10,9 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
 
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
 import com.fitcore.api.global.common.util.SecurityUtils;
@@ -32,6 +35,7 @@ import com.fitcore.api.global.common.util.SecurityUtils;
  * <p>연결이 유효하지 않으므로 TrainerLinks 를 쓸 수 없다. 대신 트레이너가 바로 이 연결을 승인한 기록이 있고, 그 뒤로 양쪽의
  * 역할·상태·epoch 와 회원의 SERVICE 동의가 한 번도 끊기지 않았는지 본다. 조건은 MembershipStore 의 승인 확인과 같고 연결이
  * 열려 있는지만 다르다. 신청에 저장된 상태는 같은 트레이너에게 다시 신청하기만 해도 RELEASED 가 되므로 보지 않는다.
+ * 트레이너 쪽의 역할은 SQL 에 적지 않고 TrainerAccess 에 묻는다.
  *
  * <p>trainer_links.paused_at 은 V38 소유다. V38 이 없는 스키마에서는 정산 API 만 실패한다.
  */
@@ -52,8 +56,7 @@ class PtSettlementGate {
         + " JOIN trainer_privacy_consents c ON c.user_id = l.member_id AND c.purpose = 'SERVICE'"
         + " WHERE (l.trainer_id = :userId OR l.member_id = :userId) AND l.trainer_id <> l.member_id"
         + " AND m.approved_at IS NOT NULL"
-        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.account_role = 'TRAINER'"
-        + " AND t.access_epoch = l.trainer_epoch"
+        + " AND t.is_deleted = 0 AND t.status = 'ACTIVE' AND t.access_epoch = l.trainer_epoch"
         + " AND u.is_deleted = 0 AND u.status = 'ACTIVE' AND u.account_role = 'MEMBER'"
         + " AND u.access_epoch = l.member_epoch"
         + " AND (t.sandbox_owner_id = u.sandbox_owner_id"
@@ -61,6 +64,7 @@ class PtSettlementGate {
         + " AND c.granted = 1 AND c.access_epoch = l.member_epoch AND c.notice_version = :notice";
 
     private final SecurityUtils securityUtils;
+    private final TrainerAccess access;
     private final NamedParameterJdbcTemplate jdbc;
     private final EntityManager entityManager;
 
@@ -131,11 +135,15 @@ class PtSettlementGate {
     }
 
     private List<Party> find(String userId, String condition, String linkId) {
-        return jdbc.query(SELECT + condition,
+        List<Party> parties = jdbc.query(SELECT + condition,
             new MapSqlParameterSource("userId", userId)
                 .addValue("notice", ConsentPurpose.SERVICE.version())
                 .addValue("linkId", linkId),
             (rs, row) -> consentUnbroken(rs) ? party(rs, userId) : null).stream().filter(Objects::nonNull).toList();
+        Map<String, Boolean> trainers = new HashMap<>();
+        parties.forEach(party -> trainers.computeIfAbsent(party.trainerId(), trainerId -> party.trainer()
+            ? PtSettlementTrainerLogin.active(access, trainerId) : access.activeTrainer(trainerId)));
+        return parties.stream().filter(party -> trainers.get(party.trainerId())).toList();
     }
 
     /**
