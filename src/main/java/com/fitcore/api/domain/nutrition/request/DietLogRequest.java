@@ -59,6 +59,6 @@ public class DietLogRequest {
     private Integer sodiumMg;
 
     @NotBlank
-    @Pattern(regexp = "manual|db|ai")
+    @Pattern(regexp = "manual|db|db_estimate|ai")
     private String source;
 }

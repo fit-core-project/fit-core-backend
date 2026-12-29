@@ -10,6 +10,9 @@ import com.fitcore.api.global.error.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -94,6 +97,55 @@ class DietLogServiceKcalTest {
         DietLogRequest req = req("ai", null, null, null, null);
         assertThatThrownBy(() -> dietLogService.saveBatch(List.of(req)))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void dbEstimate_withPositiveKcal_usesItAndKeepsSource() {
+        // 4·4·9 would give 202
+        DietLogResponse saved = dietLogService.saveBatch(List.of(
+                req("db_estimate", 212, bd(46.0), bd(0.0), bd(2.0)))).get(0);
+
+        assertThat(saved.getKcal()).isEqualTo(212);
+        assertThat(saved.getSource()).isEqualTo("db_estimate");
+    }
+
+    @Test
+    void dbEstimate_withPositiveKcalAndNoMacros_usesIt() {
+        assertThat(dietLogService.saveBatch(List.of(req("db_estimate", 1, null, null, null)))
+                .get(0).getKcal()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = 0)
+    void dbEstimate_withoutPositiveKcal_calculates449(Integer kcal) {
+        DietLogResponse saved = dietLogService.saveBatch(List.of(
+                req("db_estimate", kcal, bd(46.0), null, bd(2.0)))).get(0);
+
+        assertThat(saved.getKcal()).isEqualTo(202);
+        assertThat(saved.getSource()).isEqualTo("db_estimate");
+    }
+
+    @Test
+    void dbEstimate_withAllZeroMacros_isZero() {
+        assertThat(dietLogService.saveBatch(List.of(req("db_estimate", 0, bd(0), bd(0), bd(0))))
+                .get(0).getKcal()).isZero();
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = 0)
+    void dbEstimate_withoutPositiveKcalOrMacros_throws(Integer kcal) {
+        DietLogRequest req = req("db_estimate", kcal, null, null, null);
+        assertThatThrownBy(() -> dietLogService.saveBatch(List.of(req)))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"db", "manual"})
+    void explicitZeroKcal_isStillKeptForOtherSources(String source) {
+        assertThat(dietLogService.saveBatch(List.of(req(source, 0, bd(46.0), bd(0.0), bd(2.0))))
+                .get(0).getKcal()).isZero();
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

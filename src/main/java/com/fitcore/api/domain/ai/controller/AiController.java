@@ -221,6 +221,7 @@ public class AiController {
             if (!validateAndRecord(endpoint, responseBody, startedAt)) {
                 return fallback(endpoint, StatusReasonCode.ai_schema_mismatch, startedAt);
             }
+            if (endpoint == AiEndpoint.DIET) responseBody = filterDietReferences(responseBody);
 
             return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_JSON)
@@ -329,6 +330,12 @@ public class AiController {
             }
         }
         return true;
+    }
+
+    /** A response without any reference is relayed exactly as received. */
+    private String filterDietReferences(String body) throws JsonProcessingException {
+        JsonNode root = parseJson(body);
+        return DietReference.filter(root.path("items")) ? objectMapper.writeValueAsString(root) : body;
     }
 
     private ResponseEntity<String> upstreamError(AiEndpoint endpoint, RestClientResponseException e, long startedAt) {

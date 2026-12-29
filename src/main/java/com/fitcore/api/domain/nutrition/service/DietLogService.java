@@ -140,6 +140,13 @@ public class DietLogService {
             return req.getKcal();
         }
 
+        // db_estimate: 양수 kcal만 그대로 쓰고, null·0은 추정값이 없는 것으로 보고 4·4·9
+        if ("db_estimate".equals(req.getSource())) {
+            if (req.getKcal() != null && req.getKcal() > 0) return req.getKcal();
+            if (!hasMacros) throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+            return calculateMacroKcal(req);
+        }
+
         // manual (또는 db에 유효 kcal 없는 경우): 입력 kcal 우선, 없으면 4·4·9
         if (req.getKcal() != null) return req.getKcal();
         if (!hasMacros) throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
