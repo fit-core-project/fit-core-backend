@@ -205,6 +205,24 @@ class SocialSignupFlowTest extends EmailAuthTestSupport {
         assertThat(claimedBy(invitation)).isEqualTo(ownerOf("kakao", subject));
     }
 
+    /** 소유자가 보낸 운영자·연구자 초대(V41)의 토큰. 제공자가 지정한 주소를 그대로 알려 줘도 메일함을 확인한 것은 아니다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"google", "kakao", "naver"})
+    void aStaffTokenNeverSignsUpASocialLoginAndStaysUnused(String provider) throws Exception {
+        subject = OWNER;
+        String owner = sessionOf(signIn("kakao", new MockHttpSession()));
+        subject = newSubject();
+        email = newEmail();
+        String token = send(post("/api/v1/admin/delegation/invites").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("email", email, "grantType", "OPERATOR"))), owner).text("inviteToken");
+
+        assertThat(signUp(provider, token)).isEqualTo(BACK + "?error=INVITATION_INVALID");
+
+        assertNoAccount(provider);
+        assertThat(accountsWith(email)).isZero();
+        assertThat(completeSignup(challenge(SIGNUP, email, null), token).status()).isEqualTo(201);
+    }
+
     @Test
     void theInvitationWorksOnlyForTheOneSignupThatOpenedIt() throws Exception {
         String invitation = newInvitation();

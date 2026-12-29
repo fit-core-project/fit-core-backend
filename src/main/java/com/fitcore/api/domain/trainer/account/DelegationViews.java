@@ -15,7 +15,7 @@ import java.util.Set;
  * enum 으로 받으면 숫자(순서)도 통하므로 이름은 글자로 받아 정확히 비교한다.
  */
 public final class DelegationViews {
-    private static final String TOKEN = "[0-9a-f]{64}";
+    static final String TOKEN = "[0-9a-f]{64}";
 
     private DelegationViews() {
     }

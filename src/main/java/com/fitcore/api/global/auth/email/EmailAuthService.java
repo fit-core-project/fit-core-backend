@@ -11,6 +11,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.fitcore.api.domain.trainer.account.DelegationService;
 import com.fitcore.api.domain.trainer.account.OwnerLinkService;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
@@ -37,6 +38,7 @@ class EmailAuthService {
     private final EmailNotifier notifier;
     private final EmailAuthLimiter limiter;
     private final SignupInvitations invitations;
+    private final DelegationService delegation;
     private final OwnerLinkService links;
     private final UserRepository users;
     private final TokenProvider tokens;
@@ -44,8 +46,8 @@ class EmailAuthService {
     private final TransactionTemplate transaction;
 
     EmailAuthService(EmailChallengeStore challenges, EmailCredentialStore credentials, EmailPasswords passwords,
-        EmailNotifier notifier, EmailAuthLimiter limiter, SignupInvitations invitations, OwnerLinkService links,
-        UserRepository users, TokenProvider tokens, LoginProofStore loginProofs,
+        EmailNotifier notifier, EmailAuthLimiter limiter, SignupInvitations invitations, DelegationService delegation,
+        OwnerLinkService links, UserRepository users, TokenProvider tokens, LoginProofStore loginProofs,
         PlatformTransactionManager transactionManager) {
         this.challenges = challenges;
         this.credentials = credentials;
@@ -53,6 +55,7 @@ class EmailAuthService {
         this.notifier = notifier;
         this.limiter = limiter;
         this.invitations = invitations;
+        this.delegation = delegation;
         this.links = links;
         this.users = users;
         this.tokens = tokens;
@@ -78,7 +81,12 @@ class EmailAuthService {
         return issued.challengeId();
     }
 
-    /** 사용자, 이메일 로그인, 초대 사용을 한 트랜잭션에서 저장한다. 하나라도 안 되면 모두 되돌리고 확인 코드도 남는다. */
+    /**
+     * 사용자, 이메일 로그인, 초대 사용을 한 트랜잭션에서 저장한다. 하나라도 안 되면 모두 되돌리고 확인 코드도 남는다.
+     *
+     * <p>운영자·연구자 초대(V41)의 토큰은 여기서만 초대로 받는다. 방금 확인한 이 주소로 온 초대여야 하고, 가입만 될 뿐 권한은
+     * 생기지 않는다. 그 초대가 아니면 이유를 알리지 않고 일반 초대로 확인하므로, 쓸 수 없는 토큰은 모르는 코드와 똑같이 거절된다.
+     */
     String completeSignup(
         String challengeId, String code, String password, String invitationCode, String name, String client) {
         limiter.activation(client);
@@ -99,7 +107,9 @@ class EmailAuthService {
             user.setUpdatedIp(client);
             String userId = users.saveAndFlush(user).getUserId();
             EmailLogin login = credentials.create(userId, email, hash);
-            invitations.claim(invitation, userId);
+            if (!delegation.claimAtSignup(invitation, userId)) {
+                invitations.claim(invitation, userId);
+            }
             return login;
         });
         return loginCode(created);
