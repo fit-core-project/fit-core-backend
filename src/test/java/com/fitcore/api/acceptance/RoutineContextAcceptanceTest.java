@@ -267,7 +267,7 @@ class RoutineContextAcceptanceTest extends SandboxPaidSupport {
     }
 
     @Test
-    void aSandboxPersonaSendsItsOwnRecordsWhileTheOwnerPays() throws Exception {
+    void aSandboxPersonaSendsItsOwnRecordsAndUsesItsOwnCounts() throws Exception {
         saveProfile(owner, OTHER);
         saveWorkout(owner, OTHER);
         saveWorkout(second, OTHER);
@@ -282,7 +282,7 @@ class RoutineContextAcceptanceTest extends SandboxPaidSupport {
             assertThat(context.path("recentSets").get(0).path("exercise_name").textValue()).startsWith(OWN);
         }
         assertThat(jdbc.queryForList("SELECT DISTINCT user_id FROM ai_request_limits WHERE user_id IN (?, ?, ?)",
-            String.class, owner.id, first.id, second.id)).containsExactly(owner.id);
+            String.class, owner.id, first.id, second.id)).containsExactly(first.id);
     }
 
     @Test

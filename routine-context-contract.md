@@ -26,8 +26,8 @@ build a routine without reading the member's rows itself. Same internal token, r
 
 ## Rules
 
-- **Whose data:** the signed-in account, read by the server. With the sandbox header it is the synthetic account, while
-  usage is still charged to the owner. Any id or context in a request body or query is ignored, on both
+- **Whose data:** the signed-in account, read by the server. With the sandbox header it is the synthetic account, and
+  so is the usage count (`hotfix-contract.md`). Any id or context in a request body or query is ignored, on both
   `/api/routines/generate` and `/api/ai/generate-routine`.
 - **Which sets:** `working` sets of the three latest sessions by workout date, newest recorded first. A session without
   working sets still counts as one of the three.
