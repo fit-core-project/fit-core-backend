@@ -2,7 +2,6 @@ package com.fitcore.api.domain.trainer.inquiry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -40,8 +39,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.client.ResponseCreator;
@@ -54,8 +51,6 @@ import com.fitcore.api.domain.trainer.cost.BudgetHold;
 import com.fitcore.api.domain.trainer.paid.PaidAiGate;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.domain.trainer.paid.PaidAiRoute;
-import com.fitcore.api.domain.user.entity.UserProfileEntity;
-import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
 /** 실제 PaidAiInterceptor 를 거쳐 가짜 AI 서버로 보낸다. 네트워크와 DB 는 쓰지 않는다. */
@@ -90,7 +85,6 @@ class CoachIntentPlannerTest {
 
     @AfterEach
     void cleanUp() {
-        SecurityContextHolder.clearContext();
         TransactionSynchronizationManager.setActualTransactionActive(false);
     }
 
@@ -243,23 +237,12 @@ class CoachIntentPlannerTest {
     }
 
     @Test
-    void onlyAnActiveTrainerOutsideTheSandboxReachesThePaidPath() {
+    void onlyASignedInActiveTrainerReachesThePaidPath() {
         doThrow(new IllegalStateException("denied")).when(access).requireTrainer(TRAINER);
         assertThat(planner.select(CONCEPTS, CANDIDATES)).isNull();
 
         when(securityUtils.getCurrentUserId()).thenThrow(new IllegalStateException("Authentication is missing."));
         assertThat(planner.select(CONCEPTS, CANDIDATES)).isNull();
-
-        // 합성 계정의 역할 확인은 통과하는 상태다.
-        TrainerAccess persona = mock(TrainerAccess.class);
-        SecurityUtils personaLogin = mock(SecurityUtils.class);
-        when(personaLogin.getCurrentUserId()).thenReturn(TRAINER);
-        when(persona.sameEpoch(eq(TRAINER), anyLong())).thenReturn(true);
-        SandboxPrincipal sandbox = new SandboxPrincipal(mock(UserProfileEntity.class), "synthetic-owner");
-        SecurityContextHolder.getContext()
-            .setAuthentication(new UsernamePasswordAuthenticationToken(sandbox, null, List.of()));
-        assertThat(new CoachIntentPlanner(http.build(), personaLogin, persona, true).select(CONCEPTS, CANDIDATES))
-            .isNull();
 
         verifyNoInteractions(gate, budget);
     }

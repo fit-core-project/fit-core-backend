@@ -67,7 +67,7 @@ public class PaidAiGate {
     PaidAiReady readiness() {
         return failClosed(() -> {
             requireActiveAccount();
-            return askReadiness();
+            return askReadiness(false);
         });
     }
 
@@ -128,16 +128,20 @@ public class PaidAiGate {
     /**
      * 회원 요청 하나에 한 번만 묻는다. 컨트롤러 앞에서 확인한 결과를 같은 요청의 예약 직전에 다시 쓰고, 다른 요청에는 쓰지
      * 않는다. 컨트롤러를 거치지 않은 호출은 예약 직전에 처음 확인한다.
+     *
+     * <p>COACH_PLAN 은 나중에 생긴 경로라 AI 서버에 있는지까지 늘 확인한다. 없는데 보내면 404 를 받고도 예약액 전체가 차감된다.
+     * 선불이 아닌 서버에서는 확인할 수 없으므로 닫힌다.
      */
     private void confirmReady(PaidAiRoute route) {
-        if (!readiness.appliesTo(route)) {
+        boolean coachPlan = route == PaidAiRoute.COACH_PLAN;
+        if (!coachPlan && !readiness.appliesTo(route)) {
             return;
         }
         RequestAttributes incoming = RequestContextHolder.getRequestAttributes();
         if (incoming != null && incoming.getAttribute(READY, RequestAttributes.SCOPE_REQUEST) == route) {
             return;
         }
-        if (!askReadiness().covers(route)) {
+        if (!askReadiness(coachPlan).covers(route)) {
             throw PaidAiException.notReady();
         }
         if (incoming != null) {
@@ -145,8 +149,11 @@ public class PaidAiGate {
         }
     }
 
-    private PaidAiReady askReadiness() {
-        return configured() ? readiness.ask(internalToken) : PaidAiReady.NO;
+    private PaidAiReady askReadiness(boolean coachPlan) {
+        if (!configured()) {
+            return PaidAiReady.NO;
+        }
+        return coachPlan ? readiness.askCoachPlan(internalToken) : readiness.ask(internalToken);
     }
 
     /** 역할은 보지 않는다. 샌드박스에서는 합성 계정과 실제 소유자가 모두 활성이어야 한다. */

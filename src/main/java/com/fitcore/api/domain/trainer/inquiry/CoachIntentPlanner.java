@@ -11,6 +11,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -27,8 +29,8 @@ import com.fitcore.api.global.common.util.SecurityUtils;
  * 어떤 도구로 답할지 모델에게 고르게 한다. 질문 원문, 대화, 이름, ID 는 받지도 보내지도 않고 아래 두 목록의 낱말만 보낸다.
  * AI 서버와의 약속은 PLAN.md 에 있다.
  *
- * <p>횟수, 금액 예약, 정산은 aiRestClient 에 걸린 PaidAiInterceptor 가 맡는다. 다시 보내지 않으며, 조금이라도 확실하지
- * 않으면 null 이다. 고른 도구의 권한은 그 도구가 따로 확인한다.
+ * <p>AI 서버에 이 경로가 있는지, 횟수, 금액 예약, 정산은 aiRestClient 에 걸린 PaidAiInterceptor 가 맡는다. 다시 보내지
+ * 않으며, 조금이라도 확실하지 않으면 null 이다. 고른 도구의 권한은 그 도구가 따로 확인한다.
  */
 @Slf4j
 @Service
@@ -56,9 +58,6 @@ public class CoachIntentPlanner {
     private record Plan(int version, List<String> concepts, List<String> candidates) {
     }
 
-    /**
-     * @param enabled AI 서버에 이 경로가 생긴 뒤에만 켠다. 경로가 없으면(404) 부를 때마다 예약한 최대 금액이 그대로 차감된다.
-     */
     CoachIntentPlanner(RestClient aiRestClient, SecurityUtils securityUtils, TrainerAccess access,
                        @Value("${fit.trainer.help.planner-enabled:false}") boolean enabled) {
         this.aiRestClient = aiRestClient;
@@ -88,7 +87,7 @@ public class CoachIntentPlanner {
             // epoch 를 먼저 읽어야 그 사이의 변경이 무효 쪽으로 처리된다 (TrainerAccess).
             long epoch = access.epoch(trainerId);
             access.requireTrainer(trainerId);
-            if (SandboxPrincipal.active()) {
+            if (foreignPersona()) {
                 return null;
             }
             String tool = ask(plan);
@@ -97,6 +96,13 @@ public class CoachIntentPlanner {
             // 예외 메시지에는 주소나 응답이 섞일 수 있어 종류만 남긴다.
             return refused(e.getClass().getSimpleName());
         }
+    }
+
+    /** 샌드박스 로그인인데 그 소유자의 합성 계정이 아닌지. 보통 로그인에는 관여하지 않는다. */
+    private static boolean foreignPersona() {
+        Authentication login = SecurityContextHolder.getContext().getAuthentication();
+        return login != null && login.getPrincipal() instanceof SandboxPrincipal sandbox
+            && !sandbox.getOwnerId().equals(sandbox.getUser().getSandboxOwnerId());
     }
 
     /** 정해진 낱말을 정해진 순서로 다시 만든다. 받은 글자, 순서, 중복은 내보내지 않는다. */

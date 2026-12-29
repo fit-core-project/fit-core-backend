@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.IntNode;
 import com.fitcore.api.domain.trainer.cost.PrepaidMode;
 import com.fitcore.api.global.config.RestClientConfig;
 
@@ -37,6 +38,8 @@ class PaidAiReadiness {
     /** 연결부터 본문까지 모두 합친 시간. 소켓 제한만으로는 조금씩 보내는 응답을 끊지 못한다. */
     static final Duration DEADLINE = Duration.ofSeconds(3);
     static final int MAX_BODY = 4096;
+    static final String COACH_PLAN_HEADER = "X-Fitcore-Coach-Plan";
+    private static final IntNode COACH_PLAN_VERSION = IntNode.valueOf(1);
 
     private static final ObjectReader JSON = JsonMapper.builder().build().reader()
         .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
@@ -66,10 +69,22 @@ class PaidAiReadiness {
 
     /** 예외를 던지지 않는다. */
     PaidAiReady ask(String internalToken) {
+        return ask(internalToken, false);
+    }
+
+    /**
+     * 도구 선택 경로(COACH_PLAN)가 있는지까지 묻는다. 그 경로가 없는 AI 서버는 coachPlanVersion 없이 답하므로 준비되지 않은
+     * 것이다. 확인한 버전은 결과에 담지 않는다. 예외를 던지지 않는다.
+     */
+    PaidAiReady askCoachPlan(String internalToken) {
+        return ask(internalToken, true);
+    }
+
+    private PaidAiReady ask(String internalToken, boolean coachPlan) {
         if (mode != PrepaidMode.OPEN) {
             return PaidAiReady.NO;
         }
-        FutureTask<PaidAiReady> call = new FutureTask<>(() -> request(internalToken));
+        FutureTask<PaidAiReady> call = new FutureTask<>(() -> request(internalToken, coachPlan));
         try {
             Thread.ofVirtual().name("ai-readiness").start(call);
             return call.get(DEADLINE.toMillis(), TimeUnit.MILLISECONDS);
@@ -86,21 +101,26 @@ class PaidAiReadiness {
         }
     }
 
-    private PaidAiReady request(String internalToken) {
+    private PaidAiReady request(String internalToken, boolean coachPlan) {
         return client.get().uri(RestClientConfig.PAID_READINESS_PATH)
             .accept(MediaType.APPLICATION_JSON)
-            .header(PaidAiInterceptor.INTERNAL_TOKEN_HEADER, internalToken)
+            .headers(headers -> {
+                headers.set(PaidAiInterceptor.INTERNAL_TOKEN_HEADER, internalToken);
+                if (coachPlan) {
+                    headers.set(COACH_PLAN_HEADER, COACH_PLAN_VERSION.asText());
+                }
+            })
             .exchange((request, response) -> {
                 int status = response.getStatusCode().value();
                 if (status != HttpStatus.OK.value()) {
                     return refused("STATUS_" + status);
                 }
                 byte[] body = response.getBody().readNBytes(MAX_BODY + 1);
-                return body.length > MAX_BODY ? refused("SIZE") : read(body);
+                return body.length > MAX_BODY ? refused("SIZE") : read(body, coachPlan);
             });
     }
 
-    private static PaidAiReady read(byte[] body) throws IOException {
+    private static PaidAiReady read(byte[] body, boolean coachPlan) throws IOException {
         JsonNode answer = JSON.readTree(body);
         JsonNode paidReady = answer.path("paidReady");
         JsonNode features = answer.path("readyFeatures");
@@ -111,6 +131,10 @@ class PaidAiReadiness {
             if (!feature.isTextual()) {
                 return refused("FORMAT");
             }
+        }
+        // 정수 1 만 받는다. "1" 이나 1.0 은 받지 않는다.
+        if (coachPlan && !COACH_PLAN_VERSION.equals(answer.path("coachPlanVersion"))) {
+            return refused("COACH_PLAN");
         }
         List<PaidAiFeature> ready = PAID_FEATURES.stream()
             .filter(known -> features.valueStream().anyMatch(name -> known.name().equals(name.textValue()))).toList();

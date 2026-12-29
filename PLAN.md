@@ -3,6 +3,30 @@
 The backend asks the AI host to let the model pick **one tool name** for a coach question. The question itself, chat
 history, names, IDs, dates and records are never sent. Only two lists of fixed English words are.
 
+## 0. Capability probe (free, always first)
+
+Before any count, reservation or `POST`, the backend asks the existing readiness route with one extra header:
+
+```
+GET {AI_BASE_URL}/internal/ai/paid-readiness
+X-Fitcore-Internal-Token: <same token>
+X-Fitcore-Coach-Plan: 1
+```
+
+The path is at the host root, **not** under `/api/ai`. It is the one the backend already uses for all paid routes.
+
+```json
+{"paidReady": true, "readyFeatures": ["WORKOUT"], "coachPlanVersion": 1}
+```
+
+- Add `"coachPlanVersion": 1` (a JSON integer, not `"1"` or `1.0`) **only** when the request has `X-Fitcore-Coach-Plan: 1`,
+  `POST /api/ai/coach-plan` is installed and `WORKOUT` is ready. Otherwise leave the field out.
+- Without that header, answer exactly as today. The backend never sends it for any other route.
+- The probe must not call a model or cost anything. It is bounded to 3 seconds, asked once per question, never cached.
+- Anything else (field missing, other type or value, `WORKOUT` not ready, `paidReady` not `true`, any status but 200,
+  redirect, timeout) means no `POST`, no daily count and no reservation. The planner answers `null`.
+- The backend never passes `coachPlanVersion` on. `GET /api/v1/ai/readiness` is unchanged.
+
 ## 1. Request
 
 ```
@@ -91,9 +115,10 @@ Nothing new was added to the ledger. The call goes through the same `aiRestClien
   the configured `WORKOUT` ones (at most 32,768 input and 1,536 output tokens). The maximum cost is reserved before the
   call and settled from the receipt.
 - The prepaid ceiling applies unchanged: at most USD 44.08, which is 80% of the USD 55.10 confirmed balance, so the 20%
-  that is kept back can never be reserved. In the grant mode the 20% development share stays deducted as before.
+  that is kept back can never be reserved.
 - Counts one `WORKOUT` request (15 per account and day, shared with workout logging), one account and one global request.
-- In prepaid mode `WORKOUT` must be in `readyFeatures` of `/internal/ai/paid-readiness`.
+- Works only in prepaid mode with complete local settings. In the free-grant mode, or with an incomplete prepaid setup, the
+  host cannot be probed, so this route stays closed. Other routes behave as before.
 - One AI call per incoming request, never inside a transaction, no retry, no redirect.
 
 ## 5. Switch and order of rollout
@@ -101,8 +126,8 @@ Nothing new was added to the ledger. The call goes through the same `aiRestClien
 `fit.trainer.help.planner-enabled` (`FIT_TRAINER_HELP_PLANNER_ENABLED`), default `false`, on top of
 `fit.trainer.enabled` and `fit.trainer.help.enabled`.
 
-Turn it on only after the AI host serves `/api/ai/coach-plan`. `readyFeatures` cannot tell whether that route exists, and
-each 404 keeps a whole `WORKOUT` reservation charged.
+The order no longer matters for money: a host without the route fails the probe in section 0 and costs nothing. Only a host
+that says it has the route and then answers the `POST` with an error keeps that one `WORKOUT` reservation charged.
 
 ## 6. For the integration
 
@@ -111,8 +136,11 @@ each 404 keeps a whole `WORKOUT` reservation charged.
 - Returns one of `candidates`, or `null`. It never throws for a refusal. `mode` may be `AI` only when it is not `null`.
 - One value outside the two lists above means nothing is sent. `UNKNOWN` is accepted in `candidates` but never sent or
   returned.
-- It checks active trainer, sandbox and role epoch for the signed-in user. It does not see `linkId`: the chosen tool must
-  still check the link and consent itself.
+- It checks active trainer and role epoch for the signed-in user. It does not see `linkId`: the chosen tool must still
+  check the link and consent itself.
+- The verified owner acting as the synthetic `TRAINER` (`X-FitCore-Sandbox: TRAINER`) is allowed, on that persona's own
+  daily counts and the same money. A sandbox login for any account that is not that owner's synthetic trainer is refused.
+  The public demo is refused.
 - Call it outside a transaction, and only when the local rules cannot decide: it uses up a daily count.
 - The per-minute limiter (`AiRequestLimiter`, registered in `WebConfig`) does not cover `/api/trainer/help/ask`. Until that
   path is added there, only the daily and money limits bound this call.
