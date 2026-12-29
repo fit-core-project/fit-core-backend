@@ -17,11 +17,14 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.web.context.NullSecurityContextRepository;
+import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter;
+import org.springframework.security.oauth2.client.web.OAuth2LoginAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
@@ -30,8 +33,10 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
+import com.fitcore.api.global.auth.jwt.OAuth2FailureHandler;
 import com.fitcore.api.global.auth.jwt.OAuth2SuccessHandler;
 import com.fitcore.api.global.auth.jwt.TokenProvider;
+import com.fitcore.api.infrastructure.oauth.OwnerLinkSession;
 import com.fitcore.api.infrastructure.oauth.service.CustomOAuth2UserService;
 
 @Configuration
@@ -49,6 +54,9 @@ public class SecurityConfig {
 
     @Value("${app.auth.demo-token-enabled:false}")
     private boolean demoTokenEnabled;
+
+    @Value("${app.frontend-url:http://localhost:3000}")
+    private String frontendUrl;
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
@@ -76,6 +84,8 @@ public class SecurityConfig {
                 .requestMatchers("/api/dev/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/api/exercises/catalog", "/api/exercises/*/recent-record").authenticated()
                 .requestMatchers(HttpMethod.POST, "/api/routines/generate", "/api/ai/stt").authenticated()
+                // 최상위 폼 제출이라 토큰을 실을 수 없다. 한 번 쓰는 티켓을 컨트롤러가 확인한다.
+                .requestMatchers(HttpMethod.POST, "/api/v1/auth/owner-link/open").permitAll()
                 .requestMatchers("/",
                     "/api/health",
                     "/api/ai/health",
@@ -99,7 +109,17 @@ public class SecurityConfig {
             http.oauth2Login(oauth2 -> oauth2
                 .userInfoEndpoint(userInfo -> userInfo.userService(customOAuth2UserService))
                 .successHandler(oAuth2SuccessHandler)
+                // failureHandler() 로 바꾸면 기본 로그인 페이지의 오류 화면이 사라지므로 필터에만 넣는다.
+                .withObjectPostProcessor(new ObjectPostProcessor<OAuth2LoginAuthenticationFilter>() {
+                    @Override
+                    public <O extends OAuth2LoginAuthenticationFilter> O postProcess(O filter) {
+                        filter.setAuthenticationFailureHandler(new OAuth2FailureHandler(frontendUrl));
+                        return filter;
+                    }
+                })
             );
+            http.addFilterBefore(
+                new OwnerLinkSession.AuthorizationFilter(), OAuth2AuthorizationRequestRedirectFilter.class);
         }
 
         http

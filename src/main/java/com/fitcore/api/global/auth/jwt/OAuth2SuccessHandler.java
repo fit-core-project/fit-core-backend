@@ -15,6 +15,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
+import com.fitcore.api.infrastructure.oauth.OwnerLinkSession;
 
 @Component
 @RequiredArgsConstructor
@@ -28,6 +29,12 @@ public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler 
     public void onAuthenticationSuccess(
         HttpServletRequest request, HttpServletResponse response,
         Authentication authentication) throws IOException {
+
+        // 소유자 계정 통합 확인은 토큰 없이 결과만 알린다.
+        if (authentication.getPrincipal() instanceof OwnerLinkSession.Proof) {
+            getRedirectStrategy().sendRedirect(request, response, frontendUrl + "/my?ownerLink=verified");
+            return;
+        }
 
         // 연동 모드는 CustomOAuth2UserService 가 세션에서 꺼내 지우고 요청 속성으로 넘긴다.
         String oauthMode = (String) request.getAttribute(OAuthLinkSession.MODE_ATTRIBUTE);

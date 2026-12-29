@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService;
 import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fitcore.api.domain.trainer.account.MasterBootstrapService;
+import com.fitcore.api.domain.trainer.account.OwnerLinkService;
 import com.fitcore.api.domain.user.entity.SocialAccountEntity;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
@@ -22,6 +24,7 @@ import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.global.common.util.NetworkUtil;
 import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
+import com.fitcore.api.infrastructure.oauth.OwnerLinkSession;
 import com.fitcore.api.infrastructure.oauth.userinfo.OAuth2UserInfo;
 import com.fitcore.api.infrastructure.oauth.userinfo.OAuth2UserInfoFactory;
 
@@ -32,16 +35,30 @@ public class CustomOAuth2UserService extends DefaultOAuth2UserService {
     private final UserRepository userRepository;
     private final SocialAccountRepository socialAccountRepository;
     private final MasterBootstrapService masterBootstrapService;
+    private OwnerLinkService ownerLinks;
+
+    @Autowired
+    void setOwnerLinks(OwnerLinkService ownerLinks) {
+        this.ownerLinks = ownerLinks;
+    }
 
     @Override
     @Transactional
     public OAuth2User loadUser(OAuth2UserRequest userRequest) throws OAuth2AuthenticationException {
         // 이후 단계가 실패해도 다음 로그인에 남지 않도록 연동 모드를 가장 먼저 꺼내 지운다.
         Optional<OAuthLinkSession.Link> link = OAuthLinkSession.consume(request.getSession());
+        Optional<String> ownerLink = OwnerLinkSession.consume(request);
 
         OAuth2User oAuth2User = fetchOAuth2User(userRequest);
         String provider = userRequest.getClientRegistration().getRegistrationId();
         OAuth2UserInfo userInfo = OAuth2UserInfoFactory.get(provider, oAuth2User.getAttributes());
+        if (ownerLink.isPresent()) {
+            // [소유자 계정 통합 확인] 본인 확인만 한다. 가입·연동·관리자 부여·토큰 발급으로 이어지지 않는다.
+            if (!ownerLinks.verify(ownerLink.get(), provider, userInfo.getProviderId())) {
+                throw new OAuth2AuthenticationException("owner_link_failed");
+            }
+            return new OwnerLinkSession.Proof();
+        }
         String email = userInfo.getEmail();
         String providerId = userInfo.getProviderId(); // 이게 고유 ID입니다.
 
