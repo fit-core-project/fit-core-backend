@@ -139,6 +139,11 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
 
     @Test
     void aHowToQuestionUsesThePublishedDocumentAndCitesItsScreen() throws Exception {
+        JsonNode context = json.createObjectNode().put("topic", "ROSTER_PLATEAU").put("period", "LAST_3_MONTHS");
+        JsonNode enrollment = body(coach.call(submit("/api/trainer/help/ask", json.createObjectNode()
+            .put("question", "회원 신청은 어디에서 승인해?").set("context", context))).andExpect(status().isOk()));
+        assertThat(enrollment.required("mode").asText()).isEqualTo("GUIDE");
+        assertThat(enrollment.required("sources").toString()).contains("/trainer/help#guide-member-approve");
         JsonNode guide = answer(coach, "말로 식단을 기록하고 저장하는 방법", null);
         assertThat(guide.required("mode").asText()).isEqualTo("GUIDE");
         assertThat(guide.required("sources").toString()).contains("/ai_quicklog");

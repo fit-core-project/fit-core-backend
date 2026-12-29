@@ -364,6 +364,9 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, W
 
     /** last 와 lastPeriod 는 앞 답의 context 를 확인한 값이다. 이어 묻는 말이 아니면 쓰지 않는다. */
     static CoachIntent read(String question, boolean selected, Subject last, When lastPeriod) {
+        question = CoachFollowUpLanguage.normalize(question, last, lastPeriod);
+        question = CoachLessonLanguage.normalize(question);
+        question = CoachRecordLanguage.normalize(question);
         String text = Normalizer.normalize(question, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
             .replaceAll("\\s+", " ");
         String compact = compact(text);

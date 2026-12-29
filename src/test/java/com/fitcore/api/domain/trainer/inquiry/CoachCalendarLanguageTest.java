@@ -13,6 +13,7 @@ class CoachCalendarLanguageTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+        바빠서 잊어버렸는데, 12/31 수업 몇 시야?|이번 주 목요일
         2026-12-28 PT 일정|이번 주 월요일
         12월 29일 화요일 레슨|이번 주 화요일
         2027년 1월 1일 수업|이번 주 금요일
@@ -33,6 +34,7 @@ class CoachCalendarLanguageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"최근 14일 운동기록", "오늘 PT 일정", "이번 주 레슨", "PT 몇 회 남았어?",
+        "회원 이름을 잊었는데, 다음 주 수업", "오늘 깜빡했네요, 다음 주 PT 일정",
         "PT 어때? fbbda712-18ac-4fa1-a631-73d42d76a8d2"})
     void untouched(String question) {
         assertThat(CoachCalendarLanguage.resolve(question, TODAY)).isEqualTo(question);

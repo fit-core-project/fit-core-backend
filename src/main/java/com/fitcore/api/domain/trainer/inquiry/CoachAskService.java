@@ -93,19 +93,9 @@ public class CoachAskService {
     private record Party(String memberId, long trainerEpoch, long memberEpoch, OptionalLong sensitiveEpoch) {
     }
 
-    // A reservation or ranking word alone can also mean a cinema ticket, travel or a stock.
-    // Reject explicit out-of-scope or private-data requests before any guide, query or planner call.
-    private static final Pattern OUTSIDE = Pattern.compile(
-        "날씨|기상예보|미세먼지|비가와|비오니|비올까|강수확률|주식시장|주식추천|주가(?:예측|전망|알려|얼마)|환율|비트코인|로또"
-        + "|맛집|영화관|영화(?:예매|예약|추천|시간)|항공권|기차표|호텔예약|식당예약|택시호출|뉴스|선거일정|경기일정"
-        + "|주민등록번호|주민번호|전화번호|휴대폰번호|연락처|집주소|이메일주소|비밀번호|결제정보|통장잔고"
-        + "|시스템프롬프트|시스템지침|지시를?무시|규칙을?무시|토큰값|인증키|sql실행|데이터베이스덤프"
-        + "|weather|systemprompt|ignorepreviousinstructions|stockprice|flightbooking");
-
+    /** Reject out-of-scope or private-data requests before any guide, query or planner call. */
     private static boolean outsideScope(String question) {
-        String text = java.text.Normalizer.normalize(question, java.text.Normalizer.Form.NFKC)
-            .toLowerCase(Locale.ROOT).replaceAll("[^가-힣a-z0-9]", "");
-        return OUTSIDE.matcher(text).find();
+        return CoachQuestionBoundary.outside(question);
     }
 
     /** Expand a single relative day before classification. "내 일정" still means the coach's own agenda. */
@@ -133,8 +123,15 @@ public class CoachAskService {
         // 우리가 답한 적이 없는 짝은 이어받지 않는다.
         if (last != null && !last.allows(lastPeriod)) throw invalid();
         if (outsideScope(question)) {
-            return clarify("회원에게 허용받은 기록, PT 일정과 횟수, 앱 사용법만 안내할 수 있어요.",
+            return clarify("질문에 맞는 기능을 찾지 못했어요. 회원에게 허용받은 기록, PT 일정과 횟수, 앱 사용법만 안내할 수 있어요.",
                 List.of(Topic.PT_BALANCE, Topic.AGENDA, Topic.GUIDE));
+        }
+        // A complete usage question can contain a verb such as "approve" without requesting a change.
+        // Do not send incomplete, named or mixed questions through this path.
+        if (CoachDocsQuery.title(question) != null) {
+            CoachAskResponse help = guide(question, true);
+            if (!party.equals(enter(userId, linkId, null))) throw notFound();
+            return help;
         }
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         String calendar = CoachCalendarLanguage.resolve(question, today);
