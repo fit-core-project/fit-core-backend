@@ -9,11 +9,14 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -49,7 +52,7 @@ class PaidAiReadinessTest {
     private final List<Received> received = new CopyOnWriteArrayList<>();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final CountDownLatch finished = new CountDownLatch(1);
-    private HttpHandler answer;
+    private volatile HttpHandler answer;
     private HttpServer server;
 
     @BeforeEach
@@ -169,24 +172,29 @@ class PaidAiReadinessTest {
     @Test
     void aTricklingAnswerCannotOutliveTheDeadline(CapturedOutput output) throws Exception {
         CountDownLatch disconnected = new CountDownLatch(1);
-        answer = exchange -> {
-            exchange.sendResponseHeaders(200, 0);
-            try (OutputStream body = exchange.getResponseBody()) {
-                while (finished.getCount() > 0) {
-                    body.write(' ');
-                    body.flush();
-                    pause(100);
-                }
-            } catch (IOException e) {
-                disconnected.countDown();
-            }
-        };
+        answer = trickle(disconnected);
 
         assertRefusedWithinTheDeadline();
 
         assertThat(output.getAll()).contains("reason=DEADLINE");
         assertThat(received).hasSize(1);
         assertThat(disconnected.await(5, TimeUnit.SECONDS)).as("the abandoned connection is closed").isTrue();
+    }
+
+    /** 연결 12개를 유료 요청과 나눠 쓴다. 포기한 확인이 연결을 돌려주지 않으면 그 뒤의 AI 요청이 모두 막힌다. */
+    @Test
+    void abandonedChecksGiveTheirConnectionsBack() throws Exception {
+        answer = trickle(new CountDownLatch(12));
+        List<Callable<PaidAiReady>> checks = Collections.nCopies(12, () -> readiness().ask(TOKEN));
+        for (Future<PaidAiReady> check : workers.invokeAll(checks)) {
+            assertThat(check.get()).isSameAs(PaidAiReady.NO);
+        }
+        assertThat(received).hasSize(12);
+
+        answer = json(200, "{\"paidReady\":true,\"readyFeatures\":" + ALL + "}");
+        for (int i = 0; i < 12; i++) {
+            assertThat(readiness().ask(TOKEN).paidReady()).isTrue();
+        }
     }
 
     @Test
@@ -278,6 +286,22 @@ class PaidAiReadinessTest {
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
                 exchange.getResponseBody().write(bytes);
+            }
+        };
+    }
+
+    /** 200 을 보낸 뒤 본문을 조금씩 끝없이 보낸다. 상대가 끊으면 disconnected 를 센다. */
+    private HttpHandler trickle(CountDownLatch disconnected) {
+        return exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream body = exchange.getResponseBody()) {
+                while (finished.getCount() > 0) {
+                    body.write(' ');
+                    body.flush();
+                    pause(100);
+                }
+            } catch (IOException e) {
+                disconnected.countDown();
             }
         };
     }

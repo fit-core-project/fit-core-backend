@@ -61,7 +61,7 @@ If prepaid is selected but its local approvals, amount or prices are incomplete,
 HTTP/1.1 503
 Cache-Control: no-store
 
-{"status": 503, "error": "SERVICE_UNAVAILABLE", "code": "AI_NOT_READY", "message": "..."}
+{"timestamp": null, "status": 503, "error": "SERVICE_UNAVAILABLE", "code": "AI_NOT_READY", "message": "..."}
 ```
 
 - No fallback answer, no AI call, no request count, no budget reservation, no saved draft or quality record.
@@ -97,5 +97,7 @@ Authorization: Bearer <user token>
 - There is no operator override or bypass, by setting, role or header.
 - One paid request makes one readiness call, reused only inside that request. The check comes before the per-minute
   limiter, so refused requests do not use up anyone's quota and are not throttled by it either.
+- The check shares the 12 connections used for paid calls. While all of them are busy it cannot get one within a
+  second and answers "not ready", so an overloaded backend refuses before spending a count.
 - The AI host can still change its mind between the check and the paid call. That call is then handled as an ordinary
   AI failure, as before.
