@@ -162,6 +162,8 @@ existing sandbox filter with its own code before it reaches this module.
 
 1. **Guard (the only hard dependency).** The access/MFA module must register a Spring bean named exactly `researchGuard`
    with `public boolean allowed(String userId)`. It must check the live research grant and MFA on every call, without caching.
+   It is called **twice per request**, before and after the read, so it must have no side effects and must not use up a
+   one-time MFA proof. A guard that does would turn every request into a 403.
    It is called on the request thread, outside any transaction of this module. This module looks it up by name for every
    check and never compiles against it. Until it exists, the analyst endpoints answer 403 and consent works normally.
 2. **SecurityConfig.** Nothing to change. `/api/v1/research/**` already falls under `anyRequest().authenticated()`.
