@@ -1,6 +1,7 @@
 package com.fitcore.api.domain.trainer.account;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -40,9 +41,13 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+import com.fitcore.api.domain.trainer.invitation.InvitationException;
+import com.fitcore.api.domain.trainer.invitation.SignupInvitation;
 import com.fitcore.api.domain.trainer.sandbox.OwnerSandboxService;
 import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
@@ -100,6 +105,10 @@ class DelegationFlowTest {
     private ResearchGuard researchGuard;
     @Autowired
     private OperatorGuard operatorGuard;
+    @Autowired
+    private SignupInvitation signupInvitation;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
     private RequestMappingHandlerMapping routes;
@@ -255,11 +264,51 @@ class DelegationFlowTest {
         assertNothing(other, otherToken);
     }
 
+    /** 프로필의 이메일은 제공자가 알려 준 값이라 남의 주소일 수 있다. 지금 연결된 이메일 로그인만 초대와 비교한다. */
+    @Test
+    void onlyTheVerifiedEmailLoginOfTheAccountMatchesAnInvite() throws Exception {
+        String address = UUID.randomUUID() + "@fitcore.test";
+        Person borrowed = unverified("k-" + UUID.randomUUID(), address);
+        Person verified = person("k-" + UUID.randomUUID(), UUID.randomUUID() + "@fitcore.test");
+        String invite = invite(address, "OPERATOR");
+        assertMismatch(invite, login(borrowed));
+        assertMismatch(invite, login(verified));
+
+        // 주소가 같은 프로필이 따로 있어도 메일함을 확인한 계정이 받는다.
+        jdbc.update("UPDATE social_accounts SET provider_id = ? WHERE user_id = ? AND provider = 'email'",
+            address, verified.userId());
+        assertMismatch(invite, login(borrowed));
+        String token = login(verified);
+        Authenticator app = enroll(token, invite);
+
+        // 등록한 뒤에 이메일 로그인을 해제했으면 활성화할 수 없다.
+        jdbc.update("DELETE FROM social_accounts WHERE user_id = ? AND provider = 'email'", verified.userId());
+        call("POST", AUTH + "activate", token, activateBody(invite, app.next())).andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("INVITE_EMAIL_MISMATCH"));
+        assertNothing(verified, token);
+        verifyEmail(verified, address);
+        call("POST", AUTH + "activate", token, activateBody(invite, app.next())).andExpect(status().isOk());
+        assertNothing(borrowed, login(borrowed));
+    }
+
+    /** 소셜 가입과 일반 초대가 쓰는 초대 모듈은 이 토큰을 모른다. */
+    @Test
+    void theOrdinaryInvitationModuleRefusesTheToken() throws Exception {
+        Person invited = person();
+        String invite = invite(invited.email(), "OPERATOR");
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
+            .executeWithoutResult(status -> signupInvitation.claim(invite, invited.userId())))
+            .isInstanceOf(InvitationException.class);
+        call("POST", PREVIEW, null, tokenBody(invite)).andExpect(status().isOk());
+    }
+
     @Test
     void requestsAcceptOnlyTheExactForms() throws Exception {
         for (String body : List.of("{}", "{\"email\":\"a@b.test\"}", "{\"email\":\"a@b.test\",\"grantType\":0}",
             "{\"email\":\"a@b.test\",\"grantType\":\"OWNER\"}", "{\"email\":\"a@b.test\",\"grantType\":\"operator\"}",
-            "{\"email\":\"not-an-email\",\"grantType\":\"OPERATOR\"}", "{\"email\":null,\"grantType\":\"OPERATOR\"}")) {
+            "{\"email\":\"not-an-email\",\"grantType\":\"OPERATOR\"}", "{\"email\":null,\"grantType\":\"OPERATOR\"}",
+            // 소문자로 바꾸면 kim@b.test 가 되는 켈빈 기호
+            "{\"email\":\"\\u212Aim@b.test\",\"grantType\":\"OPERATOR\"}")) {
             call("POST", ADMIN + "/invites", ownerToken, body).andExpect(status().isBadRequest());
         }
         String token = login(person());
@@ -696,6 +745,13 @@ class DelegationFlowTest {
             .andExpect(jsonPath("$.access.operator").value(false)).andExpect(jsonPath("$.access.research").value(false));
     }
 
+    private void assertMismatch(String invite, String token) throws Exception {
+        for (String step : List.of("enroll", "activate")) {
+            call("POST", AUTH + step, token, activateBody(invite, "000000")).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("INVITE_EMAIL_MISMATCH"));
+        }
+    }
+
     private void assertInvalid(String invite, String token, int status, String code) throws Exception {
         for (ResultActions result : List.of(call("POST", PREVIEW, null, tokenBody(invite)),
             call("POST", AUTH + "enroll", token, tokenBody(invite)),
@@ -782,13 +838,26 @@ class DelegationFlowTest {
         return person(subject, UUID.randomUUID() + "@fitcore.test");
     }
 
+    /** 카카오 로그인에 메일함을 확인한 이메일 로그인(V40)까지 연결한 사람. */
     private Person person(String subject, String email) {
+        Person person = unverified(subject, email);
+        verifyEmail(person, email);
+        return person;
+    }
+
+    /** 이메일은 소셜 제공자가 알려 준 값일 뿐이고 메일함은 확인하지 않은 사람. */
+    private Person unverified(String subject, String email) {
         String userId = users.saveAndFlush(UserProfileEntity.builder().email(email)
             .nickname("n-" + UUID.randomUUID()).status(UserStatus.ACTIVE).build()).getUserId();
         String socialId = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
             socialId, userId, subject);
         return new Person(userId, socialId, email);
+    }
+
+    private void verifyEmail(Person person, String email) {
+        jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'email', ?)",
+            UUID.randomUUID().toString(), person.userId(), email);
     }
 
     /** 부를 때마다 새 소셜 로그인이다. */

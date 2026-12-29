@@ -8,12 +8,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fitcore.api.domain.trainer.account.DelegationStore.Grant;
@@ -31,7 +33,8 @@ import com.fitcore.api.global.auth.PrincipalDetails;
 /**
  * 초대받은 사람이 권한을 받고 MFA 를 확인한다. 초대 토큰, 지정한 이메일의 로그인, 인증 앱의 코드가 모두 있어야 권한이 생긴다.
  *
- * <p>이메일만으로는 아무것도 주지 않는다. 제공자가 확인하지 않은 이메일일 수 있어 본인 확인 수단이 아니기 때문이다.
+ * <p>지정한 이메일은 계정에 연결된 이메일 로그인(V40)하고만 비교한다. 메일함을 확인해야만 생기는 로그인이기 때문이다.
+ * 프로필의 이메일은 소셜 제공자가 확인하지 않은 값일 수 있어 보지 않는다. 이메일만으로는 아무 권한도 주지 않는다.
  * 역할(account_role)은 바꾸지 않으므로 기존 로그인, 연결, 동의, 기록이 그대로 남는다.
  */
 @Slf4j
@@ -46,6 +49,7 @@ public class DelegationService {
     private final DelegationStore store;
     private final DelegationAccess access;
     private final DelegationSecrets secrets;
+    private final OwnerLinkStore logins;
 
     /** 로그인 전에 어느 이메일로 로그인할지 알려 준다. 토큰을 가진 사람에게만 답하고 아무것도 바꾸지 않는다. */
     @Transactional(readOnly = true)
@@ -53,6 +57,27 @@ public class DelegationService {
         Invite invite = store.findInvite(DelegationSecrets.hash(token)).orElseThrow(DelegationException::inviteInvalid);
         requireUsable(invite);
         return new Preview(invite.grantType(), invite.maskedEmail(), invite.expiresAt());
+    }
+
+    /**
+     * 이메일 가입 트랜잭션에서 사용자와 이메일 로그인을 넣은 다음 부른다. 초대를 이 사용자에게 묶기만 하고 권한은 주지 않는다.
+     * 권한은 같은 토큰으로 enroll 과 activate 를 마쳐야 생긴다. 가입이 되돌아가면 초대도 쓰지 않은 것이 된다.
+     *
+     * @return 이 사용자의 확인된 이메일로 온, 가입에 쓴 적 없는 유효한 초대가 아니면 false. 그때는 아무것도 바꾸지 않는다.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean claimAtSignup(String token, String userId) {
+        if (!token.matches(DelegationViews.TOKEN)) {
+            return false;
+        }
+        Optional<Invite> invite = store.lockInvite(DelegationSecrets.hash(token))
+            .filter(found -> found.signedUpAt() == null && fromActiveOwner(found) && !expired(found))
+            .filter(found -> sentTo(found, userId));
+        invite.ifPresent(found -> {
+            store.recordSignup(found.inviteId(), userId, now());
+            log.info("event=delegation_signup type={}", found.grantType());
+        });
+        return invite.isPresent();
     }
 
     /**
@@ -64,7 +89,7 @@ public class DelegationService {
     public Enrollment enroll(Authentication authentication, String token) {
         PrincipalDetails login = requireKnownLogin(authentication);
         String userId = lockAccount(login).userId();
-        lockInvite(token, login);
+        Invite invite = lockInvite(token, userId);
 
         boolean inUse = store.findMfa(userId).filter(Mfa::confirmed)
             .flatMap(mfa -> secrets.open(userId, mfa.sealedSecret())).isPresent();
@@ -74,7 +99,7 @@ public class DelegationService {
         byte[] secret = secrets.newTotpSecret();
         store.startMfa(userId, secrets.seal(userId, secret));
         String text = DelegationTotp.base32(secret);
-        return new Enrollment(false, text, otpauthUri(login.getUser().getEmail(), text), ISSUER);
+        return new Enrollment(false, text, otpauthUri(invite.maskedEmail(), text), ISSUER);
     }
 
     /** 코드가 맞으면 초대를 써 버리고 권한을 준다. 틀린 횟수는 거절해도 남아야 하므로 이 예외로는 롤백하지 않는다. */
@@ -82,7 +107,7 @@ public class DelegationService {
     public Activated activate(Authentication authentication, String token, String code) {
         PrincipalDetails login = requireKnownLogin(authentication);
         AccountSnapshot account = lockAccount(login);
-        Invite invite = lockInvite(token, login);
+        Invite invite = lockInvite(token, account.userId());
         Instant now = now();
         Instant verifiedUntil = verify(login, code, now);
 
@@ -134,23 +159,43 @@ public class DelegationService {
         return now.plus(DelegationAccess.MFA_VALID_FOR);
     }
 
-    private Invite lockInvite(String token, PrincipalDetails login) {
+    /** 부르기 전에 사용자 행을 잠가야 한다. 그래야 확인한 이메일 로그인이 그 사이 해제되거나 옮겨지지 않는다. */
+    private Invite lockInvite(String token, String userId) {
         Invite invite = store.lockInvite(DelegationSecrets.hash(token)).orElseThrow(DelegationException::inviteInvalid);
         requireUsable(invite);
-        if (!invite.emailMac().equals(secrets.emailMac(login.getUser().getEmail()))) {
+        if (!sentTo(invite, userId)) {
             throw DelegationException.emailMismatch();
+        }
+        // 가입에 쓴 초대는 그때 만든 계정의 것이다. 그 계정이 지워졌으면 아무도 쓸 수 없다.
+        if (invite.signedUpAt() != null && !userId.equals(invite.signupUserId())) {
+            throw DelegationException.inviteInvalid();
         }
         return invite;
     }
 
-    /** 초대한 사람이 지금도 소유자여야 한다. */
     private void requireUsable(Invite invite) {
-        if (access.activeOwnerId().filter(invite.invitedBy()::equals).isEmpty()) {
+        if (!fromActiveOwner(invite)) {
             throw DelegationException.inviteInvalid();
         }
-        if (!Instant.now().isBefore(invite.expiresAt())) {
+        if (expired(invite)) {
             throw DelegationException.inviteExpired();
         }
+    }
+
+    /** 초대한 사람이 지금도 소유자여야 한다. */
+    private boolean fromActiveOwner(Invite invite) {
+        return access.activeOwnerId().filter(invite.invitedBy()::equals).isPresent();
+    }
+
+    private static boolean expired(Invite invite) {
+        return !Instant.now().isBefore(invite.expiresAt());
+    }
+
+    /** 이 계정에 지금 연결된 이메일 로그인이 초대에 지정한 바로 그 주소인지. */
+    private boolean sentTo(Invite invite, String userId) {
+        return logins.findSocials(userId).stream()
+            .filter(login -> OwnerLinkService.EMAIL.equals(login.provider()))
+            .anyMatch(login -> invite.emailMac().equals(secrets.emailMac(login.subject())));
     }
 
     private static PrincipalDetails requireKnownLogin(Authentication authentication) {
@@ -167,8 +212,8 @@ public class DelegationService {
     }
 
     /** 인증 앱의 목록에 보이는 이름에는 가린 이메일만 넣는다. */
-    private static String otpauthUri(String email, String secret) {
-        String label = URLEncoder.encode(ISSUER + ":" + AccountAccessStore.maskEmail(email), StandardCharsets.UTF_8)
+    private static String otpauthUri(String maskedEmail, String secret) {
+        String label = URLEncoder.encode(ISSUER + ":" + maskedEmail, StandardCharsets.UTF_8)
             .replace("+", "%20");
         return "otpauth://totp/" + label + "?secret=" + secret + "&issuer=" + ISSUER
             + "&algorithm=SHA1&digits=6&period=" + DelegationTotp.STEP_SECONDS;

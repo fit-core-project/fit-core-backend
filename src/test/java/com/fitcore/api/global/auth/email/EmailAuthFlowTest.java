@@ -44,6 +44,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 
+import com.fitcore.api.domain.trainer.account.DelegationService;
 import com.fitcore.api.domain.trainer.account.OwnerLinkService;
 import com.fitcore.api.global.auth.PrincipalDetails;
 import com.fitcore.api.global.auth.invitation.SignupInvitationException;
@@ -67,6 +68,8 @@ class EmailAuthFlowTest extends EmailAuthTestSupport {
     private EmailNotifier notifier;
     @Autowired
     private EmailAuthLimiter limiter;
+    @Autowired
+    private DelegationService delegation;
     @Autowired
     private OwnerLinkService links;
     @Autowired
@@ -184,7 +187,7 @@ class EmailAuthFlowTest extends EmailAuthTestSupport {
         try (GenericApplicationContext empty = new GenericApplicationContext()) {
             empty.refresh();
             EmailAuthService service = new EmailAuthService(challenges, credentials, passwords, notifier, limiter,
-                new SignupInvitations(empty), links, users, tokens, loginProofs, transactionManager);
+                new SignupInvitations(empty), delegation, links, users, tokens, loginProofs, transactionManager);
             String other = newEmail();
 
             for (Callable<String> signup : List.<Callable<String>>of(() -> service.startSignup(other, client),
