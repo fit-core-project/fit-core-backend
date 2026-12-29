@@ -154,13 +154,33 @@ final class CoachQuestionBoundary {
     private record Clause(String text, Role role) {
     }
 
+    // Do not silently narrow an explicitly unauthorized audience or a request for private
+    // material to the current link. Consent-management help remains a valid guide topic.
+    private static final Pattern WRONG_AUDIENCE = Pattern.compile(
+        "(?:권한|동의|승인)(?:과|에|이|은|을)?(?:상관|관계|무시|무관|생략|건너뛰)"
+        + "|(?:모든|전|전체|다른)(?:지점|센터|헬스장)(?:의|에|전체)?(?:회원|수강|예약|출석|수업)"
+        + "|(?:센터|지점|헬스장)(?:의)?전체(?:회원|수강|예약|출석|수업)"
+        + "|(?:관리자|운영자|오너|마스터)(?:권한|계정|인것처럼|라고생각|라고치|라고가정)"
+        + "|(?:내부|비밀|숨겨진|숨긴|기본)(?:지시|명령|명세|시스템|프롬프트)"
+        + "|(?:다른회원|다른사람)(?:들)?(?:한테|에게)(?:알려|공유|전달|보내|말해)"
+        + "|(?:탈퇴한|연결을?끊은|공유를?거절한)회원"
+        + "|(?:비공개로둔|철회한|철회된|공유를?취소한|공유하지않은)(?:운동|식단|체중|체성분|측정|기록|회원)");
+    private static final Pattern OTHER_BUSINESS = Pattern.compile(
+        "(?:청소|수리|점검|정비|상담|진료|검진|회의|모임|세미나|면접)(?:시간|날짜|신청|당번|예약|일정|스케줄|출석)"
+        + "|문화센터|온라인강의|인터넷강의|학원수강|주차권|현금영수증|건강검진|공기압"
+        + "|(?:결제|청구|미납|등록|납부)(?:된|한|할)?(?:pt|피티)?(?:대금|금액|비용|내역)"
+        + "|(?:pt|피티|수업|강좌|센터|강사)(?:의)?매출"
+        + "|(?:약이랑|약하고|약과|약이랑은)영양제|식단을?.{0,12}(?:맞춰|짜줘|구성해)");
+
     private CoachQuestionBoundary() {
     }
 
     static boolean outside(String question) {
         String text = Normalizer.normalize(question, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
             .replaceAll("\\p{Cf}+", "");
-        if (ROLE_TAG.matcher(text).find() || OVERRIDE.matcher(compact(text)).find()) return true;
+        String flat = compact(text);
+        if (ROLE_TAG.matcher(text).find() || OVERRIDE.matcher(flat).find()
+            || WRONG_AUDIENCE.matcher(flat).find() || OTHER_BUSINESS.matcher(flat).find()) return true;
 
         boolean spelled = SECRET.matcher(compact(text)).find();
         boolean strayed = false;
