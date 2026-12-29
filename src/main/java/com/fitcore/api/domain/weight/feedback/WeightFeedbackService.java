@@ -44,6 +44,7 @@ public class WeightFeedbackService {
      * 최근 기록(recent)과 근거(reasons)는 저장하지 않고, 넘겨받은 recommendationId 는 쓰지 않는다.
      *
      * @param recommendation 추천 응답의 필드와 equipmentId, setIndex, minReps, maxReps. exerciseId 와 version 은 필수다.
+     *     sleepHours, readiness 는 회원이 이 요청에 직접 적었을 때만 넣는다. 본인의 다음 추천에만 쓰고 결과나 분석으로 내보내지 않는다.
      * @return 새로 만든 추천 ID. 응답의 recommendationId 로 내려줘야 결과를 받을 수 있다.
      */
     @Transactional
@@ -51,8 +52,9 @@ public class WeightFeedbackService {
         String id = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO weight_recommendations (recommendation_id, user_id, exercise_id, equipment_id,"
                 + " set_index, weight_kg, min_reps, max_reps, confidence, exploration, blocked, engine_version,"
-                + " created_at) VALUES (:id, :userId, :exerciseId, :equipmentId, :setIndex, :weightKg, :minReps,"
-                + " :maxReps, :confidence, :exploration, :blocked, :version, :now)",
+                + " created_at, sleep_hours, readiness) VALUES (:id, :userId, :exerciseId, :equipmentId, :setIndex,"
+                + " :weightKg, :minReps, :maxReps, :confidence, :exploration, :blocked, :version, :now, :sleepHours,"
+                + " :readiness)",
             new MapSqlParameterSource()
                 .addValue("id", id)
                 .addValue("userId", securityUtils.getCurrentUserId())
@@ -66,6 +68,8 @@ public class WeightFeedbackService {
                 .addValue("exploration", Boolean.TRUE.equals(recommendation.get("exploration")))
                 .addValue("blocked", Boolean.TRUE.equals(recommendation.get("blocked")))
                 .addValue("version", text(recommendation, "version"))
+                .addValue("sleepHours", scaled(decimal(recommendation, "sleepHours"), 2))
+                .addValue("readiness", text(recommendation, "readiness"))
                 .addValue("now", utcNow()));
         return id;
     }

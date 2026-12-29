@@ -31,6 +31,7 @@ import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.weight.engine.WeightEngine;
 import com.fitcore.api.domain.weight.feedback.WeightFeedbackService;
 import com.fitcore.api.domain.weight.gym.WeightEquipmentService;
+import com.fitcore.api.domain.weight.history.WeightEvidence;
 import com.fitcore.api.domain.weight.history.WeightHistoryService;
 import com.fitcore.api.domain.weight.recommend.WeightRecommendRequest.PreviousSet;
 import com.fitcore.api.domain.weight.recommend.WeightRecommendation.Recent;
@@ -108,8 +109,17 @@ public class WeightRecommendationService {
     }
 
     /** 세트 하나에 대해 묻는 것. */
-    private record Ask(Integer setIndex, Integer reps, Double rir, String readiness, boolean fatigued, boolean pain,
-                       List<PreviousSet> today, Integer plannedSets) {
+    private record Ask(Integer setIndex, Integer reps, Double rir, String readiness, Double sleepHours,
+                       boolean fatigued, boolean pain, List<PreviousSet> today, Integer plannedSets) {
+        /** 요청에 적지 않은 오늘의 사실을 오늘 앞서 직접 적은 것으로 채운다. 요청에 있는 값이 먼저다. */
+        Ask withToday(Map<String, Object> history, String equipmentId) {
+            Map<String, Object> condition = child(history, "condition");
+            Map<String, Object> reported = condition == null ? Map.of() : condition;
+            Double sleep = sleepHours == null ? number(reported, "sleepHours") : sleepHours;
+            return new Ask(setIndex, reps, rir, readiness == null ? text(reported, "readiness") : readiness, sleep,
+                fatigued || sleep != null && sleep < SHORT_SLEEP_HOURS, pain,
+                TodaySets.merge(today, maps(history, "today"), equipmentId), plannedSets);
+        }
     }
 
     public WeightRecommendation recommend(WeightRecommendRequest request) {
@@ -120,11 +130,10 @@ public class WeightRecommendationService {
         }
         List<PreviousSet> today = request.previousSets() == null ? List.of() : request.previousSets();
         boolean pain = Boolean.TRUE.equals(request.pain()) || today.stream().anyMatch(WeightRecommendationService::hurt);
-        boolean fatigued = request.doms() != null && request.doms() >= SORE
-            || request.sleepHours() != null && request.sleepHours() < SHORT_SLEEP_HOURS;
+        boolean fatigued = request.doms() != null && request.doms() >= SORE;
         return decide(facts(request.exerciseId(), request.equipmentId(), profilePainAreas()),
-            new Ask(request.setIndex(), request.targetReps(), request.targetRir(), request.readiness(), fatigued,
-                pain, today, null));
+            new Ask(request.setIndex(), request.targetReps(), request.targetRir(), request.readiness(),
+                request.sleepHours(), fatigued, pain, today, null));
     }
 
     /**
@@ -152,7 +161,7 @@ public class WeightRecommendationService {
                 Map<Prescription, WeightRecommendation> answers = new IdentityHashMap<>();
                 for (Prescription set : working) {
                     answers.put(set, decide(facts, new Ask(set.getSetIndex(), set.getTargetReps(),
-                        (double) set.getTargetRir(), readiness, false, false, List.of(), working.size())));
+                        (double) set.getTargetRir(), readiness, null, false, false, List.of(), working.size())));
                 }
                 // 모든 세트를 정한 뒤에만 채운다. 중간에 실패한 운동에 일부 세트만 중량이 남지 않는다.
                 answers.forEach((set, answer) -> set.setTargetWeightKg(
@@ -195,11 +204,13 @@ public class WeightRecommendationService {
             !painAreas.isEmpty() && !inCatalog(exerciseId));
     }
 
-    private WeightRecommendation decide(Facts facts, Ask ask) {
+    private WeightRecommendation decide(Facts facts, Ask asked) {
         Map<String, Object> history = facts.history();
+        String equipmentId = text(facts.equipment(), "id");
+        Ask ask = asked.withToday(history, equipmentId);
         Map<String, Object> condition = child(history, "condition");
-        List<WeightEngine.Session> sessions = maps(history, "history").stream()
-            .map(WeightRecommendationService::session).toList();
+        List<WeightEngine.Session> sessions = WeightEvidence.forEquipment(maps(history, "history"), equipmentId)
+            .stream().map(WeightRecommendationService::session).toList();
         boolean pain = ask.pain() || condition != null && flag(condition, "pain");
         Double heaviestKg = sessions.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
             .max(Double::compare).orElse(null);
@@ -226,10 +237,11 @@ public class WeightRecommendationService {
             refusal == null ? confidence(answer.confidence()) : "LOW",
             List.copyOf(reasons),
             !blocked && (!known || answer != null && "EXPLORE".equals(answer.action())),
-            maps(history, "recent").stream().map(set -> new Recent(text(set, "date"), number(set, "weightKg"),
-                whole(set, "reps"), number(set, "rir"))).toList(),
+            WeightEvidence.recentOn(maps(history, "recent"), equipmentId).stream()
+                .map(set -> new Recent(text(set, "date"), number(set, "weightKg"), whole(set, "reps"),
+                    number(set, "rir"))).toList(),
             VERSION, blocked);
-        return result.withId(record(facts, ask, answer, result));
+        return result.withId(record(facts, asked, answer, result));
     }
 
     /** 엔진이 받을 수 없는 값이라고 하면 null. 저장된 값이 잘못된 것이므로 요청을 실패시키지 않는다. */
@@ -338,7 +350,8 @@ public class WeightRecommendationService {
 
     /**
      * 추천을 남기고 id 를 받는다. 이유 코드에는 피로나 통증처럼 건강 정보에서 나온 것이 섞이고 recent 는 운동 기록이라서,
-     * 자리는 계약대로 두되 값은 비워서 넘긴다.
+     * 자리는 계약대로 두되 값은 비워서 넘긴다. 수면과 컨디션은 이 요청에 직접 적은 값만 넘기고, 체크인이나 앞선 추천에서 읽은 값은
+     * 넘기지 않는다.
      */
     private String record(Facts facts, Ask ask, WeightEngine.Recommendation answer, WeightRecommendation result) {
         Integer minReps = whole(facts.trainer(), "minReps");
@@ -355,6 +368,8 @@ public class WeightRecommendationService {
         entry.put("blocked", result.blocked());
         entry.put("equipmentId", text(facts.equipment(), "id"));
         entry.put("setIndex", ask.setIndex());
+        entry.put("sleepHours", ask.sleepHours());
+        entry.put("readiness", ask.readiness() == null ? null : ask.readiness().toUpperCase(Locale.ROOT));
         entry.put("minReps", minReps != null || answer == null ? minReps : answer.repsMin());
         entry.put("maxReps", maxReps != null || answer == null ? maxReps : answer.repsMax());
         return feedback.record(entry);

@@ -44,6 +44,9 @@ import com.fitcore.api.global.error.exception.BusinessException;
  *
  * <p>조회나 해석에 실패하면 예외로 끝난다. 기록이 없는 것처럼 보이면 안 된다. 읽은 값은 예외 문구에 넣지 않는다.
  *
+ * <p>추천의 실제 결과는 {@link ActualFacts} 가 history, recent 에 합친다. 이 운동의 결과를 오늘 남겼으면 today 가, 오늘 수면이나
+ * 컨디션을 적었으면 condition 에 sleepHours, readiness 가 더 있다. 장비에 맞는 근거는 {@link WeightEvidence} 로 고른다.
+ *
  * <p>history 와 condition 의 키는 WeightEngine 의 Session, SetLog, Condition 과 같다. readiness 와 deload 는 요청과 트레이너
  * 처방에서 오므로 넣지 않는다.
  */
@@ -59,6 +62,7 @@ public class WeightHistoryService {
     private final SecurityUtils securityUtils;
     private final NamedParameterJdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final ActualSets actuals;
     private Clock clock = Clock.system(ZoneId.of("Asia/Seoul"));
 
     private record Profile(String goal, String experience, Double bodyWeightKg, JsonNode painAreas,
@@ -82,14 +86,20 @@ public class WeightHistoryService {
         Profile profile = shared ? Profile.EMPTY : profile(mine);
         HistoryFacts facts = new HistoryFacts(exercise, sameMuscle,
             shared ? List.of() : sets(mine, exercise, sameMuscle), today);
+        ActualFacts done = new ActualFacts(exerciseId, facts.unit(),
+            facts.history(painfulSessions(mine, facts.sessionIds(), exercise)),
+            shared ? List.of() : actuals.of(securityUtils.getCurrentUserId(), exerciseId, today), today);
         Integer idleDays = shared ? null : daysSinceLastWorkout(mine, today);
 
         Map<String, Object> condition = new LinkedHashMap<>();
         condition.put("returning", idleDays != null && idleDays >= HistoryFacts.DAYS_MONTH);
-        condition.put("pain", exercise.loads(areas(profile.painAreas())));
+        condition.put("pain", done.painToday() || exercise.loads(areas(profile.painAreas())));
         condition.put("fatigued", !shared && fatigued(mine));
         condition.put("sameMuscleMaintained", facts.sameMuscleMaintained());
         condition.put("leanMassChangePct", leanMassChange(profile.bodyComposition(), today));
+        if (!shared) {
+            condition.putAll(actuals.reported(securityUtils.getCurrentUserId(), today));
+        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("exerciseId", exerciseId);
@@ -97,16 +107,19 @@ public class WeightHistoryService {
         result.put("movement", exercise.movement());
         result.put("kind", exercise.kind());
         result.put("unit", facts.unit());
-        result.put("history", facts.history(painfulSessions(mine, facts.sessionIds(), exercise)));
+        result.put("history", done.history());
+        if (!done.doneToday().isEmpty()) {
+            result.put("today", done.doneToday());
+        }
         result.put("condition", condition);
-        result.put("recent", facts.recent());
+        result.put("recent", done.recent(facts.recent()));
         result.put("trend", facts.trend());
         result.put("representative", facts.representative());
         result.put("best", facts.best());
         result.put("muscle", facts.muscle());
         result.put("volume", facts.volume());
         result.put("failures", facts.failures());
-        result.put("restSecMedian", facts.restSecMedian());
+        result.put("restSecMedian", facts.restSecMedian() == null ? done.restSecMedian() : facts.restSecMedian());
         result.put("excludedSets28d", facts.excludedSets());
         result.put("baseline", baseline(profile.strengthBaseline(), exercise));
         result.put("relativeStrength", relativeStrength(facts.strongest(), profile, today));
