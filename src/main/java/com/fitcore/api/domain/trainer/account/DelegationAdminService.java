@@ -25,6 +25,9 @@ import com.fitcore.api.domain.trainer.account.DelegationViews.InviteCreated;
 import com.fitcore.api.domain.trainer.account.DelegationViews.InviteView;
 import com.fitcore.api.domain.trainer.account.DelegationViews.Overview;
 import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
+import com.fitcore.api.global.auth.email.EmailAddress;
+import com.fitcore.api.global.error.ErrorCode;
+import com.fitcore.api.global.error.exception.BusinessException;
 
 /** 소유자의 초대와 권한 관리. SecurityConfig 의 경로 규칙과 별도로 모든 메서드가 소유자인지 확인한다. */
 @Slf4j
@@ -61,17 +64,22 @@ public class DelegationAdminService {
     /**
      * 이메일 하나에 권한 하나를 초대한다. 이 이메일의 계정이 있는지는 알리지 않는다. 메일은 보내지 않고 토큰을 소유자에게만 돌려준다.
      * 같은 이메일과 권한의 예전 초대는 취소된다. 동시에 초대하면 유일 제약 때문에 하나만 성공한다.
+     *
+     * <p>이메일 로그인으로 쓸 수 있는 주소만 받는다. 비슷한 글자를 쓴 주소가 소문자로 바뀌면서 다른 주소가 되지 않게 한다.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public InviteCreated invite(String actorId, String email, GrantType type) {
         trainerAccess.requireOwner(actorId);
+        if (EmailAddress.normalize(email).isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+        }
         Instant now = now();
         String emailMac = secrets.emailMac(email);
         store.lockInviteFor(emailMac, type).ifPresent(earlier -> cancel(earlier, actorId, now));
 
         String token = secrets.newToken();
         Invite invite = new Invite(UUID.randomUUID().toString(), emailMac, AccountAccessStore.maskEmail(email),
-            type, actorId, now, now.plus(INVITE_VALID_FOR));
+            type, actorId, now, now.plus(INVITE_VALID_FOR), null, null);
         store.insertInvite(invite, DelegationSecrets.hash(token));
         store.audit(DelegationAction.INVITE_CREATED, type, invite.inviteId(), actorId, null, now);
         log.info("event=delegation_invited type={}", type);

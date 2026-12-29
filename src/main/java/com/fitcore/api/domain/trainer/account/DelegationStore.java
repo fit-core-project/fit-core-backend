@@ -31,14 +31,18 @@ class DelegationStore {
     private static final String SELECT_GRANTS =
         "SELECT grant_id, user_id, grant_type, granted_by, access_epoch, granted_at FROM delegation_grants";
     private static final String SELECT_INVITES =
-        "SELECT invite_id, email_mac, masked_email, grant_type, invited_by, created_at, expires_at"
-            + " FROM delegation_invites";
+        "SELECT invite_id, email_mac, masked_email, grant_type, invited_by, created_at, expires_at,"
+            + " signed_up_at, signup_user_id FROM delegation_invites";
 
     private final NamedParameterJdbcTemplate jdbc;
 
+    /**
+     * @param signedUpAt 이 초대로 가입한 시각. 가입에 쓰지 않았으면 null
+     * @param signupUserId 이 초대로 가입한 사용자. 그 계정이 지워졌으면 signedUpAt 이 있어도 null
+     */
     record Invite(
         String inviteId, String emailMac, String maskedEmail, GrantType grantType, String invitedBy,
-        Instant createdAt, Instant expiresAt) {
+        Instant createdAt, Instant expiresAt, Instant signedUpAt, String signupUserId) {
     }
 
     record Grant(
@@ -86,6 +90,12 @@ class DelegationStore {
         return PtSessionLocks.acquire(() -> first(
             SELECT_INVITES + " WHERE email_mac = :mac AND grant_type = :type FOR UPDATE",
             new MapSqlParameterSource("mac", emailMac).addValue("type", type.name())));
+    }
+
+    /** 잠근 초대여야 한다. */
+    void recordSignup(String inviteId, String userId, Instant now) {
+        jdbc.update("UPDATE delegation_invites SET signed_up_at = :now, signup_user_id = :userId WHERE invite_id = :id",
+            new MapSqlParameterSource("id", inviteId).addValue("userId", userId).addValue("now", utc(now)));
     }
 
     void deleteInvite(String inviteId) {
@@ -233,7 +243,8 @@ class DelegationStore {
     private static Invite toInvite(ResultSet rs, int row) throws SQLException {
         return new Invite(rs.getString("invite_id"), rs.getString("email_mac"), rs.getString("masked_email"),
             GrantType.valueOf(rs.getString("grant_type")), rs.getString("invited_by"),
-            instant(rs, "created_at"), instant(rs, "expires_at"));
+            instant(rs, "created_at"), instant(rs, "expires_at"), instant(rs, "signed_up_at"),
+            rs.getString("signup_user_id"));
     }
 
     private static Grant toGrant(ResultSet rs, int row) throws SQLException {

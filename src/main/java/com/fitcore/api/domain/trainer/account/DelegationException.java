@@ -42,9 +42,10 @@ public class DelegationException extends RuntimeException {
         return new DelegationException(HttpStatus.GONE, "INVITE_EXPIRED", "초대 유효 시간이 지났습니다. 새 초대를 요청해 주세요.");
     }
 
+    /** 소셜 로그인이 알려 준 이메일이 같더라도 메일함을 확인한 이메일 로그인이 없으면 이 답이다. */
     static DelegationException emailMismatch() {
         return new DelegationException(HttpStatus.FORBIDDEN, "INVITE_EMAIL_MISMATCH",
-            "초대받은 이메일의 계정으로 로그인해 주세요.");
+            "초대받은 이메일로 로그인하거나, 그 이메일을 지금 계정에 연결한 뒤 다시 시도해 주세요.");
     }
 
     static DelegationException reauthRequired() {
