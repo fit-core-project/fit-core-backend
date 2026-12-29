@@ -29,7 +29,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>요청 수만 센다. 과금 여부나 금액을 뜻하지 않는다. 시간 초과한 호출도 과금될 수 있으므로 실패해도 되돌리지 않는다.
  *
- * <p>확인된 소유자의 본인 횟수는 막지 않고 세기만 한다. 전체 한도는 누구에게나 같다.
+ * <p>확인된 소유자와 그 소유자가 고른 합성 계정의 본인 횟수는 막지 않고 계정마다 세기만 한다. 전체 한도는 누구에게나 같다.
  *
  * <p>전체와 요청한 본인의 한도에서만 차감한다. V21 주석에 있는 TRAINER 행은 더 만들지도 읽지도 않으며 보관 기간이 지나면
  * 지워진다.
@@ -49,7 +49,7 @@ class PaidAiLedger {
     private record Bucket(String key, String userId, int cap) {
     }
 
-    /** 전체나 본인의 하루 한도에 닿으면 어떤 기능도 쓸 수 없다. 소유자에게는 전체 한도만 적용된다. */
+    /** 전체나 본인의 하루 한도에 닿으면 어떤 기능도 쓸 수 없다. 본인 한도가 없는 요청에는 전체 한도만 적용된다. */
     record Usage(LocalDate day, Map<PaidAiFeature, Integer> used, boolean globalLimitReached,
                  boolean accountLimitReached) {
     }
@@ -88,7 +88,7 @@ class PaidAiLedger {
         return reserve(userId, features, false);
     }
 
-    /** 확인된 소유자만. 전체 한도는 그대로 지키고, 본인의 횟수는 한도를 넘어도 이어서 센다. */
+    /** 확인된 소유자와 그 소유자가 고른 합성 계정만. 전체 한도는 그대로 지키고, 본인의 횟수는 한도를 넘어도 이어서 센다. */
     boolean reserveUnlimited(String userId, Set<PaidAiFeature> features) {
         return reserve(userId, features, true);
     }

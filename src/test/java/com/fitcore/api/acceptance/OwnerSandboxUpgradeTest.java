@@ -153,13 +153,13 @@ class OwnerSandboxUpgradeTest extends SandboxPaidSupport {
                 .andExpect(jsonPath("$.role").value("MEMBER")).andExpect(jsonPath("$.owner").value(false));
         }
 
-        // Usage goes on where it was, and each new account starts with an allowance of its own.
-        expectUsage(first, "SANDBOX", "DIET", 10, 3, 7);
-        expectUsage(coach, "SANDBOX", "DIET", 10, 1, 9);
-        expectUsage(second, "SANDBOX", "DIET", 10, 0, 10);
+        // Usage goes on where it was, and each new account starts with counts of its own.
+        expectUsage(first, "SANDBOX_MEMBER", "DIET", 10, 3, 10);
+        expectUsage(coach, "SANDBOX_TRAINER", "DIET", 10, 1, 10);
+        expectUsage(second, "SANDBOX_MEMBER", "DIET", 10, 0, 10);
         expectUsage(owner, "MASTER", "DIET", 10, 0, 10);
         for (Persona persona : newcomers) {
-            expectUsage(persona, "SANDBOX", "DIET", 10, 0, 10);
+            expectUsage(persona, "SANDBOX_MEMBER", "DIET", 10, 0, 10);
         }
 
         // Connections: the shared one is the same, the ended one stays ended, and the capacity is still ten.

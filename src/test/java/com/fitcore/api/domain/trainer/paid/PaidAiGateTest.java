@@ -303,15 +303,85 @@ class PaidAiGateTest {
         assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_RATE_LIMIT");
     }
 
+    @ParameterizedTest
+    @CsvSource({"SANDBOX_TRAINER", "SANDBOX_MEMBER"})
+    void aVerifiedPersonaSkipsOnlyItsOwnLimitsAndIsCheckedForEveryCall(QuotaScope scope) {
+        actAsPersona();
+        try {
+            when(access.ownSandboxTrainer("user")).thenReturn(scope == QuotaScope.SANDBOX_TRAINER);
+            when(access.ownSandboxMember("user")).thenReturn(scope == QuotaScope.SANDBOX_MEMBER);
+            when(ledger.usage("user")).thenReturn(usage(Map.of(PaidAiFeature.ROUTINE, 6), true));
+
+            assertThat(gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET)).isEqualTo(TOKEN);
+            verify(ledger).reserveUnlimited("user", PaidAiRoute.PARSE_DIET.features());
+            verify(ledger, never()).reserve(any(), any());
+            PaidAiUsage usage = gate(TOKEN).usage();
+            assertThat(usage.quotaScope()).isEqualTo(scope);
+            assertThat(usage.unlimited()).isTrue();
+            assertThat(usage.blockReason()).isNull();
+            assertThat(usage.limits().getFirst()).isEqualTo(new PaidAiUsage.Limit(PaidAiFeature.ROUTINE, 5, 6, 5));
+
+            // 전체 한도, 비용 보호, 준비 확인은 그대로다.
+            when(ledger.usage("user"))
+                .thenReturn(new PaidAiLedger.Usage(LocalDate.of(2026, 12, 28), Map.of(), true, false));
+            assertThat(gate(TOKEN).usage().blockReason()).isEqualTo("AI_RATE_LIMIT");
+            when(ledger.reserveUnlimited(any(), any())).thenReturn(false);
+            assertThatThrownBy(() -> gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET))
+                .isInstanceOfSatisfying(PaidAiException.class,
+                    e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+            verify(ledger, times(2)).reserveUnlimited(any(), any());
+            assertThatThrownBy(() -> new PaidAiGate(securityUtils, access, ledger, readiness, TOKEN, false)
+                .reserveCall(PaidAiRoute.PARSE_DIET)).isInstanceOfSatisfying(PaidAiException.class,
+                    e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+            when(readiness.appliesTo(PaidAiRoute.PARSE_DIET)).thenReturn(true);
+            when(readiness.ask(TOKEN)).thenReturn(PaidAiReady.NO);
+            assertNotReady(() -> gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET));
+            when(readiness.appliesTo(PaidAiRoute.PARSE_DIET)).thenReturn(false);
+
+            // 그 사이 초기화됐으면 다음 호출부터 보통 한도다.
+            when(access.ownSandboxTrainer("user")).thenReturn(false);
+            when(access.ownSandboxMember("user")).thenReturn(false);
+            when(access.activeSandboxOwner()).thenReturn(true);
+            gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET);
+            verify(ledger).reserve("user", PaidAiRoute.PARSE_DIET.features());
+            verify(ledger, times(2)).reserveUnlimited(any(), any());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
     @Test
-    void aPersonaUsesItsOwnStandardLimitsAndNeedsBothAccountsActive() {
+    void aPersonaWhoseOwnerLostTheAuthorityIsRefusedBeforeAnyCount() {
+        actAsPersona();
+        try {
+            for (PaidAiRoute route : List.of(PaidAiRoute.PARSE_DIET, PaidAiRoute.GENERATE_ROUTINE, PaidAiRoute.STT)) {
+                assertThatThrownBy(() -> gate(TOKEN).reserveCall(route)).isInstanceOfSatisfying(PaidAiException.class,
+                    e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+            }
+            assertThatThrownBy(gate(TOKEN)::usage).isInstanceOfSatisfying(PaidAiException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+            verify(ledger, never()).reserve(any(), any());
+            verify(ledger, never()).reserveUnlimited(any(), any());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    /** 합성 계정과 실제 소유자가 모두 활성인 샌드박스 요청. 누구의 것인지는 아직 확인되지 않았다. */
+    private void actAsPersona() {
         var persona = new SandboxPrincipal(UserProfileEntity.builder().email("persona@fitcore.test").build(), "owner");
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(persona, null, persona.getAuthorities()));
+        when(access.epoch("owner")).thenReturn(3L);
+        when(access.sameEpoch("owner", 3L)).thenReturn(true);
+    }
+
+    @Test
+    void anUnverifiedPersonaUsesItsOwnStandardLimitsAndNeedsBothAccountsActive() {
+        actAsPersona();
         try {
             when(access.activeOwner(any())).thenReturn(true); // 소유자 확인이 잘못돼도 합성 계정은 한도를 건너뛰지 못한다.
-            when(access.epoch("owner")).thenReturn(3L);
-            when(access.sameEpoch("owner", 3L)).thenReturn(true);
+            when(access.activeSandboxOwner()).thenReturn(true);
 
             gate(TOKEN).reserveCall(PaidAiRoute.PARSE_DIET);
             verify(ledger).reserve("user", PaidAiRoute.PARSE_DIET.features());

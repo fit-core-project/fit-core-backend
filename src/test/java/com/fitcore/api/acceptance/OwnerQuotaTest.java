@@ -16,7 +16,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Real sign-in, limiter, gate and ledgers. Only the verified owner's own login has no individual limit. */
+/** Real sign-in, limiter, gate and ledgers. Only the verified owner has no individual limit. SandboxQuotaTest has the personas. */
 @TestPropertySource(properties = {"ai.limits.user-per-minute=2",
     "fit.trainer.cost.features.routine.model=synthetic", "fit.trainer.cost.features.routine.max-input=500",
     "fit.trainer.cost.features.routine.max-output=500", "fit.trainer.cost.features.routine.input-usd-per-million=10",
@@ -73,9 +73,9 @@ class OwnerQuotaTest extends SandboxPaidSupport {
     }
 
     @Test
-    void aDowngradedLoginAndAPersonaAlsoGetTheOrdinaryPerMinuteLimit() throws Exception {
+    void aDowngradedLoginAndRealAccountsAlsoGetTheOrdinaryPerMinuteLimit() throws Exception {
         Actor unnamedOwnerLogin = new Actor(users.findById(owner.id).orElseThrow(), null);
-        for (Actor ordinary : List.of(unnamedOwnerLogin, first, member)) {
+        for (Actor ordinary : List.of(unnamedOwnerLogin, trainer, member)) {
             askAi(ordinary).andExpect(status().isOk());
             askAi(ordinary).andExpect(status().isOk());
             askAi(ordinary).andExpect(status().isTooManyRequests());

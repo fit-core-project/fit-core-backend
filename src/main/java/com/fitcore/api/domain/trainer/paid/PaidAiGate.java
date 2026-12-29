@@ -21,8 +21,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 유료 AI 호출의 유일한 허가 지점. 로그인한 본인의 계정이 활성이면 MEMBER, TRAINER, ADMIN 모두 같은 한도로 통과한다.
- * 트레이너 코드, 연결, 승인은 필요 없고 보지도 않는다. 한도를 건너뛰는 역할은 없다. 지금 확인된 소유자의 로그인만 본인의
- * 하루 총량과 기능별 한도를 적용받지 않으며, 전체 한도와 금액은 똑같이 적용받는다.
+ * 트레이너 코드, 연결, 승인은 필요 없고 보지도 않는다. 한도를 건너뛰는 역할은 없다. 지금 확인된 소유자의 로그인과 그
+ * 소유자가 고른 합성 계정만 본인의 하루 총량과 기능별 한도를 적용받지 않으며, 전체 한도와 금액은 똑같이 적용받는다.
  * 데모와 없거나 탈퇴·정지·휴면인 계정은 거부하고, 설정이 빠졌거나 확인하지 못하면 닫힌다.
  */
 @Slf4j
@@ -84,7 +84,12 @@ public class PaidAiGate {
                 throw PaidAiException.unavailable();
             }
             confirmReady(route);
-            boolean reserved = quotaScope() == QuotaScope.MASTER
+            QuotaScope scope = quotaScope(userId);
+            // 코치의 도구 선택은 CoachAskService 가 부르기 전에 outsideOwnSandbox 로 같은 확인을 한다.
+            if (route != PaidAiRoute.COACH_PLAN) {
+                refuseFormerOwner(scope);
+            }
+            boolean reserved = scope.unlimited()
                 ? ledger.reserveUnlimited(userId, route.features())
                 : ledger.reserve(userId, route.features());
             if (!reserved) {
@@ -97,9 +102,11 @@ public class PaidAiGate {
     /** 로그인한 본인의 오늘 사용량. AI 를 쓸 수 없는 계정이면 거부한다. */
     public PaidAiUsage usage() {
         return failClosed(() -> {
-            PaidAiLedger.Usage usage = ledger.usage(requireActiveAccount());
-            QuotaScope scope = quotaScope();
-            boolean unlimited = scope == QuotaScope.MASTER;
+            String userId = requireActiveAccount();
+            PaidAiLedger.Usage usage = ledger.usage(userId);
+            QuotaScope scope = quotaScope(userId);
+            refuseFormerOwner(scope);
+            boolean unlimited = scope.unlimited();
             boolean enabled = costEnabled && configured();
 
             String blockReason = null;
@@ -166,15 +173,25 @@ public class PaidAiGate {
         return userId;
     }
 
+    /** 요청을 시작한 뒤 소유자 권한을 잃은 샌드박스 요청은 합성 계정의 남은 횟수로도 부르지 못한다. */
+    private void refuseFormerOwner(QuotaScope scope) {
+        if (scope == QuotaScope.SANDBOX && !access.activeSandboxOwner()) {
+            throw PaidAiException.accountNotEligible();
+        }
+    }
+
     /** sameEpoch 는 없거나 활성이 아닌 계정, 두 조회 사이에 정지된 계정에 false 를 준다. */
     private boolean active(String userId) {
         return access.sameEpoch(userId, access.epoch(userId));
     }
 
-    /** 부를 때마다 DB 로 다시 확인한다. 소유자의 계정이라도 이번 로그인이 확인되지 않으면 보통 계정이다. */
-    private QuotaScope quotaScope() {
+    /** 부를 때마다 DB 로 다시 확인한다. 소유자의 계정이나 합성 계정이라도 이번 로그인이 확인되지 않으면 보통 한도를 쓴다. */
+    private QuotaScope quotaScope(String userId) {
         if (SandboxPrincipal.active()) {
-            return QuotaScope.SANDBOX;
+            if (access.ownSandboxTrainer(userId)) {
+                return QuotaScope.SANDBOX_TRAINER;
+            }
+            return access.ownSandboxMember(userId) ? QuotaScope.SANDBOX_MEMBER : QuotaScope.SANDBOX;
         }
         return access.activeOwner(SecurityContextHolder.getContext().getAuthentication())
             ? QuotaScope.MASTER : QuotaScope.ACCOUNT;

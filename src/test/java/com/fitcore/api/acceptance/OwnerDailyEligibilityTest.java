@@ -40,8 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Who may go past the personal daily AI limits: only the verified configured master, as themselves. Each sandbox role
- * has a standard allowance of its own, and nobody goes past the shared money pool or the system-wide limits.
+ * Who may go past the personal daily AI limits: only the verified configured master, as themselves or as a role of their
+ * own sandbox. Each sandbox role is counted on its own, and nobody goes past the shared money pool or the system-wide
+ * limits.
  *
  * <p>Set-up: real filters, login, gates and ledgers on H2. Only the HTTP transport is replaced, so nothing leaves this
  * machine. An account gets 5 ROUTINE calls (fixed in code) and 7 AI calls a day in total. The money pool is one dollar
@@ -161,54 +162,56 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
     // ---------------------------------------------------------------- the sandbox
 
     @Test
-    void eachSandboxRoleUsesOnlyItsOwnStandardRoutineLimit() throws Exception {
+    void eachSandboxRoleGoesPastTheStandardRoutineLimitOnItsOwnCounts() throws Exception {
         useUpTheMastersDay();
         List<String> mastersCounts = countsNaming(owner);
         JsonNode mastersLimits = usage(owner).required("limits");
-        List<Persona> roles = List.of(coach, first, second);
+        List<Persona> roles = personas();
+        assertThat(roles).hasSize(11);
 
         for (int turn = 0; turn < roles.size(); turn++) {
-            for (int call = 0; call < ROUTINE_PER_DAY; call++) {
+            for (int call = 0; call <= ROUTINE_PER_DAY; call++) {
                 expectOneDispatch(roles.get(turn), GENERATE);
             }
-            expectOverLimit(roles.get(turn), routine(GENERATE));
             for (int other = 0; other < roles.size(); other++) {
                 assertThat(used(roles.get(other), "ROUTINE")).as("%s after %s", roles.get(other).key, roles.get(turn).key)
-                    .isEqualTo(other <= turn ? ROUTINE_PER_DAY : 0);
+                    .isEqualTo(other <= turn ? ROUTINE_PER_DAY + 1 : 0);
             }
         }
 
         assertThat(countsNaming(owner)).as("The master is not charged for any of it").isEqualTo(mastersCounts);
         assertThat(usage(owner).required("limits")).isEqualTo(mastersLimits);
-        assertThat(systemCount()).as("The system-wide limit counts all of it").isEqualTo(3 * ROUTINE_PER_DAY);
+        assertThat(systemCount()).as("The system-wide limit counts all of it").isEqualTo(11 * (ROUTINE_PER_DAY + 1));
     }
 
     @Test
-    void eachSandboxRoleHasItsOwnDailyTotalThatNeitherTheMasterNorAResetChanges() throws Exception {
+    void eachSandboxRoleHasItsOwnDailyCountThatNeitherTheMasterNorAResetChanges() throws Exception {
         expectOneDispatch(owner, GENERATE);
         for (Persona role : List.of(coach, first, second)) {
             assertThat(used(role, "ROUTINE")).as("The master's own call is not %s's", role.key).isZero();
         }
 
-        useUpTheDayByCalling(first);
-        assertThat(usage(first).required("blockReason").asText()).isEqualTo("AI_RATE_LIMIT");
-        for (Persona role : List.of(coach, second)) {
+        goPastTheDayByCalling(first);
+        for (Persona role : List.of(coach, first, second)) {
             assertThat(usage(role).required("blockReason").isNull()).as("%s is not blocked", role.key).isTrue();
         }
+        List<String> counts = countsNaming(first);
         reset().andExpect(status().isOk());
-        expectOverLimit(first, diet());
-        useUpTheDayByCalling(second);
-        useUpTheDayByCalling(coach);
+        assertThat(countsNaming(first)).as("A reset gives no count back").isEqualTo(counts);
+        first.call(diet()).andExpect(status().isOk());
+        assertThat(counted(first, "ACCOUNT")).isEqualTo(TOTAL_PER_DAY + 2);
+        goPastTheDayByCalling(second);
+        goPastTheDayByCalling(coach);
         expectOneDispatch(owner, GENERATE);
     }
 
     @Test
-    void sandboxUsageNamesItsOwnScopeAndIsNeverUnlimited() throws Exception {
+    void sandboxUsageNamesItsOwnScopeAndIsUnlimited() throws Exception {
         useUpTheMastersDay();
-        for (Persona role : List.of(coach, first, second)) {
+        for (Persona role : personas()) {
             JsonNode usage = usage(role);
-            assertThat(usage.path("quotaScope").asText()).as("%s", role.key).isEqualTo("SANDBOX");
-            assertThat(usage.path("unlimited").asBoolean()).isFalse();
+            assertThat(usage.path("quotaScope").asText()).as("%s", role.key).isEqualTo(scopeOf(role));
+            assertThat(usage.path("unlimited").asBoolean()).isTrue();
             assertThat(usage.required("blockReason").isNull()).as("The master's used-up day is not %s's", role.key)
                 .isTrue();
             assertThat(limit(usage, "ROUTINE").required("limit").asInt()).isEqualTo(ROUTINE_PER_DAY);
@@ -349,6 +352,17 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
         expectOverLimit(actor, diet());
     }
 
+    /** Past the routine limit, then past the daily total. */
+    private void goPastTheDayByCalling(Persona role) throws Exception {
+        for (int call = 0; call <= ROUTINE_PER_DAY; call++) {
+            expectOneDispatch(role, GENERATE);
+        }
+        for (int call = ROUTINE_PER_DAY + 1; call <= TOTAL_PER_DAY; call++) {
+            role.call(diet()).andExpect(status().isOk());
+        }
+        assertThat(counted(role, "ACCOUNT")).isEqualTo(TOTAL_PER_DAY + 1);
+    }
+
     private void expectStandardLimitsOnly(Actor actor) throws Exception {
         expectOrdinaryScope(actor);
         useUpTheDayByCalling(actor);
@@ -368,11 +382,12 @@ class OwnerDailyEligibilityTest extends SandboxPaidSupport {
         return body(actor.call(get(USAGE)).andExpect(status().isOk()));
     }
 
-    /** The name of the ordinary scope is not part of this contract. It only must not claim one of the other two. */
+    /** The name of the ordinary scope is not part of this contract. It only must not claim one of the others. */
     private void expectOrdinaryScope(Actor actor) throws Exception {
         JsonNode usage = usage(actor);
         assertThat(usage.path("unlimited").asBoolean()).isFalse();
-        assertThat(usage.path("quotaScope").asText()).isNotIn("MASTER", "SANDBOX");
+        assertThat(usage.path("quotaScope").asText())
+            .isNotIn("MASTER", "SANDBOX", "SANDBOX_TRAINER", "SANDBOX_MEMBER");
     }
 
     private int used(Actor actor, String feature) throws Exception {

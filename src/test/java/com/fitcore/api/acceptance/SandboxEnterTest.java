@@ -216,8 +216,9 @@ class SandboxEnterTest extends SandboxJourneySupport {
             }
             withToken(token, get(ME)).andExpect(jsonPath("$.role").value(persona.key.getRole().name()))
                 .andExpect(jsonPath("$.owner").value(false));
-            withToken(token, get("/api/trainer/ai-budget/me")).andExpect(jsonPath("$.quotaScope").value("SANDBOX"))
-                .andExpect(jsonPath("$.unlimited").value(false));
+            withToken(token, get("/api/trainer/ai-budget/me"))
+                .andExpect(jsonPath("$.quotaScope").value(persona == coach ? "SANDBOX_TRAINER" : "SANDBOX_MEMBER"))
+                .andExpect(jsonPath("$.unlimited").value(true));
         }
         withToken(personaToken(SandboxPersona.TRAINER), post("/api/trainer/help/search")
             .contentType(MediaType.APPLICATION_JSON).content("{\"question\":\"회원\"}")).andExpect(status().isOk());

@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
+import com.fitcore.api.domain.trainer.sandbox.SandboxPersona;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -104,12 +106,17 @@ abstract class SandboxPaidSupport extends SandboxJourneySupport {
             Integer.class, bucket + ":" + actor.id, today()).stream().mapToInt(Integer::intValue).sum();
     }
 
+    static String scopeOf(Persona persona) {
+        return persona.key == SandboxPersona.TRAINER ? "SANDBOX_TRAINER" : "SANDBOX_MEMBER";
+    }
+
     /** What the usage endpoint says about one feature for whoever this request acts as. */
     void expectUsage(Actor actor, String scope, String feature, int limit, int used, int remaining) throws Exception {
         var usage = body(actor.call(get(USAGE)).andExpect(status().isOk()));
         assertThat(usage.required("quotaScope").asText()).isEqualTo(scope);
         assertThat(usage.required("unlimited").isBoolean()).isTrue();
-        assertThat(usage.required("unlimited").asBoolean()).isEqualTo("MASTER".equals(scope));
+        assertThat(usage.required("unlimited").asBoolean())
+            .isEqualTo(List.of("MASTER", "SANDBOX_TRAINER", "SANDBOX_MEMBER").contains(scope));
         var shown = usage.required("limits").valueStream()
             .filter(entry -> feature.equals(entry.required("feature").asText())).findFirst().orElseThrow();
         assertThat(List.of(shown.required("limit").asInt(), shown.required("used").asInt(),

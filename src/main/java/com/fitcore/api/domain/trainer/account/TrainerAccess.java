@@ -152,6 +152,35 @@ public class TrainerAccess {
             || activeAccount(sandbox.getOwnerId(), AccountRole.ADMIN).isEmpty();
     }
 
+    /**
+     * 지금 확인된 소유자가 자기 샌드박스의 합성 트레이너를 골라 보낸 요청이고, userId 가 바로 그 트레이너인지. 본인 AI 한도를
+     * 적용하지 않는 근거라 부를 때마다 DB 로 다시 확인한다. 실제 트레이너, 합성 회원, 합성 계정의 보통 로그인은 모두 false 다.
+     */
+    public boolean ownSandboxTrainer(String userId) {
+        return SandboxPrincipal.active() && !outsideOwnSandbox(userId) && activeTrainer(userId);
+    }
+
+    /**
+     * ownSandboxTrainer 와 같은 확인을 합성 회원 열에게 한다. 본인 AI 한도에만 쓴다. 트레이너 기능을 여는 outsideOwnSandbox 는
+     * 합성 회원에게 여전히 true 이며, 이 메서드로 대신하면 안 된다.
+     */
+    public boolean ownSandboxMember(String userId) {
+        SandboxPrincipal sandbox = SandboxPrincipal.current();
+        return sandbox != null && sandbox.ownedMember()
+            && sandbox.getUser().getUserId().equals(userId)
+            && accounts.sandboxOwner(userId).equals(Optional.of(sandbox.getOwnerId()))
+            && sameEpoch(userId, sandbox.getUser().getAccessEpoch())
+            && activeSandboxOwner()
+            && activeMember(userId);
+    }
+
+    /** 이 샌드박스 요청을 보낸 사람이 지금도 확인된 소유자인지. 요청을 시작한 뒤 권한을 잃었거나 샌드박스 요청이 아니면 false. */
+    public boolean activeSandboxOwner() {
+        SandboxPrincipal sandbox = SandboxPrincipal.current();
+        return sandbox != null && ownsMasterIdentity(sandbox.getOwnerId())
+            && activeAccount(sandbox.getOwnerId(), AccountRole.ADMIN).isPresent();
+    }
+
     private static void requireCurrentLogin(String userId, Predicate<Authentication> privilege) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (userId == null || !privilege.test(authentication)

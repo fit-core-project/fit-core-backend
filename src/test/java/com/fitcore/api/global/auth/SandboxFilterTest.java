@@ -129,24 +129,30 @@ class SandboxFilterTest {
     }
 
     @Test
-    void everyPersonaHasItsOwnPerMinuteLimitAndOnlyTheVerifiedOwnerHasNone() throws Exception {
+    void onlyTheVerifiedOwnerAndTheirVerifiedPersonasHaveNoPerMinuteLimit() throws Exception {
         TrainerAccess access = mock(TrainerAccess.class);
-        var limiter = new AiRequestLimiter(2, 20, 12, 100, access);
+        var limiter = new AiRequestLimiter(2, 20, 20, 100, access);
         var owner = new PrincipalDetails(user("owner"), null, "verified-login");
         when(access.activeOwner(argThat(login -> login != null && login.getPrincipal() == owner))).thenReturn(true);
+        when(access.ownSandboxTrainer("trainer")).thenReturn(true);
+        when(access.ownSandboxMember("member")).thenReturn(true);
 
-        for (PrincipalDetails caller : new PrincipalDetails[] {persona("trainer"), persona("member"),
+        for (PrincipalDetails caller : new PrincipalDetails[] {persona("former-trainer"), persona("former-member"),
             new PrincipalDetails(user("someone-else")), new PrincipalDetails(user("owner"))}) {
             assertThat(allowed(limiter, caller)).isTrue();
             assertThat(allowed(limiter, caller)).isTrue();
             assertThat(allowed(limiter, caller)).as("The third call of %s", caller.getUsername()).isFalse();
         }
         for (int call = 0; call < 4; call++) {
-            assertThat(allowed(limiter, owner)).isTrue();
+            for (PrincipalDetails unlimited : new PrincipalDetails[] {owner, persona("trainer"), persona("member")}) {
+                assertThat(allowed(limiter, unlimited)).isTrue();
+            }
         }
-        // 8 + 4 calls: the global limit of 12 stops the owner as well.
-        assertThat(allowed(limiter, owner)).isFalse();
-        assertThat(allowed(limiter, persona("member-2"))).isFalse();
+        // 8 + 12 calls: the global limit of 20 stops the owner and the personas as well.
+        for (PrincipalDetails caller : new PrincipalDetails[] {owner, persona("trainer"), persona("member"),
+            persona("member-2")}) {
+            assertThat(allowed(limiter, caller)).isFalse();
+        }
     }
 
     @Test

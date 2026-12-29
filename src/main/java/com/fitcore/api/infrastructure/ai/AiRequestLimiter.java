@@ -21,7 +21,8 @@ import com.fitcore.api.global.auth.PrincipalDetails;
 
 /**
  * Rolling budgets shared by all paid POST routes in this JVM, including the legacy routine route.
- * A sandbox persona has its own budget. Only the verified owner has none, and the global budget still applies to them.
+ * Only the verified owner has no budget of their own, as themselves or as an account of their own sandbox. The global
+ * budget still applies to them.
  */
 @Component
 public class AiRequestLimiter implements HandlerInterceptor {
@@ -64,7 +65,9 @@ public class AiRequestLimiter implements HandlerInterceptor {
         Authentication login = principal instanceof Authentication auth ? auth : null;
         String userId = login != null && login.getPrincipal() instanceof PrincipalDetails details
             ? details.getUser().getUserId() : principal.getName();
-        long delay = access.activeOwner(login) ? reserveGlobal() : reserve(userId);
+        boolean unlimited = access.activeOwner(login) || access.ownSandboxTrainer(userId)
+            || access.ownSandboxMember(userId);
+        long delay = unlimited ? reserveGlobal() : reserve(userId);
         if (delay == 0) return true;
 
         response.setStatus(429);
@@ -92,7 +95,7 @@ public class AiRequestLimiter implements HandlerInterceptor {
         return 0;
     }
 
-    /** For the verified owner. No per-user budget is read or written. */
+    /** For the verified owner and their sandbox accounts. No per-user budget is read or written. */
     synchronized long reserveGlobal() {
         long now = clock.millis();
         long delay = global.delay(now);
