@@ -70,6 +70,7 @@ class CoachIntentTest {
         이번 주 PT 안 잡힌 회원 알려줘              | PT_UNSCHEDULED | THIS_WEEK
         다음 주 예약 없는 회원 누구야                | PT_UNSCHEDULED | NEXT_WEEK
         PT 미예약 회원                           | PT_UNSCHEDULED | THIS_WEEK
+        최근 2주 동안 운동 안 한 회원 알려줘         | INACTIVE       | LAST_14_DAYS
         2주 넘게 운동 안 한 회원                   | INACTIVE       | LAST_14_DAYS
         요즘 뜸한 회원 있어?                       | INACTIVE       | LAST_14_DAYS
         운동 기록 없는 사람                        | INACTIVE       | LAST_14_DAYS

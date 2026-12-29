@@ -460,6 +460,22 @@ class CoachMetricGrantsTest {
     // ---------------------------------------------------------------- 다른 동의는 그대로
 
     @Test
+    void withdrawingAllSharesOnTheLinkAlsoEndsOptionalGrants() throws Exception {
+        String path = "/api/trainer/shares/links/" + link + "/consent";
+        String notice = ok(member, get(path)).path("noticeVersion").asText();
+        String agreement = "{\"noticeVersion\":\"%s\",\"confirmed\":true}".formatted(notice);
+        ok(member, put(path).content(agreement));
+        ok(member, save(link, true, true));
+        assertThat(lookup().bodyTrend()).isTrue();
+        assertThat(call(member(), delete(path)).getStatus()).isBetween(400, 499);
+        assertThat(lookup().nutritionTargets()).isTrue();
+        assertThat(call(member, delete(path)).getStatus()).isEqualTo(204);
+        assertThat(lookup()).isEqualTo(NONE);
+        ok(member, put(path).content(agreement));
+        assertThat(lookup()).isEqualTo(NONE);
+    }
+
+    @Test
     void turningItOnOrOffChangesNoOtherConsentOrShare() throws Exception {
         String shareConsent = "/api/trainer/shares/links/" + link + "/consent";
         String notice = ok(member, get(shareConsent)).path("noticeVersion").asText();
