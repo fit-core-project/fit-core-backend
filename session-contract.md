@@ -5,7 +5,13 @@ Base `e279d3e`, branch `feature/session-30d-1229`, 2026-12-29. Migration `V29`. 
 - The access JWT stays a 1-hour Bearer token, used exactly as today.
 - A refresh credential in an HttpOnly cookie gets new access JWTs until **30 days after the social login**. Refreshing
   never moves that end. After it, the person signs in again.
-- The social login redirect is unchanged: `{FE}/oauth2/redirect?token=<access JWT>`. That JWT is the one-time proof.
+- **The social login redirect changes** to `{FE}/oauth2/redirect#code=<code>`, or `{FE}/oauth2/redirect?mode=<mode>#code=<code>`
+  when there is a mode. The code is a one-time proof: 43 base64url characters, good for one `exchange` within 2 minutes.
+- No URL carries an access JWT any more. The first one comes from `exchange`, and an access JWT cannot start a session.
+- The `{FE}/my?ownerLink=verified` and `?ownerLink=failed` redirects are unchanged.
+
+Release the frontend first, reading both `#code=` and the `?token=` of the old backend. A frontend that reads only `?token=`
+cannot sign in to the new backend. Remove `?token=` afterwards.
 
 ## 1. Endpoints
 
@@ -13,9 +19,11 @@ The browser calls only the BFF. The BFF calls the backend. No request body, no q
 
 | Browser -> BFF | BFF -> backend | Headers the BFF sends |
 | --- | --- | --- |
-| `POST /api/session/exchange` | `POST /api/v1/auth/session/exchange` | `Origin`, `Authorization: Bearer <JWT from the redirect>`, `Cookie` if there is one |
+| `POST /api/session/exchange` | `POST /api/v1/auth/session/exchange` | `Origin`, `Authorization: Bearer <code from the redirect>`, `Cookie` if there is one |
 | `POST /api/session/refresh` | `POST /api/v1/auth/session/refresh` | `Origin`, `Cookie` |
 | `POST /api/session/logout` | `POST /api/v1/auth/session/logout` | `Origin`, `Cookie` |
+
+The backend refuses an `exchange` that has a query string or a body, or a JWT in place of the code.
 
 `exchange` and `refresh` answer `200`:
 
@@ -52,10 +60,11 @@ JSON errors are `{"status", "error", "code", "message"}`.
 | Call | Status and code | Meaning | What to do |
 | --- | --- | --- | --- |
 | any | `403` `ORIGIN_NOT_ALLOWED`, or a plain-text 403 from the CORS filter | Wrong origin | Configuration error. Keep the cookie |
-| `exchange` | `409` `LOGIN_PROOF_USED` | This login was already exchanged (double effect, reload, retry) | Go on. Keep the cookie |
-| `exchange` | `401`, any code or an empty body | Not a login from the last 5 minutes, or an inactive account | No session. Call `logout`, then sign in |
+| `exchange` | `409` `LOGIN_PROOF_USED` | This code was already exchanged (double effect, reload) | Go on. Keep the cookie |
+| `exchange` | `401` `LOGIN_PROOF_INVALID`, any other code or an empty body | The code is missing, wrong or older than 2 minutes, a JWT was sent instead, or the account is inactive | No session. Call `logout`, then sign in |
+| `exchange` | `409` `SESSION_BUSY`, `5xx`, network failure | The code may be spent and there may be no session | **Do not send the code again.** Keep the cookie and start a new social login |
 | `refresh` | `401` `SESSION_INVALID` | Ended, revoked, reused, or the account changed | Signed out. Show the login |
-| any | `409` `SESSION_BUSY`, `5xx`, network failure | Nothing is decided | Retry with the same cookie. **Not a logout** |
+| `refresh`, `logout` | `409` `SESSION_BUSY`, `5xx`, network failure | Nothing is decided | Retry with the same cookie. **Not a logout** |
 
 Only `logout` deletes the cookie. Do not delete it on a `refresh` 401: another tab may have just signed in. A dead cookie
 is harmless, and the next login overwrites it.
@@ -70,8 +79,10 @@ is harmless, and the next login overwrites it.
 
 ## 6. Rules for the frontend
 
-- Call `exchange` once, right after `/oauth2/redirect` receives the token, and remove the token from the address bar first
-  (`history.replaceState`). Use the returned `accessToken` from then on.
+- Call `exchange` once, right after `/oauth2/redirect` receives the code. Read it from `location.hash` in the browser (it is
+  never sent to a server), and remove it from the address bar first (`history.replaceState`), before analytics or error
+  reporting can read the URL. Use the returned `accessToken` from then on.
+- Treat the code like a password until it is exchanged: not in a query string, a log, an error report or browser storage.
 - Do not send `Authorization` or `X-FitCore-Sandbox` on `refresh` and `logout`, nor `X-FitCore-Sandbox` on `exchange`.
 - If the `uid` claim after a `refresh` differs from the one in use, another tab signed in as someone else. Drop all client
   state and reload.

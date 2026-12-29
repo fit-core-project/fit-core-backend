@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.proof.LoginProofStore;
 import com.fitcore.api.infrastructure.oauth.OAuthLinkSession;
 import com.fitcore.api.infrastructure.oauth.OwnerLinkSession;
 
@@ -21,6 +22,7 @@ import com.fitcore.api.infrastructure.oauth.OwnerLinkSession;
 @RequiredArgsConstructor
 public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler {
     private final TokenProvider tokenProvider;
+    private final LoginProofStore loginProofs;
 
     @Value("${app.frontend-url:http://localhost:3000}")
     private String frontendUrl;
@@ -50,20 +52,19 @@ public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler 
             if (principalDetails.getUser() != null) {
                 String profileImageUrl = principalDetails.getUser().getProfileImageUrl();
 
-                // 토큰 생성
-                String token = tokenProvider.createToken(authentication, profileImageUrl);
+                // 토큰은 주소에 싣지 않는다. 서버에 두고, 한 번만 쓰는 코드를 # 뒤에 실어 서버와 접근 로그에 남지 않게 한다.
+                String code = loginProofs.issue(tokenProvider.createToken(authentication, profileImageUrl));
 
-                // [중요] 리다이렉트 URL 생성 (토큰 + 모드 전달)
                 UriComponentsBuilder builder =
-                    UriComponentsBuilder.fromUriString(frontendUrl + "/oauth2/redirect")
-                        .queryParam("token", token);
+                    UriComponentsBuilder.fromUriString(frontendUrl + "/oauth2/redirect").fragment("code=" + code);
 
                 // mode가 존재하면 파라미터로 추가 (프론트엔드에서 신규/링크 구분 가능)
                 if (oauthMode != null) {
                     builder.queryParam("mode", oauthMode);
                 }
 
-                getRedirectStrategy().sendRedirect(request, response, builder.build().toUriString());
+                // DefaultRedirectStrategy 는 이동할 주소를 DEBUG 로그에 남기므로 쓰지 않는다.
+                response.sendRedirect(builder.build().toUriString());
             } else {
                 throw new IOException("유저 정보를 찾을 수 없습니다.");
             }
