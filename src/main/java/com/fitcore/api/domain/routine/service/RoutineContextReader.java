@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -39,6 +40,11 @@ import com.fitcore.api.infrastructure.ai.dto.RoutineContext.Strength;
 @Component
 @RequiredArgsConstructor
 public class RoutineContextReader {
+    /** AI 서버는 이 글자가 하나라도 있으면 요청 전체를 거부한다. 프롬프트의 변수나 구역으로 읽힐 수 있기 때문이다. */
+    private static final Pattern REFUSED = Pattern.compile("[{}\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]");
+    /** AI 서버가 받는 strength_baseline 의 키 수. 기록 하나가 id 와 이름으로 두 개를 쓴다. */
+    private static final int MAX_BASELINE_KEYS = 500;
+
     private final SecurityUtils securityUtils;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
@@ -68,7 +74,7 @@ public class RoutineContextReader {
         return new Profile(
             goal == null ? UserProfileEntity.DEFAULT_GOAL_TYPE.name() : goal,
             split == null ? SplitType.custom.name() : split,
-            rs.getString("split_label"),
+            clean(rs.getString("split_label")),
             rs.getString("experience_level"),
             strengthBaseline(json(rs.getString("strength_baseline"))),
             equipmentAccess(json(rs.getString("equipment_access"))),
@@ -81,14 +87,15 @@ public class RoutineContextReader {
         if (stored.isObject()) {
             stored.properties().forEach(entry -> {
                 Strength strength = strength(entry.getValue());
-                if (strength != null) {
-                    baseline.put(entry.getKey(), strength);
+                String name = clean(entry.getKey());
+                if (strength != null && name != null && baseline.size() < MAX_BASELINE_KEYS) {
+                    baseline.put(name, strength);
                 }
             });
         } else if (stored.isArray()) {
             for (JsonNode item : stored) {
                 Strength strength = strength(item);
-                if (strength == null) {
+                if (strength == null || baseline.size() > MAX_BASELINE_KEYS - 2) {
                     continue;
                 }
                 if (strength.exerciseId() != null) {
@@ -114,8 +121,9 @@ public class RoutineContextReader {
         List<String> equipment = new ArrayList<>();
         if (stored.isArray()) {
             stored.forEach(item -> {
-                if (item.isTextual()) {
-                    equipment.add(item.textValue());
+                String name = item.isTextual() ? clean(item.textValue()) : null;
+                if (name != null) {
+                    equipment.add(name);
                 }
             });
         }
@@ -151,9 +159,11 @@ public class RoutineContextReader {
             WHERE ws.set_type = 'working'
             ORDER BY ws.created_at DESC, latest.workout_date DESC, ws.exercise_order, ws.set_index, ws.workout_set_id
             LIMIT 90
-            """, (rs, row) -> new RecentSet(rs.getString("exercise_id"), rs.getString("exercise_name_snapshot"), null,
+            """, (rs, row) -> new RecentSet(clean(rs.getString("exercise_id")),
+                clean(rs.getString("exercise_name_snapshot")), null,
                 number(rs, "weight_kg"), rs.getInt("reps"), number(rs, "rir"), number(rs, "rpe"),
-                rs.getBoolean("is_failure"), null, null), userId);
+                rs.getBoolean("is_failure"), null, null), userId)
+            .stream().filter(set -> set.exerciseName() != null).toList();
         return sets.isEmpty() ? sets : withCatalog(sets);
     }
 
@@ -219,6 +229,12 @@ public class RoutineContextReader {
 
     private static String text(JsonNode item, String... names) {
         JsonNode value = first(item, names);
-        return value.isMissingNode() ? null : value.asText();
+        return value.isMissingNode() ? null : clean(value.asText());
+    }
+
+    /** 거부되는 글자는 빈칸으로 바꾼다. 남는 글자가 없으면 null. */
+    private static String clean(String value) {
+        String cleaned = value == null ? "" : REFUSED.matcher(value).replaceAll(" ");
+        return cleaned.isBlank() ? null : cleaned;
     }
 }

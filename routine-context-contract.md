@@ -42,4 +42,9 @@ build a routine without reading the member's rows itself. Same internal token, r
   Here the exercise is matched by id, then Korean name, then English name.
 - `goal_type` and `split_type` are required strings there, but a member may not have chosen one. The backend then sends
   `generalFitness` and `custom`.
+- A `strength_baseline` stored as an object is reduced to the four known fields of each usable entry. There it is passed
+  on unchanged.
+- The AI host refuses the whole request for a brace, line break or control character in any text and for more than 500
+  baseline keys. Those characters are sent as spaces, a text with nothing left is left out, and further keys are dropped,
+  so one odd exercise name cannot cost the member a call.
 - Pain areas without a body part and unusable baseline items are left out instead of failing the request.

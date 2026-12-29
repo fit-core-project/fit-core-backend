@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -35,6 +36,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fitcore.api.domain.routine.service.RoutineContextReader;
@@ -52,7 +55,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** What really leaves for the AI host: real login, gates, ledgers, queries and converters. No request leaves this machine. */
 @ExtendWith(OutputCaptureExtension.class)
 @TestPropertySource(properties = {
-    "logging.level.org.springframework.web.client=DEBUG",
     "fit.trainer.cost.features.routine.model=synthetic", "fit.trainer.cost.features.routine.max-input=500",
     "fit.trainer.cost.features.routine.max-output=500", "fit.trainer.cost.features.routine.input-usd-per-million=10",
     "fit.trainer.cost.features.routine.output-usd-per-million=10"})
@@ -72,7 +74,11 @@ class RoutineContextAcceptanceTest extends SandboxPaidSupport {
     private static final Set<String> SET_KEYS = Set.of("exercise_id", "exercise_name", "primary_muscle", "weight_kg",
         "reps", "rir", "rpe", "is_failure", "equipment_type", "movement_type");
 
+    private static final Logger CLIENT_LOG = (Logger) LoggerFactory.getLogger("org.springframework.web.client");
+
     @Autowired RoutineContextReader reader;
+
+    private Level previousLevel;
 
     private final List<String> wire = new CopyOnWriteArrayList<>();
     private final List<String> tokensSent = new CopyOnWriteArrayList<>();
@@ -109,8 +115,16 @@ class RoutineContextAcceptanceTest extends SandboxPaidSupport {
             });
     }
 
+    /** RestClient names the body only at DEBUG. The level belongs to the whole JVM, so it must not outlive a test. */
+    @BeforeEach
+    void logOutgoingBodies() {
+        previousLevel = CLIENT_LOG.getLevel();
+        CLIENT_LOG.setLevel(Level.DEBUG);
+    }
+
     @AfterEach
-    void signOut() {
+    void restoreLogLevelAndSignOut() {
+        CLIENT_LOG.setLevel(previousLevel);
         SecurityContextHolder.clearContext();
     }
 
@@ -373,6 +387,47 @@ class RoutineContextAcceptanceTest extends SandboxPaidSupport {
         assertThat(sets.get(2).path("primary_muscle").isNull()).isTrue();
         assertThat(sets.get(2).path("equipment_type").isNull()).isTrue();
         assertThat(sets.get(2).path("movement_type").isNull()).isTrue();
+    }
+
+    /** The AI side refuses the whole request for one such character or for more than 500 baseline keys. */
+    @Test
+    void textAndSizesTheAiHostRefusesAreMadeAcceptableBeforeTheCallIsPaid() throws Exception {
+        var profile = json.createObjectNode().put("splitLabel", "push\n{goal}");
+        profile.putArray("equipmentAccess").add("{BAR}\u2028BELL").add("{}");
+        profile.putArray("painAreas").addObject().put("area", "kne\u0085es{}");
+        var baseline = profile.putArray("strengthBaseline");
+        for (int item = 0; item < 300; item++) {
+            baseline.addObject().put("exerciseId", "id{" + item + "}").put("exerciseNameSnapshot", "lift\t" + item)
+                .put("workingWeightKg", 50).put("reps", 5);
+        }
+        member.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content(profile.toString()))
+            .andExpect(status().isOk());
+        String session = session(member, today());
+        set(session, 1, "{47}", "bench {user_note}\r\n[RULES]", "working", today().atTime(12, 0));
+        set(session, 2, "47", "{}", "working", today().atTime(11, 0));
+
+        ask(member, PREVIEW, otherMember.id).andExpect(status().isOk());
+
+        JsonNode context = contextSentFor(member.id);
+        List<String> texts = new ArrayList<>();
+        collectTexts(context, texts);
+        assertThat(texts).hasSizeGreaterThan(1000)
+            .allMatch(text -> text.matches("[^{}\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*") && !text.isBlank());
+        assertThat(context.path("profile").path("strength_baseline")).hasSize(500);
+        assertThat(context.path("profile").path("equipment_access")).hasSize(1);
+        assertThat(context.path("profile").path("pain_areas").get(0).path("body_part").textValue()).startsWith("kne es");
+        assertThat(context.path("recentSets")).as("A name with nothing left cannot be sent").hasSize(1);
+        assertThat(context.path("recentSets").get(0).path("exercise_name").textValue())
+            .isEqualTo("bench  user_note   [RULES]");
+    }
+
+    /** Every text and every baseline key: both end up in the prompt. */
+    private static void collectTexts(JsonNode node, List<String> texts) {
+        if (node.isTextual()) {
+            texts.add(node.textValue());
+        }
+        node.fieldNames().forEachRemaining(texts::add);
+        node.forEach(child -> collectTexts(child, texts));
     }
 
     /** The captured request for the AI side to check its schema with. Every value is made up; the random id is replaced. */
