@@ -13,7 +13,6 @@ import java.util.Optional;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Service;
@@ -70,9 +69,7 @@ public class LoginSessionService {
             login.getLoginAt(), login.getLoginAt().plus(LIFETIME), credential.hash(), null, now, false);
 
         store.deleteExpired(session.userId(), now);
-        try {
-            store.create(session);
-        } catch (DuplicateKeyException e) {
+        if (!store.create(session)) {
             throw LoginSessionException.proofUsed();
         }
         RefreshCredential.parse(replaced).ifPresent(old -> store.revoke(old.sessionId(), now));

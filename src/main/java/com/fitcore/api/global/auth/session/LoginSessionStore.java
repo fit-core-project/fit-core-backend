@@ -21,12 +21,16 @@ import com.fitcore.api.domain.trainer.sessions.PtSessionLocks;
 class LoginSessionStore {
     private final NamedParameterJdbcTemplate jdbc;
 
-    /** 같은 로그인으로 이미 만들었으면 DuplicateKeyException 이 난다. */
-    void create(LoginSession session) {
+    /**
+     * 같은 로그인으로 이미 만들었으면 아무것도 바꾸지 않고 false 를 준다.
+     * 유일 제약 오류로 알아내면 MariaDB 드라이버가 login_id 를 로그에 남기므로 행이 생겼는지로 확인한다.
+     */
+    boolean create(LoginSession session) {
         jdbc.update("INSERT INTO login_sessions (session_id, login_id, user_id, social_account_id, access_epoch,"
                 + " login_at, expires_at, current_hash, rotated_at)"
                 + " VALUES (:sessionId, :loginId, :userId, :socialAccountId, :accessEpoch,"
-                + " :loginAt, :expiresAt, :currentHash, :rotatedAt)",
+                + " :loginAt, :expiresAt, :currentHash, :rotatedAt)"
+                + " ON DUPLICATE KEY UPDATE login_id = login_id",
             new MapSqlParameterSource()
                 .addValue("sessionId", session.sessionId())
                 .addValue("loginId", session.loginId())
@@ -37,6 +41,7 @@ class LoginSessionStore {
                 .addValue("expiresAt", utc(session.expiresAt()))
                 .addValue("currentHash", session.currentHash())
                 .addValue("rotatedAt", utc(session.rotatedAt())));
+        return lock(session.sessionId()).isPresent();
     }
 
     Optional<LoginSession> lock(String sessionId) {
