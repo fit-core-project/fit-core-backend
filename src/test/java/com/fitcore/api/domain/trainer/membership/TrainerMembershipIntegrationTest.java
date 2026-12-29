@@ -452,6 +452,22 @@ class TrainerMembershipIntegrationTest {
         assertThat(approve(trainerA, waiting).getStatus()).isEqualTo(200);
     }
 
+    /** 이 테스트의 설정에는 PT 가 없으므로 예약을 취소하는 빈도 없다. */
+    @Test
+    void pausingResumingAndEndingWorkWhilePtIsOff() throws Exception {
+        setCapacity(trainerA, 1);
+        String linkId = active(trainerA, memberA).path("linkId").asText();
+        String path = "/api/trainer/relationships/{id}/";
+        assertThat(call(memberA, post(path + "pause", linkId)).getStatus()).isEqualTo(200);
+        assertThat(memberships.approvedTrainerIds(memberA)).isEmpty();
+        assertThat(call(memberA, post(path + "resume", linkId).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"confirmed\":true,\"noticeVersion\":\"%s\"}".formatted(
+                com.fitcore.api.domain.trainer.privacy.ConsentPurpose.SERVICE.version()))).getStatus()).isEqualTo(200);
+        assertThat(memberships.approvedTrainerIds(memberA)).containsExactly(trainerA);
+        assertThat(call(memberA, post(path + "end", linkId)).getStatus()).isEqualTo(200);
+        assertEnded(linkId, trainerA, memberA);
+    }
+
     @Test
     void aLinkMadeWithoutApprovalIsNeverApprovedAndIsReplacedNotAdopted() throws Exception {
         setCapacity(trainerA, 5);

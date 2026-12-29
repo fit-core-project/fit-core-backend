@@ -112,9 +112,15 @@ public class InvitedMemberships {
         requireSeat(trainerId);
         LocalDateTime now = now();
         Optional<MembershipStore.Row> pending = closeEnded(trainerId, memberId, now);
+        if (pending.filter(row -> row.status() == MembershipStatus.PAUSED).isPresent()) {
+            throw MembershipException.relationshipPaused();
+        }
+        if (!store.otherTrainers(trainerId, memberId).isEmpty()) {
+            throw MembershipException.memberHasTrainer();
+        }
         String applicationId = pending.map(MembershipStore.Row::applicationId)
             .orElseGet(() -> insertPending(trainerId, memberId, now));
-        closePreviousLink(trainerId, memberId, now);
+        closePreviousLink(trainerId, memberId);
         String linkId = links.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(trainerId)
             .memberId(memberId)
@@ -153,14 +159,15 @@ public class InvitedMemberships {
     }
 
     /** MembershipService.openLink 와 같다. 승인 전부터 열려 있던 연결은 이어받지 않고 닫는다. */
-    private void closePreviousLink(String trainerId, String memberId, LocalDateTime now) {
+    private void closePreviousLink(String trainerId, String memberId) {
         links.findOpenId(trainerId, memberId)
             .flatMap(links::findForUpdateById)
             .filter(link -> link.getRevokedAt() == null)
             .ifPresent(previous -> {
-                previous.revoke(now);
+                previous.revoke(now());
                 links.saveAndFlush(previous);
                 shareCleanup.endLink(previous.getId());
+                store.cancelLessons(previous.getId());
             });
     }
 
