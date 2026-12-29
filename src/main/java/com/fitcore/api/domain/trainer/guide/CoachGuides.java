@@ -16,7 +16,7 @@ import com.fitcore.api.domain.trainer.guide.CoachGuide.Role;
  * "다음 주")이나 부탁하는 말을 쓰지 않는다.
  */
 final class CoachGuides {
-    static final String VERSION = "2026-12-29.3";
+    static final String VERSION = "2026-12-29.4";
 
     record Entry(CoachFeature feature, CoachGuide guide) {
     }
@@ -154,7 +154,7 @@ final class CoachGuides {
                 "답에 나온 이용 조건, 순서, 제한을 읽어요. 원문에서 보기를 누르면 근거가 된 안내로 이동해요.",
                 "답 아래의 화면 열기를 누르면 그 기능을 쓰는 화면으로 가요."),
             "등록된 안내에서만 답을 찾고, 근거가 없으면 추측하지 않아요. 도우미는 읽기만 해서 일을 대신 처리하지 않아요."
-                + " 입력한 문장은 이 기기에서 주제를 찾는 데만 쓰고 보내거나 저장하지 않아요."),
+                + " 입력한 질문과 답은 저장하지 않아요."),
         trainer(CoachFeature.HELPER_SHARED_RECORDS, "helper-workouts", "코치 도우미에서 공유한 운동 날짜 확인하기",
             "연결된 회원이 민감정보 공유에 동의하고 운동 기록을 공유해야 해요.",
             List.of("코치 도우미 화면의 담당 회원의 공유 기록에서 회원을 골라요.",
