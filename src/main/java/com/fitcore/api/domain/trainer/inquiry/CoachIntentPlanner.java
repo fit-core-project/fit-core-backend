@@ -26,7 +26,7 @@ import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
 /**
- * 어떤 도구로 답할지 모델에게 고르게 한다. 질문 원문, 대화, 이름, ID 는 받지도 보내지도 않고 아래 두 목록의 낱말만 보낸다.
+ * 신규 경로는 안전한 어휘와 문맥 열거값만, 이전 경로는 개념과 후보 열거값만 모델에 보낸다.
  * AI 서버와의 약속은 PLAN.md 에 있다.
  *
  * <p>AI 서버에 이 경로가 있는지, 횟수, 금액 예약, 정산은 aiRestClient 에 걸린 PaidAiInterceptor 가 맡는다. 다시 보내지
@@ -111,6 +111,65 @@ public class CoachIntentPlanner {
             return List.of();
         }
         return known.stream().filter(values::contains).toList();
+    }
+
+    private record SemanticPlan(int version, List<String> terms, boolean selected, String topic, String period) {
+        @Override public String toString() { return "[redacted]"; }
+    }
+
+    record Tool(CoachIntent.Subject subject, CoachIntent.When period) {}
+
+    /** null means unavailable (local fallback). Empty means an explicit refusal, never fallback. */
+    List<Tool> interpret(String dated, boolean selected, CoachIntent.Subject last, CoachIntent.When period) {
+        if (!enabled) return null;
+        List<String> terms = CoachLexemes.read(dated);
+        if (terms.isEmpty() || terms.size() > 80) return null;
+        try {
+            String id = securityUtils.getCurrentUserId();
+            long epoch = access.epoch(id);
+            access.requireTrainer(id);
+            if (foreignPersona()) return List.of();
+            SemanticPlan plan = new SemanticPlan(2, terms, selected, last == null ? "UNKNOWN" : last.name(),
+                period == null ? "TODAY" : period.name());
+            List<Tool> tools = aiRestClient.post().uri("/coach-plan")
+                .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_JSON).body(plan)
+                .exchange((request, response) -> {
+                    if (response.getStatusCode().value() != 200
+                        || !modelRan(request.getHeaders(), response.getHeaders())) return null;
+                    byte[] body = response.getBody().readNBytes(MAX_BODY + 1);
+                    return decode(body);
+                });
+            return access.sameEpoch(id, epoch) ? tools : List.of();
+        } catch (RuntimeException failure) {
+            refused(failure.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    static List<Tool> decode(byte[] body) {
+        if (body.length > MAX_BODY) return List.of();
+        try {
+            JsonNode envelope = JSON.readTree(body);
+            JsonNode calls = envelope.path("toolCalls");
+            if (!envelope.isObject() || envelope.size() != 2 || !envelope.path("version").isInt()
+                || envelope.path("version").intValue() != 2 || !calls.isArray()
+                || calls.isEmpty() || calls.size() > 3) return List.of();
+            var result = new java.util.ArrayList<Tool>();
+            for (JsonNode call : calls) {
+                JsonNode args = call.path("arguments");
+                if (!call.isObject() || call.size() != 2 || !args.isObject() || args.size() != 1
+                    || !call.path("name").isTextual() || !args.path("period").isTextual()) return List.of();
+                var subject = CoachIntent.Subject.of(call.get("name").textValue());
+                String value = args.get("period").textValue();
+                var period = "DEFAULT".equals(value) ? null : CoachIntent.When.of(value);
+                if (subject == CoachIntent.Topic.UNKNOWN || (period != null && !subject.allows(period))
+                    || !result.isEmpty() && result.contains(new Tool(subject, period))) return List.of();
+                result.add(new Tool(subject, period));
+            }
+            return List.copyOf(result);
+        } catch (IOException | RuntimeException invalid) {
+            return List.of();
+        }
     }
 
     private String ask(Plan plan) {

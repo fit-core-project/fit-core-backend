@@ -308,6 +308,10 @@ public class CoachRosterTools {
         String text = summary.remaining() == null
             ? "등록한 PT 횟수가 없어 남은 횟수를 계산할 수 없어요."
             : "지금 남은 PT는 " + summary.remaining() + "회예요. 예약만으로는 차감하지 않아요.";
+        if (summary.registered() != null && summary.remaining() != null) {
+            text += " 등록 %d회에서 %d회를 차감해 %d회 남았어요. 완료한 수업은 %d회예요."
+                .formatted(summary.registered(), summary.deducted(), summary.remaining(), summary.completed());
+        }
         if (summary.unprocessedCount() > 0) {
             rows.add(new Row("결과 미기록 수업", summary.unprocessedCount() + "건"));
             text += " 결과를 기록하지 않은 수업이 " + summary.unprocessedCount() + "건 있어 기록하면 달라질 수 있어요.";

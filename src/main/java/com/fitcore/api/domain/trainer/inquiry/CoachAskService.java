@@ -38,8 +38,8 @@ import com.fitcore.api.global.error.ErrorCode;
 import com.fitcore.api.global.error.exception.BusinessException;
 
 /**
- * 트레이너의 자유 질문을 정해진 조회 하나로 잇는다. 뜻은 먼저 CoachIntent 가 서버 안에서 정하고, 하나로 정하지 못했을 때만
- * 정해진 영어 낱말과 후보 이름을 모델에 보낸다. 질문 원문, 이름, 식별자는 보내지도 저장하지도 기록하지도 않는다.
+ * 트레이너의 질문에서 날짜와 조회 대상, 금지 행위를 검사한 뒤 비식별화한 어휘로 도구를 계획한다.
+ * 최대 세 조회를 검증한 후 서버에서 실행한다. 질문 원문, 이름, 식별자를 외부 모델에 전송하지 않는다.
  *
  * <p>역할·연결·동의를 읽기 전과 답하기 직전에 모두 확인하고, 도구들도 부를 때마다 스스로 다시 확인한다.
  * <br>트랜잭션을 열지 않는다. MariaDB 의 REPEATABLE READ 로 묶이면 뒤의 확인이 방금 커밋된 철회를 보지 못한다.
@@ -73,6 +73,9 @@ public class CoachAskService {
     private final CoachHealthTools healthTools;
     private final CoachHelpTools helpTools;
     private final CoachIntentPlanner planner;
+
+    @org.springframework.beans.factory.annotation.Value("${fit.trainer.help.semantic-enabled:false}")
+    private boolean semanticEnabled;
     /** 아래 둘은 없을 수 있다. 없으면 다른 도구로 대신하지 않고 확인할 수 없다고 답한다. */
     private CoachRankingTools rankingTools;
     private CoachDayTools dayTools;
@@ -142,6 +145,16 @@ public class CoachAskService {
         String dated = relativeDay(calendar, today);
         CoachIntent intent = CoachIntent.read(dated, linkId != null, last, lastPeriod);
 
+        if (semanticEnabled && intent.named()) {
+            return clarify("이름으로는 회원을 확인하지 않아요. 해당 회원을 선택한 뒤 이름 없이 다시 물어봐 주세요.", List.of());
+        }
+        if (semanticEnabled && intent.block() != CoachIntent.Block.CHANGE
+            && intent.block() != CoachIntent.Block.LIFT && intent.block() != CoachIntent.Block.COMPARE
+            && !intent.topics().contains(Topic.GUIDE)) {
+            var tools = planner.interpret(dated, linkId != null, last, lastPeriod);
+            if (!party.equals(enter(userId, linkId, null))) throw notFound();
+            if (tools != null) return execute(userId, linkId, dated, intent, tools, last, lastPeriod, party);
+        }
         if (intent.block() != null) {
             List<Subject> alternatives = intent.block().alternatives;
             return clarify(intent.block().message, alternatives.isEmpty() ? intent.subjects() : alternatives);
@@ -156,12 +169,56 @@ public class CoachAskService {
         if (intent.topics().stream().allMatch(topic -> needsMember(topic, intent.who(), linkId))) {
             return clarify(NO_MEMBER, intent.topics());
         }
-        Topic topic = intent.certain() ? intent.topics().getFirst() : plan(intent);
+        Topic topic = intent.certain() ? intent.topics().getFirst() : semanticEnabled ? null : plan(intent);
         if (topic == null) return clarify(AMBIGUOUS, intent.topics());
         return answer(userId, linkId, intent, topic);
     }
 
-    /** 모델의 답은 우리가 보낸 후보 가운데 하나와 글자 그대로 같을 때만 쓴다. */
+    /** 복합 조회도 도구별로 권한을 재검증하고 결과가 바뀌면 내보내지 않는다. */
+    private CoachAskResponse execute(String userId, String linkId, String dated, CoachIntent input,
+                                     List<CoachIntentPlanner.Tool> tools, Subject last, When lastPeriod, Party party) {
+        if (tools.isEmpty()) return clarify(UNKNOWN, List.of());
+        var requests = new java.util.ArrayList<Supplier<CoachAskResponse>>();
+        var terms = CoachLexemes.read(dated);
+        var distinct = new java.util.HashSet<CoachIntentPlanner.Tool>();
+        for (var tool : tools) {
+            var subject = tool.subject();
+            if (subject == Topic.GUIDE) {
+                if (tools.size() != 1) return clarify(AMBIGUOUS, List.of());
+                var help = guide(dated, true);
+                if (!party.equals(enter(userId, linkId, null))) throw notFound();
+                return help;
+            }
+            if (!CoachGrounding.permits(terms, subject, last, input.who())) return clarify(AMBIGUOUS, input.subjects());
+            When period = tool.period();
+            if (tools.size() == 1 && input.period() != null) period = input.period();
+            if (period == null) period = subject.usual();
+            if (!subject.allows(period) || !distinct.add(new CoachIntentPlanner.Tool(subject, period))
+                || !CoachGrounding.period(terms, period, input, tools.size() > 1, lastPeriod, subject)) {
+                return clarify(CoachIntent.Block.PERIOD.message, List.of(subject));
+            }
+            var ranking = subject instanceof Ranking r ? r : null;
+            var intent = new CoachIntent(subject instanceof Topic t ? List.of(t) : List.of(), false,
+                input.concepts(), period, input.who(), false, null, ranking);
+            if (subject instanceof Topic topic) {
+                if (needsMember(topic, intent.who(), linkId)) return clarify(NO_MEMBER, List.of(topic));
+                if (period == Period.NEXT_WEEK && !topic.future()) return clarify(NOT_YET, List.of(topic));
+                requests.add(() -> answer(userId, linkId, intent, topic));
+            } else {
+                requests.add(() -> rank(userId, linkId, intent));
+            }
+        }
+        var parts = requests.stream().map(Supplier::get).toList();
+        // Re-read each independently permissioned part after the others. Never return stale content on change.
+        if (parts.size() > 1 && !parts.equals(requests.stream().map(Supplier::get).toList())) throw notFound();
+        if (!party.equals(enter(userId, linkId, null))) throw notFound();
+        var end = parts.getLast();
+        return new CoachAskResponse(parts.stream().map(CoachAskResponse::answer)
+                .collect(java.util.stream.Collectors.joining("\n\n")), end.topic(), end.period(), Mode.AI.name(),
+            parts.stream().flatMap(part -> part.sources().stream()).distinct().toList(),
+            parts.stream().flatMap(part -> part.rows().stream()).toList(), end.suggestions());
+    }
+
     private Topic plan(CoachIntent intent) {
         try {
             String selected = planner.select(intent.concepts().stream().map(Enum::name).toList(),
