@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.fitcore.api.global.error.ErrorCode;
 import com.fitcore.api.global.error.exception.BusinessException;
@@ -16,14 +17,47 @@ import com.fitcore.api.global.error.exception.BusinessException;
  *
  * <p>certain 이면 topics 는 하나뿐이고 그 주제로 답한다. 아니면 topics 는 가능한 주제이고 concepts 가 모델에 보낼 수 있는
  * 전부다. 묻지 않은 기간이나 종목으로 바꿔 답하지 않으며, 그럴 수밖에 없으면 block 에 이유를 담는다.
+ *
+ * <p>ranking 은 회원 전체를 비교하는 질문일 때만 있고 그때 topics 는 비어 있다. 그래서 모델의 후보가 될 수 없다.
  */
-record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, Period period, Who who, boolean named,
-                   Block block) {
+record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, When period, Who who, boolean named,
+                   Block block, Ranking ranking) {
+
+    /** 답의 주제. 이름이 응답의 topic 이고, 다음 질문의 context 로 돌아온다. */
+    sealed interface Subject {
+        String name();
+
+        Period usual();
+
+        String sample();
+
+        /** 이 주제의 답에 붙을 수 있는 기간인지. 아니면 우리가 준 context 가 아니다. */
+        boolean allows(When period);
+
+        static Subject of(String value) {
+            for (Ranking each : Ranking.values()) {
+                if (each.name().equals(value)) return each;
+            }
+            return Topic.of(value);
+        }
+    }
+
+    /** 답의 기간. 이름이 응답의 period 이고, 다음 질문의 context 로 돌아온다. */
+    sealed interface When {
+        String name();
+
+        static When of(String value) {
+            for (Day each : Day.values()) {
+                if (each.name().equals(value)) return each;
+            }
+            return Period.of(value);
+        }
+    }
 
     /** 누구의 기록이 필요한지. MEMBER 는 고른 연결이 꼭 있어야 하고, AGENDA 는 없으면 트레이너의 전체 일정이다. */
     enum Scope { NONE, ROSTER, AGENDA, MEMBER }
 
-    enum Period {
+    enum Period implements When {
         TODAY("오늘|(?<!입)금일|today"),
         THIS_WEEK("이번주|금주|thisweek"),
         NEXT_WEEK("(?<!다)다음주|담주|nextweek"),
@@ -44,8 +78,24 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, P
         }
     }
 
+    /** 이번 주나 다음 주의 하루. PT 일정에만 쓴다. 여기서는 오늘이 언제인지 보지 않는다. 날짜는 CoachDayTools 가 정한다. */
+    enum Day implements When {
+        THIS_WEEK_MON, THIS_WEEK_TUE, THIS_WEEK_WED, THIS_WEEK_THU, THIS_WEEK_FRI, THIS_WEEK_SAT, THIS_WEEK_SUN,
+        NEXT_WEEK_MON, NEXT_WEEK_TUE, NEXT_WEEK_WED, NEXT_WEEK_THU, NEXT_WEEK_FRI, NEXT_WEEK_SAT, NEXT_WEEK_SUN;
+
+        private static final String NAMES = "월화수목금토일";
+
+        static Day of(When week, String name) {
+            return values()[NAMES.indexOf(name) + (week == Period.NEXT_WEEK ? NAMES.length() : 0)];
+        }
+
+        Period week() {
+            return ordinal() < NAMES.length() ? Period.THIS_WEEK : Period.NEXT_WEEK;
+        }
+    }
+
     /** sample 은 되물을 때 보여 줄 질문이다. 그대로 물으면 이 주제로 답해야 한다. */
-    enum Topic {
+    enum Topic implements Subject {
         GUIDE(Scope.NONE, false, Period.TODAY, "PT 일정 제안하는 방법 알려줘"),
         UNKNOWN(Scope.NONE, false, Period.TODAY, ""),
         PT_BALANCE(Scope.MEMBER, false, Period.TODAY, "PT 남은 횟수 알려줘"),
@@ -80,6 +130,52 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, P
         /** 다음 주를 물을 수 있는 주제. 나머지는 지난 기록이라 아직 오지 않은 기간의 값이 없다. */
         boolean future() {
             return this == PT_BALANCE || this == PT_UNSCHEDULED || this == AGENDA;
+        }
+
+        @Override
+        public Period usual() {
+            return usual;
+        }
+
+        @Override
+        public String sample() {
+            return sample;
+        }
+
+        /** 하루는 일정에만 있다. */
+        @Override
+        public boolean allows(When period) {
+            return this == AGENDA || !(period instanceof Day);
+        }
+    }
+
+    /** 회원 전체를 비교하는 주제. 서버 안에서만 정하므로 모델의 후보인 Topic 에 넣지 않는다. */
+    enum Ranking implements Subject {
+        LOW_ATTENDANCE(Period.THIS_MONTH, "이번 달 출석률 가장 낮은 회원 알려줘"),
+        ROSTER_PLATEAU(Period.LAST_3_MONTHS, "최근 3개월 중량이 정체된 회원 알려줘");
+
+        private final Period usual;
+        private final String sample;
+
+        Ranking(Period usual, String sample) {
+            this.usual = usual;
+            this.sample = sample;
+        }
+
+        @Override
+        public Period usual() {
+            return usual;
+        }
+
+        @Override
+        public String sample() {
+            return sample;
+        }
+
+        /** 지난 기록만 비교한다. */
+        @Override
+        public boolean allows(When period) {
+            return period instanceof Period && period != Period.NEXT_WEEK;
         }
     }
 
@@ -122,15 +218,18 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, P
     /** 정해진 문구만 내보낸다. 받은 말을 되풀이하지 않는다. */
     enum Block {
         CHANGE("저는 조회만 할 수 있어요. 예약이나 기록을 바꾸는 일은 해당 화면에서 직접 해 주세요.", Topic.GUIDE),
-        PERIOD("오늘, 이번 주, 다음 주, 이번 달, 지난달, 최근 2주, 최근 3개월 가운데 하나로 물어봐 주세요."),
+        PERIOD("오늘, 이번 주, 다음 주, 이번 달, 지난달, 최근 2주, 최근 3개월 가운데 하나로 물어봐 주세요."
+            + " PT 일정은 '다음 주 월요일 PT 일정'처럼 이번 주나 다음 주의 하루도 물어볼 수 있어요."),
         LIFT("종목별 변화는 지금 벤치프레스만 확인할 수 있어요.", Topic.BENCH_TREND, Topic.PLATEAU),
         SUBJECT("무엇의 변화인지 알려 주세요. 벤치프레스나 체중이라고 말해 주시면 확인할 수 있어요.",
-            Topic.BENCH_TREND, Topic.PLATEAU, Topic.BODY_TREND);
+            Topic.BENCH_TREND, Topic.PLATEAU, Topic.BODY_TREND),
+        COMPARE("회원끼리 비교하는 질문은 PT 출석률이 가장 낮은 회원과 중량이 정체된 회원만 전체에서 찾을 수 있어요."
+            + " 이름이나 다른 조건 없이 하나씩 물어봐 주세요.", Ranking.LOW_ATTENDANCE, Ranking.ROSTER_PLATEAU);
 
         final String message;
-        final List<Topic> alternatives;
+        final List<Subject> alternatives;
 
-        Block(String message, Topic... alternatives) {
+        Block(String message, Subject... alternatives) {
             this.message = message;
             this.alternatives = List.of(alternatives);
         }
@@ -168,14 +267,23 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, P
         Pattern.compile("(?<!안)내(?:일정|스케[줄쥴]|수업|예약|pt|캘린더)|(?<!하)나의|저의|(?<![언어])제(?:일정|스케[줄쥴]|수업|예약)");
     /** 이름을 부른 질문. 이름은 꺼내지 않는다. 고른 회원 기준이라고 답에 밝히는 데만 쓴다. */
     private static final Pattern NAMED = Pattern.compile("(?<![가-힣])"
-        + "(?!회원|고객|선생|코치|트레이|관장|우리|해당|선택|모든|전체|어떤|이번|오늘|최근|지난|다음|신규|기존|담당|여자|남자|남은)"
+        + "(?!회원|고객|선생|코치|트레이|관장|우리|해당|선택|모든|전체|어떤|이번|오늘|최근|지난|다음|신규|기존|담당|여자|남자|남은"
+        + "|[월화수목금토일](?:요일|욜))"
         + "[가-힣]{1,3}[가-힣&&[^는한된힌던]] ?(?:회원님?|님|씨)(?!들)");
 
     /** 답할 수 없는 기간. 조용히 가까운 기간으로 바꾸지 않는다. 답할 수 있는 기간을 지운 나머지에서 찾는다. */
     private static final Pattern OTHER_PERIOD = Pattern.compile("어제|그제|그저께|내일(?!정)|모레|지난주|저번주|다다음주|다음달"
         + "|지지난[주달]|저저번[주달]|작년|올해|내년|지난해|상반기|하반기|분기|(?:최근|지난|요)한달|한달(?:간|동안|치|사이)"
         + "|일주일(?!에)|\\d+(?:년|월|일|주|개월|달)");
-    private static final Pattern WEEKDAY = Pattern.compile("[월화수목금토일]요일|주말");
+    /** 하루나 주의 일부를 말한 것. 하루로 정하지 못하면 한 주나 한 달로 넓혀 답하지 않고 되묻는다. */
+    private static final Pattern WEEKDAY = Pattern.compile("[월화수목금토일](?:요일|욜)|주말(?![해씀])|주평일|주초(?![대과])|주[초중후]반"
+        + "|주의?(?:첫|마지막)날|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend");
+    /** "다음 주 월", "이번 주 월수금"처럼 줄인 요일. 붙여 읽으면 "일정"의 일과 구분할 수 없어 띄어쓰기가 있는 글에서 찾는다. */
+    private static final Pattern SHORT_DAYS = Pattern.compile("(?:이번 ?주|금주|다음 ?주|담주)(?: ?의)? ?[월화수목금토일]"
+        + "(?:[ ,·/~-]*[월화수목금토일])*(?=$|[^가-힣]|은|는|에|도|만|이랑|하고|부터|까지)");
+    private static final Pattern DAY_NAME = Pattern.compile("([월화수목금토일])(?:요일|욜)");
+    private static final Pattern WEEK = Pattern.compile(Period.THIS_WEEK.pattern + "|" + Period.NEXT_WEEK.pattern);
+    private static final Pattern DAY_OF_WEEK = Pattern.compile("(?:" + WEEK + ")의?" + DAY_NAME);
 
     private static final String PLEASE = "(?:줘|주세요|줄래|줄수|주실|달라|주라)";
     private static final Pattern CHANGE = Pattern.compile("(?:예약|등록|취소|삭제|변경|수정|차감|추가|승인|거절|해제|발급|제안"
@@ -188,11 +296,76 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, P
     private static final Pattern CONNECTIVE = Pattern.compile("그렇다면|그러면|그럼|그리고|혹시|그건|이회원|이분|기준|기간|동안"
         + "|최근|지난|어때요?|어땠어요?|(?:알려|보여)(?:줘요?|주세요)|궁금해요?|다시|좀|으로|[은는이가도요엔로에간치]");
 
-    static CoachIntent read(String question, boolean selected, Topic lastTopic, Period lastPeriod) {
+    // ---------------------------------------------------------------- 아는 말로만 이루어진 질문
+    // 회원 비교와 하루 일정은 남는 말이 없을 때만 답한다. 이름, 다른 조건, 겹친 질문을 모르는 채 지나치지 않기 위해서다.
+
+    /** 낱말 뒤의 조사와 어미. 붙여 읽으므로 다음 낱말의 첫 글자("가장", "이름", "중량", "요즘", "지금")는 남긴다. */
+    private static final String TAIL = "(?:(?:중(?!량)|가운데)(?:에서|에|서)?)?(?:이야|이에요|이예요|예요|에요|야|인가요?|인지"
+        + "|(?:이었|였)(?:어요?|나요?|니|지|는지)|이지(?!금)|이[죠니]|일까요?|입니까|에서|에는|에도|에|엔|은|는|이(?!름)|가(?!장|르|진)|을|를|의|도|만|으로|로)?(?:요(?!즘))?";
+    /** 기간이나 요일을 지운 자리(공백)에 남은 말. "이 회원"의 이가 지워지지 않도록 이는 넣지 않는다. */
+    private static final String AFTER_PERIOD = "(?<= )(?:간|동안|기준|기간|치|날)+" + TAIL
+        + "|(?<= )(?:중(?!량)에?|에서|에는|에도|에|엔|은|는|의|도|만|으로|로)요?";
+    private static final String PEOPLE = "(?:(?:회원|사람|고객|수강생)(?:님|분)?들?|(?<=[은한된는인춘])분들?)";
+    private static final String WHO = "(?:(?:누구(?:누구)?|누군|몇명)(?:지(?!금)|죠|니|데|이나)?|누가)";
+    private static final String COMMON = PEOPLE + TAIL + "|" + WHO + TAIL + "|(?:이름|목록|명단|리스트)" + TAIL
+        + "|우리|전체|모든|(?:어떤|담당|나의|저의|내|제)(?=회원|사람|고객|수강생)"
+        + "|있(?:었(?:어요?|나요?|니|는지|던)|어요?|나요?|니|는지|을까요?|습니까|지|는)?"
+        + "|(?:알려|찾아|보여|골라|뽑아|추려|말해|가르쳐|확인해|조회해|정리해)"
+        + "(?:주(?:세요|실래요?|실수있나요?|라|십시오)|줘요?|줄래요?|줄수있(?:어요?|나요?|니)|봐(?:주세요|줘요?|요)?)?"
+        + "|(?:확인|조회|부탁)(?:해요?|드려요|드립니다|합니다)?|궁금(?:해요?|합니다)?"
+        + "|그렇다면|그러면|그럼|그리고|그건|혹시|다시|좀|총|지금|현재|" + AFTER_PERIOD;
+    private static final String HOW = "|어때요?|어땠(?:어요?|나요?)|어떤가요?";
+    private static final String RECENTLY = "|최근(?:에|들어)?|요즘|지난(?= )";
+    /** "정체 없는 회원"은 반대말이라 알지 못하는 말로 남긴다. 사람 뒤에서 묻는 "없어?"만 안다. */
+    private static final String NOBODY = "|(?<=[원람객생분들이은])없(?:어요?|나요?|니|는지)";
+
+    private static final String ATTENDED = "(?:출석|참석|출결)[률율]?";
+    private static final String MOST = "(?:가장(?!최근)|제일|젤)";
+    private static final String LOW = "(?:낮(?:게나온|은지(?!금)|은가요|은|아요?|나요?|습니까|지|니)|저조(?:한|해요?|하지|하니|하나요?)"
+        + "|안좋(?:은|아요?)|나쁜|떨어지(?:는|지|나요?))";
+    private static final String LOWEST = "(?:최저|꼴찌|꼴등|최하위)";
+    private static final String LIFTED = "(?:운동|웨이트|훈련|리프팅)?(?:중량|무게|근력|스트렝스|1rm)(?:운동|훈련)?";
+    private static final String STALLED = "(?:정체(?:기|상태|구간)?(?:에(?:있는|빠진|들어간|접어든)|[가이]?(?:온|있는)"
+        + "|를?겪(?:는|고있는|은)|되(?:는|고있는|어있는|었(?:어요?|나요?))|돼있는|된|됐(?:어요?|나요?|는지|니)|중인|인|한|야|예요|에요)?"
+        + "|(?:플래토|plateau)(?:에빠진|상태인|인|가온)?|제자리(?:걸음)?(?:중인|인|하는)?|멈춘|멈췄(?:어요?|나요?)"
+        + "|그대로(?:인|야|예요)?|안(?:늘고있는|늘어나는|늘어난|늘어요?|느는|오르는|오른)"
+        + "|(?:늘|늘어나|오르)지(?:를|가|는|도)?(?:않(?:는|은|고있는|아요?)|못(?:하는|한)))";
+
+    private static final Pattern LOW_ATTENDANCE_ONLY = Pattern.compile(COMMON + RECENTLY + NOBODY + "|가진"
+        + "|(?:pt|피티|수업|레슨)(?:의|에)?(?=출석|참석|출결|회원|고객|수강생)|" + ATTENDED + TAIL + "|" + MOST + "|" + LOW
+        + "|" + LOWEST + TAIL);
+    private static final Pattern PLATEAU_ONLY =
+        Pattern.compile(COMMON + RECENTLY + NOBODY + "|" + LIFTED + TAIL + "|" + STALLED);
+    /** 비교한 답에 이어 기간만 바꿔 묻는 말. */
+    private static final Pattern AGAIN_ONLY = Pattern.compile(COMMON + RECENTLY + HOW);
+    private static final Pattern DAY_ONLY = Pattern.compile("(?:pt|피티|퍼스널(?:트레이닝)?|레슨|수업|세션|일정|스케[줄쥴]|예약|캘린더"
+        + "|시간표|시간|약속|예정)(?:된|돼있는|되어있는|인)?" + TAIL
+        + "|나의|저의|(?:내|제)(?=pt|피티|레슨|수업|세션|일정|스케|예약|캘린더|시간표)"
+        + "|(?:몇(?:시|개|건|타임)(?:이나|나|부터)?|언제(?:지(?!금)|죠|니)?)" + TAIL
+        + "|없(?:었(?:어요?|나요?|니|는지)|어요?|나요?|니|는지|습니까|지)?"
+        + "|안?잡(?:혔(?:어요?|나요?|니|는지)|혀있(?:어요?|나요?|는지|는)|힌(?:거|게|것)?)" + TAIL
+        + "|어떻게(?:돼요?|되(?:나요?|니|는지|지))|" + COMMON + HOW);
+
+    private static final Pattern IS_ATTENDED = Pattern.compile(ATTENDED);
+    private static final Pattern IS_LOWEST = Pattern.compile(LOWEST + "|" + MOST + ".*" + LOW);
+    private static final Pattern IS_LIFTED = Pattern.compile(LIFTED);
+    private static final Pattern IS_STALLED = Pattern.compile(STALLED);
+    private static final Pattern IS_PEOPLE = Pattern.compile(PEOPLE + "|" + WHO);
+    private static final Pattern IS_VAGUE = Pattern.compile("어때|어떤|어땠");
+
+    /** 출석을 견주어 회원을 찾는 말. 답할 수 없는 비교여도 고른 회원 한 명의 출석으로 답하지 않는다. */
+    private static final Pattern RANKED_PEOPLE = Pattern.compile("(?:(?:낮|높|저조|나쁜|좋은|적은|많은|최저|최고|꼴찌|꼴등|최하위|최상위)"
+        + "[가-힣]{0,2}|" + MOST + "[가-힣]{0,12}[은는한된인던온])(?:회원|사람|고객|수강생|분(?![석류기]))");
+    private static final Pattern EXTREME = Pattern.compile("가장|제일|젤|최저|최고|최하위|최상위|꼴찌|꼴등|낮|높|저조");
+    /** 정체된 회원을 찾는 말. "정체되지 않은 회원"도 회원을 찾는 말이다. */
+    private static final Pattern STALLED_PEOPLE = Pattern.compile(STALLED
+        + "(?:[가-힣]{0,6}?[은는한된인던린])?(?:회원|사람|고객|수강생|분(?![석류기]))");
+
+    /** last 와 lastPeriod 는 앞 답의 context 를 확인한 값이다. 이어 묻는 말이 아니면 쓰지 않는다. */
+    static CoachIntent read(String question, boolean selected, Subject last, When lastPeriod) {
         String text = Normalizer.normalize(question, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
             .replaceAll("\\s+", " ");
-        // 띄어쓰기와 문장부호, 보이지 않는 글자가 달라도 같은 말로 본다.
-        String compact = text.replaceAll("[^\\p{L}\\p{N}]+", "");
+        String compact = compact(text);
 
         boolean named = NAMED.matcher(text).find();
         Who who = ONE.matcher(compact).find() ? Who.ONE
@@ -214,37 +387,122 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, P
             said.add(each);
             rest = each.pattern.matcher(rest).replaceAll(" ");
         }
-        boolean unclearPeriod = said.size() > 1 || OTHER_PERIOD.matcher(rest).find()
-            || said.isEmpty() && WEEKDAY.matcher(rest).find();
-        Period period = said.size() == 1 ? said.iterator().next() : null;
+        boolean unclearPeriod = said.size() > 1 || OTHER_PERIOD.matcher(rest).find();
+        boolean aboutDay = WEEKDAY.matcher(compact).find() || SHORT_DAYS.matcher(text).find();
+        When period = said.size() == 1 ? said.iterator().next() : null;
+        rest = OTHER_PERIOD.matcher(DAY_NAME.matcher(rest).replaceAll(" ")).replaceAll(" ");
 
         Reading reading = classify(concepts, compact, who, selected);
-        boolean continues = lastTopic != null && lastTopic.scope != Scope.NONE;
-        if (continues && concepts.isEmpty() && reading.block() == null && !compact.isEmpty()
-            && CONNECTIVE.matcher(OTHER_PERIOD.matcher(rest).replaceAll(" ")).replaceAll("").isBlank()) {
-            reading = new Reading(List.of(lastTopic), true, null);
-            if (period == null) period = lastPeriod;
-        } else if (continues && period == null && FOLLOW_UP.matcher(compact).matches()) {
-            period = lastPeriod;
+        boolean continues = last instanceof Ranking || last instanceof Topic topic && topic.scope != Scope.NONE;
+        boolean bare = continues && concepts.isEmpty() && reading.block() == null && !compact.isEmpty()
+            && CONNECTIVE.matcher(rest).replaceAll("").isBlank();
+        if (period == null && (bare || continues && FOLLOW_UP.matcher(compact).matches())) period = lastPeriod;
+
+        Ranking ranking = null;
+        boolean compares = !concepts.contains(Concept.GUIDE) && comparesMembers(compact, who, concepts);
+        boolean aboutRanking = compares || bare && last instanceof Ranking;
+        if (aboutRanking) {
+            // 한 회원을 가리키는 말이 섞였으면 전체를 비교해 답하지 않는다.
+            if (!pointsAtOne(text)) {
+                ranking = compares ? ranking(rest) : only(AGAIN_ONLY, rest) ? (Ranking) last : null;
+            }
+            reading = new Reading(List.of(), true, ranking == null ? Block.COMPARE : null);
+            who = Who.EVERYONE;
+            named = false;
+        } else if (bare) {
+            reading = new Reading(List.of((Topic) last), true, null);
+        }
+        // 비교의 기간은 비교끼리만 이어진다. 일정에서 말한 날로 비교하거나, 비교한 기간으로 다른 것을 답하지 않는다.
+        if (said.isEmpty() && aboutRanking != (last instanceof Ranking)) period = null;
+
+        if (aboutDay || period instanceof Day) {
+            boolean clear = only(DAY_ONLY, withoutDayAndPerson(text));
+            // "다음 주 월요일 PT 알려줘"는 그날의 일정이다. "PT 회원"이라고 하면 고른 회원인지 전체인지 알 수 없다.
+            if (aboutDay && clear && concepts.equals(Set.of(Concept.PT)) && !IS_VAGUE.matcher(compact).find()
+                && !(who == Who.UNSAID && compact.contains("회원"))) {
+                reading = new Reading(List.of(Topic.AGENDA), true, null);
+            }
+            boolean agenda = reading.certain() && reading.topics().equals(List.of(Topic.AGENDA));
+            if (aboutDay) {
+                // 요일만 말했으면 앞의 일정에서 말한 주만 이어받는다. 다른 주제의 기간으로 날짜를 만들지 않는다.
+                boolean knownWeek = !said.isEmpty() || last == Topic.AGENDA;
+                period = agenda && clear && knownWeek ? day(compact, period, !said.isEmpty()) : null;
+                unclearPeriod |= period == null;
+            } else if (!agenda || NEXT_PT.matcher(compact).find()) {
+                period = null;
+            } else {
+                unclearPeriod |= !clear;
+            }
         }
 
         List<Topic> topics = reading.topics();
         Block block = reading.block();
         if (!concepts.contains(Concept.GUIDE)) {
             if (CHANGE.matcher(compact).find()) block = Block.CHANGE;
-            else if (block == null && unclearPeriod && !topics.isEmpty()) block = Block.PERIOD;
+            else if (block == null && unclearPeriod && (ranking != null || !topics.isEmpty())) block = Block.PERIOD;
         }
         // 이어받은 다음 주는 지난 기록을 묻는 주제에 쓰지 않는다. 직접 말한 다음 주는 남겨서 답할 수 없다고 알린다.
         if (period == Period.NEXT_WEEK && said.isEmpty() && !topics.stream().allMatch(Topic::future)) period = null;
         if (period == null && topics.equals(List.of(Topic.AGENDA)) && NEXT_PT.matcher(compact).find()) {
             period = Period.THIS_WEEK;
         }
-        return new CoachIntent(topics, reading.certain(), concepts, period, who, named, block);
+        return new CoachIntent(topics, reading.certain(), concepts, period, who, named, block, ranking);
     }
 
     /** 기간을 말하지 않았으면 주제마다 정한 기본값. */
-    Period periodFor(Topic topic) {
-        return period == null || topic.scope == Scope.NONE ? topic.usual : period;
+    When periodFor(Subject subject) {
+        return period == null || subject instanceof Topic topic && topic.scope == Scope.NONE ? subject.usual() : period;
+    }
+
+    /** 되물을 때 권할 수 있는 주제. */
+    List<? extends Subject> subjects() {
+        return ranking == null ? topics : List.of(ranking);
+    }
+
+    /** 띄어쓰기와 문장부호, 보이지 않는 글자가 달라도 같은 말로 본다. */
+    private static String compact(String text) {
+        return text.replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
+    /** 아는 말을 지우면 남는 것이 없는지. */
+    private static boolean only(Pattern known, String text) {
+        return known.matcher(text).replaceAll("").isBlank();
+    }
+
+    /** "출석률이 회원 중"의 이는 조사다. "출석률 이 회원"의 이는 고른 회원을 가리킨다. */
+    private static boolean pointsAtOne(String text) {
+        return ONE.matcher(compact(text.replaceAll("(?<=[가-힣])이 (?=회원)", "가 "))).find();
+    }
+
+    private static boolean comparesMembers(String text, Who who, Set<Concept> has) {
+        boolean everyone = who == Who.EVERYONE;
+        return has.contains(Concept.ATTENDANCE)
+            && (RANKED_PEOPLE.matcher(text).find() || everyone && EXTREME.matcher(text).find())
+            || STALLED_PEOPLE.matcher(text).find() || everyone && has.contains(Concept.PLATEAU);
+    }
+
+    /** 회원 전체에서 찾을 수 있는 비교 하나만 물었을 때 그 주제. text 는 기간을 지운 질문이다. */
+    private static Ranking ranking(String text) {
+        if (!IS_PEOPLE.matcher(text).find()) return null;
+        if (IS_ATTENDED.matcher(text).find() && IS_LOWEST.matcher(text).find() && only(LOW_ATTENDANCE_ONLY, text)) {
+            return Ranking.LOW_ATTENDANCE;
+        }
+        return IS_LIFTED.matcher(text).find() && IS_STALLED.matcher(text).find() && only(PLATEAU_ONLY, text)
+            ? Ranking.ROSTER_PLATEAU : null;
+    }
+
+    /** 누구인지는 이미 읽었으므로 "김하나 회원"처럼 알아본 이름은 지운다. 이름만 부른 말은 알아보지 못해 남는다. */
+    private static String withoutDayAndPerson(String text) {
+        String rest = ONE.matcher(compact(NAMED.matcher(text).replaceAll(" 회원"))).replaceAll("회원");
+        return DAY_NAME.matcher(WEEK.matcher(rest).replaceAll(" ")).replaceAll(" ");
+    }
+
+    /** 요일 하나와 그 주를 모두 알 때만 하루다. 질문에 주가 없으면 period 는 이어 묻는 말일 때만 있는 앞 답의 기간이다. */
+    private static Day day(String text, When period, boolean said) {
+        Set<String> names = DAY_NAME.matcher(text).results().map(name -> name.group(1)).collect(Collectors.toSet());
+        When week = period instanceof Day last ? last.week() : period;
+        if (names.size() != 1 || week != Period.THIS_WEEK && week != Period.NEXT_WEEK) return null;
+        return said && !DAY_OF_WEEK.matcher(text).find() ? null : Day.of(week, names.iterator().next());
     }
 
     private record Reading(List<Topic> topics, boolean certain, Block block) {

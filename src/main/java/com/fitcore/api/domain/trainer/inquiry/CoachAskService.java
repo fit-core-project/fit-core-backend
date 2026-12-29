@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.web.ErrorResponseException;
@@ -16,9 +17,13 @@ import org.springframework.web.ErrorResponseException;
 import com.fitcore.api.domain.trainer.account.AccountAccessException;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.inquiry.CoachAskRequest.Context;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Day;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Period;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Ranking;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Scope;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Subject;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Topic;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.When;
 import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Who;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Row;
 import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Source;
@@ -64,6 +69,19 @@ public class CoachAskService {
     private final CoachHealthTools healthTools;
     private final CoachHelpTools helpTools;
     private final CoachIntentPlanner planner;
+    /** 아래 둘은 없을 수 있다. 없으면 다른 도구로 대신하지 않고 확인할 수 없다고 답한다. */
+    private CoachRankingTools rankingTools;
+    private CoachDayTools dayTools;
+
+    @Autowired(required = false)
+    void setRankingTools(CoachRankingTools rankingTools) {
+        this.rankingTools = rankingTools;
+    }
+
+    @Autowired(required = false)
+    void setDayTools(CoachDayTools dayTools) {
+        this.dayTools = dayTools;
+    }
 
     private enum Mode { LOCAL, AI, GUIDE, CLARIFY }
 
@@ -79,13 +97,17 @@ public class CoachAskService {
         String question = request.question();
         if (question == null || question.isBlank() || question.length() > MAX_QUESTION_LENGTH) throw invalid();
         Context context = request.context();
-        CoachIntent intent = CoachIntent.read(question, linkId != null,
-            context == null ? null : Topic.of(context.topic()), context == null ? null : Period.of(context.period()));
+        Subject last = context == null ? null : Subject.of(context.topic());
+        When lastPeriod = context == null ? null : When.of(context.period());
+        // 우리가 답한 적이 없는 짝은 이어받지 않는다.
+        if (last != null && !last.allows(lastPeriod)) throw invalid();
+        CoachIntent intent = CoachIntent.read(question, linkId != null, last, lastPeriod);
 
         if (intent.block() != null) {
-            List<Topic> alternatives = intent.block().alternatives;
-            return clarify(intent.block().message, alternatives.isEmpty() ? intent.topics() : alternatives);
+            List<Subject> alternatives = intent.block().alternatives;
+            return clarify(intent.block().message, alternatives.isEmpty() ? intent.subjects() : alternatives);
         }
+        if (intent.ranking() != null) return rank(userId, linkId, intent);
         if (intent.topics().isEmpty() || intent.topics().contains(Topic.GUIDE)) {
             CoachAskResponse guide = guide(question, !intent.topics().isEmpty());
             if (!party.equals(enter(userId, linkId, null))) throw notFound();
@@ -115,24 +137,46 @@ public class CoachAskService {
 
     private CoachAskResponse answer(String userId, String linkId, CoachIntent intent, Topic topic) {
         if (needsMember(topic, intent.who(), linkId)) return clarify(NO_MEMBER, List.of(topic));
-        Period period = intent.periodFor(topic);
+        When period = intent.periodFor(topic);
         if (period == Period.NEXT_WEEK && !topic.future()) return clarify(NOT_YET, List.of(topic));
 
         boolean member = topic.scope == Scope.MEMBER
             || topic.scope == Scope.AGENDA && intent.who() != Who.EVERYONE && intent.who() != Who.TRAINER;
         String target = member ? linkId : null;
-        Topic consented = target == null ? null : topic;
+        return read(userId, linkId, target == null ? null : topic, topic, period, intent.certain() ? Mode.LOCAL : Mode.AI,
+            target != null && intent.named() ? SELECTED : "", () -> {
+                if (period instanceof Day) return registered(dayTools).answer(userId, target, period.name());
+                return topic.health && topic != Topic.WORKOUT_DATES
+                    ? healthTools.answer(userId, target, topic.name(), period.name())
+                    : rosterTools.answer(userId, target, topic.name(), period.name());
+            });
+    }
+
+    /** 회원 전체를 비교한다. 고른 회원은 도구에 넘기지 않으며, 회원마다의 동의는 도구가 확인한다. */
+    private CoachAskResponse rank(String userId, String linkId, CoachIntent intent) {
+        Ranking ranking = intent.ranking();
+        When period = intent.periodFor(ranking);
+        if (!ranking.allows(period)) return clarify(NOT_YET, List.of(ranking));
+        return read(userId, linkId, null, ranking, period, Mode.LOCAL, "",
+            () -> registered(rankingTools).answer(userId, ranking.name(), period.name()));
+    }
+
+    private static <T> T registered(T tool) {
+        if (tool == null) throw new IllegalStateException("tool is not registered");
+        return tool;
+    }
+
+    /** consented 는 고른 회원의 기록을 읽을 때만 있다. basis 는 답 앞에 붙이는 기준이다. */
+    private CoachAskResponse read(String userId, String linkId, Topic consented, Subject subject, When period, Mode mode,
+                                  String basis, Supplier<CoachToolResult> tool) {
         Party party = enter(userId, linkId, consented);
-        CoachToolResult result = call(topic.name(), () -> topic.health && topic != Topic.WORKOUT_DATES
-            ? healthTools.answer(userId, target, topic.name(), period.name())
-            : rosterTools.answer(userId, target, topic.name(), period.name()));
+        CoachToolResult result = call(subject.name(), tool);
         // 읽는 사이 끝난 역할, 연결, 동의의 답은 이미 만들었어도 내보내지 않는다.
         if (!party.equals(enter(userId, linkId, consented))) throw notFound();
 
-        Mode mode = intent.certain() ? Mode.LOCAL : Mode.AI;
-        if (result == null) return response(UNAVAILABLE, topic, period, mode, List.of(), List.of(), List.of());
-        return response(target != null && intent.named() ? SELECTED + result.answer() : result.answer(), topic, period,
-            mode, result.sources(), result.rows(), result.suggestions());
+        if (result == null) return response(UNAVAILABLE, subject, period, mode, List.of(), List.of(), List.of());
+        return response(basis + result.answer(), subject, period, mode, result.sources(), result.rows(),
+            result.suggestions());
     }
 
     /** 한 회원을 물었는데 고른 회원이 없거나, 고른 한 회원의 기록으로 답할 수 없는 "누가"를 물은 경우. */
@@ -218,14 +262,14 @@ public class CoachAskService {
     }
 
     /** 되물을 때는 다음 질문에 이어지지 않도록 언제나 UNKNOWN 이다. */
-    private static CoachAskResponse clarify(String message, List<Topic> topics) {
+    private static CoachAskResponse clarify(String message, List<? extends Subject> subjects) {
         return response(message, Topic.UNKNOWN, Topic.UNKNOWN.usual, Mode.CLARIFY, List.of(), List.of(),
-            topics.stream().map(topic -> topic.sample).toList());
+            subjects.stream().map(Subject::sample).toList());
     }
 
-    private static CoachAskResponse response(String answer, Topic topic, Period period, Mode mode, List<Source> sources,
+    private static CoachAskResponse response(String answer, Subject subject, When period, Mode mode, List<Source> sources,
                                              List<Row> rows, List<String> suggestions) {
-        return new CoachAskResponse(answer, topic.name(), period.name(), mode.name(), sources, rows,
+        return new CoachAskResponse(answer, subject.name(), period.name(), mode.name(), sources, rows,
             suggestions.stream().limit(MAX_SUGGESTIONS).toList());
     }
 
