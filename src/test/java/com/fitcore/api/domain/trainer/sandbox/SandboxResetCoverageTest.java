@@ -33,7 +33,9 @@ class SandboxResetCoverageTest {
         "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
         // 사용자를 가리키지 않는 집계와 기준 자료
         "trainer_privacy_ai_daily", "trainer_privacy_ai_contributors", "trainer_privacy_reports",
-        "weight_feedback_weekly", "exercise_tier", "flyway_schema_history");
+        "weight_feedback_weekly", "exercise_tier", "flyway_schema_history", "research_reports",
+        // 합성 계정은 연구에 동의할 수 없어 행이 생기지 않는다(ResearchConsentApiTest)
+        "research_consents");
 
     @Autowired
     private JdbcTemplate jdbc;
