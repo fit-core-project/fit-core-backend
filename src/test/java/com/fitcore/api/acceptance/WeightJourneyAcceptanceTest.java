@@ -357,9 +357,19 @@ class WeightJourneyAcceptanceTest extends TrainerApprovalSupport {
             assertThat(texts(set.required("weightRecommendation").required("reasons"))).contains("TRAINER_LIMIT");
         }
         judge(member, sets(limited, BENCH).get(1).required("weightRecommendation").required("recommendationId").asText(),
-            "ACCEPTED", ",\"actualWeightKg\":50,\"actualReps\":12");
-        assertThat(body(trainer.call(get(memberPath + "/feedback")).andExpect(status().isOk())))
-            .hasSize(1).isEqualTo(read(member, "/feedback"));
+            "ACCEPTED", ",\"actualWeightKg\":50,\"actualReps\":12,\"pain\":true,\"formIssue\":true,"
+                + "\"reason\":\"" + PRIVATE_NOTE + "\",\"stopReason\":\"" + PRIVATE_NOTE + "\"");
+        JsonNode mine = read(member, "/feedback");
+        assertThat(mine.required(0).required("reason").asText()).isEqualTo(PRIVATE_NOTE);
+        JsonNode visible = body(trainer.call(get(memberPath + "/feedback")).andExpect(status().isOk()));
+        assertThat(visible).hasSize(1);
+        assertThat(visible.toString()).doesNotContain(PRIVATE_NOTE);
+        for (String field : List.of("pain", "formIssue", "reason", "stopReason")) {
+            assertThat(visible.required(0).has(field)).isFalse();
+        }
+        for (String field : List.of("recommendationId", "decision", "actualWeightKg", "actualReps")) {
+            assertThat(visible.required(0).required(field)).isEqualTo(mine.required(0).required(field));
+        }
         for (Actor outsider : List.of(otherTrainer, otherMember, owner)) {
             outsider.call(get(memberPath + "/feedback")).andExpect(status().isNotFound());
         }

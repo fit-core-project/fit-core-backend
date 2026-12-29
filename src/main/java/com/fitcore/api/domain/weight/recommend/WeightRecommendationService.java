@@ -174,7 +174,14 @@ public class WeightRecommendationService {
         trainer.requireTrainerRead(memberId);
         List<Map<String, Object>> found = feedback.forMember(memberId);
         trainer.requireTrainerRead(memberId);
-        return found;
+        // 운동 결과만 공유한다. 통증·자세·중단 사유와 자유 메모, 추후 추가되는 필드는 회원에게만 보인다.
+        Set<String> shared = Set.of("recommendationId", "exerciseId", "recommendedWeightKg", "decision",
+            "actualWeightKg", "actualReps", "actualRir", "failed", "setType", "restSeconds", "recordedAt");
+        return found.stream().map(item -> {
+            Map<String, Object> safe = new LinkedHashMap<>(item);
+            safe.keySet().retainAll(shared);
+            return safe;
+        }).toList();
     }
 
     private Facts facts(String exerciseId, String equipmentId, Set<String> painAreas) {
