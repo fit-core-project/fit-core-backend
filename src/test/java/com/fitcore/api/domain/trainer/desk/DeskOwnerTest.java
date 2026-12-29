@@ -74,7 +74,7 @@ class DeskOwnerTest extends DeskTestSupport {
         ok(note(owner, link), 201);
         Login unknownLogin = new Login(owner.userId(), null);
         refused(as(unknownLogin, get(DESK), ""), 403, "DESK_FORBIDDEN");
-        refused(note(unknownLogin, link), 403, "DESK_FORBIDDEN");
+        refused(note(unknownLogin, link), 404, "DESK_NOT_FOUND");
 
         jdbc.update("UPDATE social_accounts SET provider_id = ? WHERE provider_id = ?", uuid(), OWNER_SUBJECT);
         refused(as(owner, get(DESK), ""), 403, "DESK_FORBIDDEN");
