@@ -149,14 +149,15 @@ public class WeightRecommendationService {
             }
             try {
                 Facts facts = facts(block.getExerciseId(), null, painAreas);
+                Map<Prescription, WeightRecommendation> answers = new IdentityHashMap<>();
                 for (Prescription set : working) {
-                    WeightRecommendation answer = decide(facts, new Ask(set.getSetIndex(), set.getTargetReps(),
-                        (double) set.getTargetRir(), readiness, false, false, List.of(), working.size()));
-                    if (answer.weightKg() != null) {
-                        set.setTargetWeightKg(BigDecimal.valueOf(answer.weightKg()));
-                    }
-                    decided.put(set, answer);
+                    answers.put(set, decide(facts, new Ask(set.getSetIndex(), set.getTargetReps(),
+                        (double) set.getTargetRir(), readiness, false, false, List.of(), working.size())));
                 }
+                // 모든 세트를 정한 뒤에만 채운다. 중간에 실패한 운동에 일부 세트만 중량이 남지 않는다.
+                answers.forEach((set, answer) -> set.setTargetWeightKg(
+                    answer.weightKg() == null ? null : BigDecimal.valueOf(answer.weightKg())));
+                decided.putAll(answers);
             } catch (RuntimeException e) {
                 log.warn("event=weight_recommendation_skipped type={}", e.getClass().getSimpleName());
             }
@@ -193,18 +194,18 @@ public class WeightRecommendationService {
         List<WeightEngine.Session> sessions = maps(history, "history").stream()
             .map(WeightRecommendationService::session).toList();
         boolean pain = ask.pain() || condition != null && flag(condition, "pain");
-        Double lastKg = sessions.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
-            .findFirst().orElse(null);
+        Double heaviestKg = sessions.stream().map(WeightRecommendationService::heaviest).filter(Objects::nonNull)
+            .max(Double::compare).orElse(null);
         // 컨디션을 읽지 못하면 통증이 없다는 것도 알 수 없으므로 기록이 없는 것과 같이 다룬다.
         boolean known = condition != null
             && sessions.stream().flatMap(session -> session.sets().stream()).anyMatch(set -> !set.warmup());
 
-        WeightLimits limits = WeightLimits.of(facts.trainer(), lastKg, LocalDate.now(KST));
+        WeightLimits limits = WeightLimits.of(facts.trainer(), heaviestKg, LocalDate.now(KST));
         Integer reps = largest(ask.reps(), whole(facts.trainer(), "maxReps"));
         Double rir = largest(ask.rir(), number(facts.trainer(), "targetRir"));
         WeightEngine.Recommendation answer = ask(facts, ask, sessions, condition, pain, limits, reps);
 
-        String refusal = refusal(facts, ask, answer, pain, known, lastKg, limits.maxKg(), reps, rir);
+        String refusal = refusal(facts, ask, answer, pain, known, heaviestKg, limits.maxKg(), reps, rir);
         boolean blocked = pain || answer != null && "STOP".equals(answer.action());
         Set<String> reasons = new LinkedHashSet<>();
         if (answer != null && answer.reasons() != null) {
@@ -253,11 +254,11 @@ public class WeightRecommendationService {
 
     /** kg 을 주지 않을 이유. 없으면 null 이고 엔진의 답을 그대로 쓴다. */
     private static String refusal(Facts facts, Ask ask, WeightEngine.Recommendation answer, boolean pain,
-                                  boolean known, Double lastKg, Double maxKg, Integer reps, Double rir) {
+                                  boolean known, Double heaviestKg, Double maxKg, Integer reps, Double rir) {
         if (pain) return "PAIN";
         if (facts.painUnchecked()) return "PAIN_UNCHECKED";
         if (!known) return "NO_HISTORY";
-        if (lastKg == null) return "NO_LOAD"; // 맨몸이나 버티는 운동. 기록은 있지만 kg 이 없다.
+        if (heaviestKg == null) return "NO_LOAD"; // 맨몸이나 버티는 운동. 기록은 있지만 kg 이 없다.
         if (ask.today().stream().anyMatch(WeightRecommendationService::failedWithoutReps)) return "FAILED_SET";
         if (answer == null) return "INVALID_INPUT";
         Double kg = answer.targetKg();

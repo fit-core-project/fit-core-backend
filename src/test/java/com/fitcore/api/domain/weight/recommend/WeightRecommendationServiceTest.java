@@ -233,14 +233,36 @@ class WeightRecommendationServiceTest {
         assertThat(request.equipmentId()).isEqualTo("gym-1");
         assertThat(request.availableKg()).containsExactly(55.0, 60.0, 62.5);
         assertThat(request.stepKg()).isNull();
-        // 고정하지 않은 처방 중량도 넘지 않는다.
-        assertThat(request.limits()).isEqualTo(new WeightEngine.Constraints(null, 60.0, null, false, false));
+        assertThat(request.limits()).isEqualTo(new WeightEngine.Constraints(null, 70.0, null, false, false));
         assertThat(request.condition().fatigued()).isTrue();
         assertThat(result.weightKg()).isEqualTo(60.0);
         assertThat(result.confidence()).isEqualTo("MEDIUM");
 
+        answer = answer(72.5, "S", "INCREASE");
+        refused(service.recommend(ask(8, null)), "OVER_LIMIT");
+        // 상한을 따로 정하지 않았으면 고정하지 않은 처방 중량을 넘지 않는다.
+        when(trainer.current("30")).thenReturn(Map.of("weightKg", 60, "fixed", false));
         answer = answer(62.5, "S", "INCREASE");
         refused(service.recommend(ask(8, null)), "OVER_LIMIT");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void trainingAtTheDeloadedWeightDoesNotLowerItAgain() {
+        Map<String, Object> history = history(false);
+        Map<String, Object> older = ((List<Map<String, Object>>) history.get("history")).getFirst();
+        Map<String, Object> deloaded = new HashMap<>(older);
+        deloaded.put("daysAgo", 1);
+        deloaded.put("sets", List.of(Map.of("kg", 54.0, "reps", 8, "warmup", false)));
+        history.put("history", List.of(deloaded, older));
+        when(histories.current("30")).thenReturn(history);
+
+        for (Map<String, Object> prescription : List.<Map<String, Object>>of(Map.of("deloadPercent", 10),
+            Map.of("deloadPercent", 10, "weightKg", 60), Map.of("deloadPercent", 10, "weightKg", 60, "fixed", true))) {
+            when(trainer.current("30")).thenReturn(prescription);
+            service.recommend(ask(8, null));
+        }
+        assertThat(asked).extracting(request -> request.limits().maxKg()).containsExactly(54.0, 54.0, 54.0);
     }
 
     @Test
@@ -402,6 +424,16 @@ class WeightRecommendationServiceTest {
         assertThat(failed.getTargetWeightKg()).isNull();
         assertThat(fine.getTargetWeightKg()).isEqualByComparingTo("62.5");
         assertThat(decided).containsOnlyKeys(fine);
+    }
+
+    @Test
+    void aFailureOnALaterSetLeavesNoPartlyFilledExercise() {
+        when(feedback.record(any())).thenReturn("a").thenThrow(new IllegalStateException("down"));
+        Prescription first = set(1, "working", 70);
+        Prescription second = set(2, "working", 70);
+        assertThat(service.overrideWeights(List.of(block("30", first, second)), "normal", Set.of())).isEmpty();
+        assertThat(first.getTargetWeightKg()).isNull();
+        assertThat(second.getTargetWeightKg()).isNull();
     }
 
     @Test
