@@ -74,7 +74,9 @@ class DietLogEstimateIntegrationTest {
     void parsedEstimateKeepsItsSourceUntilTheMemberEditsIt() throws Exception {
         ai.expect(requestTo("http://ai.test/api/ai/parse-diet")).andRespond(withSuccess("""
             {"items":[{"food_name":"참치김치찌개","amount":300,"unit":"g","kcal":230,"protein_g":18,"carbs_g":9,
-              "fat_g":13,"source":"db_estimate","reference":{"food_name":"김치찌개","kcal":56,"debug":"SECRET"}}]}
+              "fat_g":13,"source":"db_estimate","reference":{"publisher":"synthetic publisher","published":"2026-01-02",
+              "food_id":"D-000123","basis_unit":"100g","other_basis_differs":true,"recipe_known":false,
+              "food_name":"SECRET","debug":"SECRET"}}]}
             """, MediaType.APPLICATION_JSON));
         JsonNode parsed = objectMapper.readTree(mockMvc.perform(post("/api/ai/parse-diet")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"참치김치찌개 300g\"}"))
@@ -82,8 +84,9 @@ class DietLogEstimateIntegrationTest {
             .andReturn().getResponse().getContentAsByteArray()).path("items").get(0);
         ai.verify();
         assertThat(parsed.path("source").asText()).isEqualTo("db_estimate");
-        assertThat(parsed.path("reference"))
-            .isEqualTo(objectMapper.readTree("{\"food_name\":\"김치찌개\",\"kcal\":56}"));
+        assertThat(parsed.path("reference")).isEqualTo(objectMapper.readTree("""
+            {"publisher":"synthetic publisher","published":"2026-01-02","food_id":"D-000123","basis_unit":"100g",
+             "other_basis_differs":true,"recipe_known":false}"""));
 
         // A client that echoes the reference back is accepted, but nothing of it is stored or returned.
         String request = objectMapper.writeValueAsString(new Object[]{Map.of(
@@ -98,8 +101,8 @@ class DietLogEstimateIntegrationTest {
         assertThat(saved.has("reference")).isFalse();
         assertThat(jdbc.queryForMap("SELECT * FROM diet_logs WHERE user_id = ?", userId))
             .containsEntry("source", "db_estimate").containsEntry("kcal", 230)
-            .containsEntry("food_name", "참치김치찌개").doesNotContainKeys("reference", "REFERENCE")
-            .doesNotContainValue("김치찌개");
+            .containsEntry("food_name", "참치김치찌개").doesNotContainKeys("reference", "publisher", "food_id")
+            .doesNotContainValue("synthetic publisher").doesNotContainValue("D-000123").doesNotContainValue("100g");
 
         mockMvc.perform(get("/api/diet-logs/summary").param("date", "2026-12-29"))
             .andExpect(status().isOk())

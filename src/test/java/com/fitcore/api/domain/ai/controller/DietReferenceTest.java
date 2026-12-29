@@ -31,11 +31,12 @@ class DietReferenceTest {
         assertThat(parseDiet(body)).isEqualTo(body);
     }
 
-    @Test
-    void knownReferenceFieldsReachTheClientWithTheirValues() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void allSixContractFieldsReachTheClientUnchanged(boolean otherBasisDiffers) throws Exception {
         String reference = """
-            {"food_name":"김치찌개","unit":"g","source":"db","amount":1,"amount_g":100,"kcal":56.5,"protein_g":4.1,
-             "carbs_g":3,"fat_g":0,"sugar_g":1.2,"fiber_g":0.1,"sodium_mg":300}""";
+            {"publisher":"synthetic publisher","published":"2026-01-02","food_id":"D-000123","basis_unit":"100g",
+             "other_basis_differs":%s,"recipe_known":false}""".formatted(otherBasisDiffers);
 
         assertThat(item(reference).path("reference")).isEqualTo(json.readTree(reference));
     }
@@ -45,48 +46,69 @@ class DietReferenceTest {
         JsonNode body = json.readTree(parseDiet("""
             {"items":[
               {"food_name":"참치김치찌개","source":"db_estimate","amount":1,"unit":"인분","kcal":230.5,"protein_g":18,
-               "carbs_g":9.1,"fat_g":13,"reference":{"food_name":"김치찌개","kcal":56,"prompt":"SECRET",
-               "row":{"user_id":"SECRET"},"candidates":["SECRET"]}},
+               "carbs_g":9.1,"fat_g":13,"reference":{"publisher":"synthetic publisher","recipe_known":false,
+               "food_name":"SECRET","source":"SECRET","unit":"SECRET","kcal":56,"amount_g":100,"Publisher":"SECRET",
+               "foodId":"SECRET","row":{"publisher":"SECRET"},"candidates":["SECRET"]}},
               {"food_name":"밥","source":"db","kcal":300}],
              "status":"success"}"""));
 
         assertThat(body).isEqualTo(json.readTree("""
             {"items":[
               {"food_name":"참치김치찌개","source":"db_estimate","amount":1,"unit":"인분","kcal":230.5,"protein_g":18,
-               "carbs_g":9.1,"fat_g":13,"reference":{"food_name":"김치찌개","kcal":56}},
+               "carbs_g":9.1,"fat_g":13,"reference":{"publisher":"synthetic publisher","recipe_known":false}},
               {"food_name":"밥","source":"db","kcal":300}],
              "status":"success"}"""));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"publisher\":\"p\"}", "{\"published\":\"2026\"}", "{\"food_id\":\"D-1\"}",
+        "{\"basis_unit\":\"100ml\"}", "{\"other_basis_differs\":false}", "{\"recipe_known\":false}"})
+    void omittedFieldsStayOmittedInsteadOfGettingADefault(String reference) throws Exception {
+        assertThat(item(reference).path("reference")).isEqualTo(json.readTree(reference));
+    }
+
     @Test
-    void nullOrBlankKnownFieldsAreOmitted() throws Exception {
-        assertThat(item("{\"food_name\":\"김치찌개\",\"unit\":\" \",\"kcal\":null}").path("reference"))
-            .isEqualTo(json.readTree("{\"food_name\":\"김치찌개\"}"));
+    void nullOrBlankFieldsAreOmitted() throws Exception {
+        assertThat(item("{\"publisher\":\"p\",\"published\":null,\"food_id\":\" \",\"other_basis_differs\":null,"
+            + "\"recipe_known\":null}").path("reference")).isEqualTo(json.readTree("{\"publisher\":\"p\"}"));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"null", "\"SECRET\"", "7", "[]", "[{\"food_name\":\"SECRET\"}]", "{}",
-        "{\"prompt\":\"SECRET\"}", "{\"food_name\":{\"nested\":\"SECRET\"}}", "{\"food_name\":7,\"kcal\":56}",
-        "{\"food_name\":\"김치찌개\",\"kcal\":\"SECRET\"}", "{\"food_name\":\"김치찌개\",\"kcal\":-1}",
-        "{\"food_name\":\"김치찌개\",\"kcal\":1e400}", "{\"food_name\":\"김치찌개\",\"amount_g\":[\"SECRET\"]}"})
+    @ValueSource(strings = {"null", "\"SECRET\"", "7", "[]", "[{\"publisher\":\"SECRET\"}]", "{}",
+        "{\"prompt\":\"SECRET\"}", "{\"publisher\":{\"nested\":\"SECRET\"}}",
+        "{\"publisher\":\"p\",\"published\":2026}", "{\"publisher\":\"p\",\"food_id\":123}",
+        "{\"publisher\":\"p\",\"basis_unit\":[\"SECRET\"]}", "{\"publisher\":\"p\",\"other_basis_differs\":\"SECRET\"}",
+        "{\"publisher\":\"p\",\"other_basis_differs\":0}", "{\"publisher\":\"p\",\"recipe_known\":true}",
+        "{\"publisher\":\"p\",\"recipe_known\":\"false\"}", "{\"publisher\":\"p\",\"recipe_known\":0}"})
     void malformedReferenceIsRemovedWithoutLosingTheParsedFood(String reference) throws Exception {
         assertThat(item(reference)).isEqualTo(json.readTree(
             "{\"food_name\":\"참치김치찌개\",\"source\":\"db_estimate\",\"kcal\":230}"));
     }
 
-    @Test
-    void referenceTextIsBounded() throws Exception {
-        assertThat(item("{\"food_name\":\"" + "a".repeat(255) + "\"}").has("reference")).isTrue();
-        assertThat(item("{\"food_name\":\"" + "a".repeat(256) + "\"}").has("reference")).isFalse();
+    @ParameterizedTest
+    @ValueSource(strings = {"\"source\":\"db\",", "\"source\":\"ai\",", "\"source\":\"manual\",",
+        "\"source\":\"DB_ESTIMATE\",", "\"source\":null,", ""})
+    void onlyEstimatesCarryAReference(String source) throws Exception {
+        assertThat(json.readTree(parseDiet("{\"items\":[{" + source + "\"food_name\":\"rice\","
+            + "\"reference\":{\"publisher\":\"SECRET\",\"recipe_known\":false}}]}")))
+            .isEqualTo(json.readTree("{\"items\":[{" + source + "\"food_name\":\"rice\"}]}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"publisher", "published", "food_id", "basis_unit"})
+    void referenceTextIsBounded(String field) throws Exception {
+        assertThat(item("{\"" + field + "\":\"" + "a".repeat(255) + "\"}").has("reference")).isTrue();
+        assertThat(item("{\"" + field + "\":\"" + "a".repeat(256) + "\"}").has("reference")).isFalse();
     }
 
     @Test
     void escapedOrRepeatedReferenceKeysCannotBypassTheFilter() throws Exception {
-        assertThat(parseDiet("{\"items\":[{\"food_name\":\"rice\",\"\\u0072eference\":{\"prompt\":\"SECRET\"}}]}"))
-            .isEqualTo("{\"items\":[{\"food_name\":\"rice\"}]}");
-        assertThat(json.readTree(parseDiet("{\"items\":[{\"food_name\":\"rice\",\"reference\":{\"kcal\":1},"
-            + "\"reference\":{\"prompt\":\"SECRET\"}}]}")).path("fallback_reason").asText())
-            .isEqualTo("ai_schema_mismatch");
+        assertThat(parseDiet("{\"items\":[{\"food_name\":\"rice\",\"source\":\"db_estimate\","
+            + "\"\\u0072eference\":{\"prompt\":\"SECRET\"}}]}"))
+            .isEqualTo("{\"items\":[{\"food_name\":\"rice\",\"source\":\"db_estimate\"}]}");
+        assertThat(json.readTree(parseDiet("{\"items\":[{\"food_name\":\"rice\",\"source\":\"db_estimate\","
+            + "\"reference\":{\"publisher\":\"p\"},\"reference\":{\"prompt\":\"SECRET\"}}]}"))
+            .path("fallback_reason").asText()).isEqualTo("ai_schema_mismatch");
     }
 
     private JsonNode item(String reference) throws Exception {
