@@ -9,7 +9,7 @@ One optional field is added. Every other field keeps its name and type.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `externalTestReservationUsd` | decimal string, e.g. `"5.00"` | Amount stored in the ledger. **Omitted** when nothing is stored, and always omitted in the grant mode. |
+| `externalTestReservationUsd` | decimal string, e.g. `"5.00"` | Amount stored in the ledger. **Omitted** when nothing is stored, when the settings are unconfirmed or invalid (`cycleId` is `null` and every amount is `"0.00"`), and always in the grant mode. |
 
 - The amount is already inside `externalUsd` and `usedPercent`, and already deducted from `remainingUsd` and from both
   `pools[].remainingUsd`. **Do not subtract it again and do not add it to `externalUsd`.**
