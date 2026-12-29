@@ -283,8 +283,8 @@ public class WeightRecommendationService {
 
     /** 단위가 다른 kg 은 뺀다. 응답에는 단위가 하나뿐이라 60kg 이 한 손 60kg 으로 읽힌다. */
     private static List<Recent> recent(Facts facts) {
-        boolean sameUnit = facts.unit() != null
-            && facts.unit().equals(text(facts.history(), "unit")) && facts.trustsUntraced();
+        boolean sameUnit = facts.unit() == null
+            || facts.unit().equals(text(facts.history(), "unit")) && facts.trustsUntraced();
         String equipmentId = text(facts.equipment(), "id");
         return WeightEvidence.recentOn(maps(facts.history(), "recent"), equipmentId).stream()
             .filter(set -> (facts.unit() != null && equipmentId != null && equipmentId.equals(set.get("equipmentId"))) || sameUnit
