@@ -9,6 +9,8 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import lombok.RequiredArgsConstructor;
 
+import java.io.IOException;
+
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.CacheControl;
@@ -35,6 +37,7 @@ import com.fitcore.api.global.common.response.ErrorResponse;
 public class OwnerSandboxController {
     private final OwnerSandboxService sandbox;
     private final OwnerSandboxEntry entry;
+    private final OwnerSandboxSeedService seeding;
 
     public record ResetRequest(@NotNull @AssertTrue Boolean confirmed) {
     }
@@ -68,6 +71,25 @@ public class OwnerSandboxController {
         Authentication login, HttpServletRequest http, @Valid @RequestBody EnterRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
             entry.enter(login, JwtFilter.bearerToken(http), SandboxPersona.valueOf(request.persona())));
+    }
+
+    @PostMapping("/seed")
+    @Operation(summary = "코치 화면용 가상 자료 넣기",
+        description = "처음 상태의 샌드박스에 한 번만 넣습니다. 이미 넣었으면 아무것도 바꾸지 않습니다. 요청 본문은 받지 않습니다.")
+    public ResponseEntity<OwnerSandboxSeedService.Seeded> seed(Authentication login, HttpServletRequest http)
+        throws IOException {
+        if (hasPayload(http)) {
+            throw SandboxException.seedPayload();
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(seeding.seed(login));
+    }
+
+    /**
+     * 보낸 계정이나 날짜가 쓰였다고 오해하지 않도록 무시하지 않고 거부한다. 길이를 알리지 않은 본문은 비어 있을 수도 있어 읽어
+     * 봐야 안다. 파라미터를 먼저 보면 폼 본문이 거기서 다 읽히므로 나중에 본다.
+     */
+    private static boolean hasPayload(HttpServletRequest http) throws IOException {
+        return http.getContentLengthLong() > 0 || http.getInputStream().read() != -1 || !http.getParameterMap().isEmpty();
     }
 
     @ExceptionHandler(SandboxException.class)

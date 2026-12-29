@@ -23,7 +23,8 @@ class SandboxResetCoverageTest {
     /** 지워지는 표의 FK 로 함께 지워진다. */
     private static final Set<String> CHILDREN = Set.of(
         "trainer_shares", "trainer_privacy_corrections", "trainer_coaching_schedule_days",
-        "weight_feedback", "weight_trainer_prescriptions", "trainer_coach_metric_grants");
+        "weight_feedback", "weight_trainer_prescriptions", "trainer_coach_metric_grants",
+        "trainer_sandbox_coach_fixture");
     /** 초기화가 절대 지우지 않는다. */
     private static final Set<String> KEPT = Set.of(
         // 계정과 로그인, 관리 이력

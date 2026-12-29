@@ -47,6 +47,16 @@ public class SandboxException extends RuntimeException {
             "샌드박스 계정 구성이 맞지 않아 아무것도 바꾸지 않았습니다.");
     }
 
+    static SandboxException seedPayload() {
+        return new SandboxException(HttpStatus.BAD_REQUEST, "SANDBOX_SEED_PAYLOAD", "본문이나 다른 값 없이 요청해 주세요.");
+    }
+
+    /** 무엇이 달랐는지는 서버 로그에만 남긴다. */
+    static SandboxException seedConflict() {
+        return new SandboxException(HttpStatus.CONFLICT, "SANDBOX_SEED_CONFLICT",
+            "샌드박스가 처음 상태와 달라 예시 자료를 넣지 않았습니다. 바뀐 것은 없습니다.");
+    }
+
     static SandboxException busy() {
         return new SandboxException(HttpStatus.CONFLICT, "SANDBOX_BUSY",
             "다른 요청과 겹쳐 처리하지 못했습니다. 다시 시도해 주세요.");

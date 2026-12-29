@@ -531,7 +531,9 @@ class OwnerLinkFlowTest {
             // 가입 동의 기록은 그 계정에 그대로 남는 영수증이라 연결을 막는 계정 데이터로 보지 않는다.
             "signup_agreements.user_id",
             // 로그인만 해도 생긴다. 빈 계정인지와 상관없다.
-            "login_sessions.user_id"));
+            "login_sessions.user_id",
+            // 샌드박스의 합성 트레이너에게만 있고, 이미 확인하는 정원 행의 FK 없이는 존재할 수 없다.
+            "trainer_sandbox_coach_fixture.trainer_id"));
         Class<?> store = Class.forName("com.fitcore.api.domain.trainer.account.OwnerLinkStore");
         @SuppressWarnings("unchecked")
         Map<String, List<String>> checked =
