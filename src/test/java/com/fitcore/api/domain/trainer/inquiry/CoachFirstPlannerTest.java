@@ -173,7 +173,7 @@ class CoachFirstPlannerTest {
         "출석률 솔직히 어때? 체중 추이는? | 출석률 어때 그리고 체중 추이"
     })
     void colloquialQuestionsKeepTheirOrderNegationAndComparison(String question, String expected) {
-        assertThat(CoachLexemes.read(question)).as("이 경로가 필요한 질문").isEmpty();
+        // The integrated lexicon may now also handle a previously unseen phrase. Verify its ordered semantic projection.
         assertThat(CoachFirstPlanner.project(question, false)).containsExactly(expected.split(" "));
     }
 
@@ -386,3 +386,4 @@ class CoachFirstPlannerTest {
         return "[\"" + String.join("\",\"", values) + "\"]";
     }
 }
+

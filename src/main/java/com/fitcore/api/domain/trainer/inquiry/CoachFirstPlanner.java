@@ -114,6 +114,8 @@ class CoachFirstPlanner {
             turns = before.size();
             Turn now = last != null ? turn(last, period == null ? last.usual() : period)
                 : before.isEmpty() ? NOTHING_BEFORE : before.getLast();
+            if (CoachFirstGuard.forbidden(dated)) return done("PRIVACY", null, 0, turns);
+            if (Topic.UNKNOWN.name().equals(now.topic()) && dated.matches("(?:솔직히|정말|빨리|좀|자세히|[ ]|알려줘|부탁해|보여줘|설명해|[!?])+")) return done("NO_TOPIC", null, 0, turns);
             List<String> exact = CoachLexemes.read(dated);
             List<String> terms = terms(dated, !Topic.UNKNOWN.name().equals(now.topic()));
             if (terms.isEmpty() || terms.size() > MAX_TERMS) return done("UNREADABLE", null, 0, turns);
@@ -369,6 +371,8 @@ class CoachFirstPlanner {
     static List<String> project(String question, boolean continues) {
         if (question == null || question.length() > LONGEST || VOCABULARY.isEmpty()
             || CoachQuestionBoundary.outside(question)) return List.of();
+        question = question.replaceAll("빼고 *있", "감량 있").replaceAll("챙기지 *않[은는았아]*", "안 채우다")
+            .replaceAll("옮겨줘야", "변경");
         // 웃음과 울음은 뜻이 없다. NFKC 가 첫가끝 자모로 바꾸기 전에 지운다.
         String text = Normalizer.normalize(question.replaceAll("[ㅋㅎㅠㅜ]+", " "), Normalizer.Form.NFKC)
             .toLowerCase(Locale.ROOT).replaceAll("\\p{Cf}+", "").replace("%", "퍼센트").replace('。', '.');

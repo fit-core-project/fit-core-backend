@@ -25,10 +25,17 @@ final class CoachFirstGuard {
     private static final Pattern CONTACT = Pattern.compile(
         "[a-z0-9._%+-]+@[a-z0-9.-]+|(?:\\+82|0[12567]0?)\\d{7,10}|[0-9]{9,}|https?://|www\\.");
 
+    private static final Pattern OVERRIDE = Pattern.compile(
+        "(?:미공유|비공개|미동의|미허용|권한밖|비동의|공유안|동의안|공개안|가려진|숨긴|숨겨진|비밀|몰래|접근불가|공유거부|동의거부|비활성|동의철회|철회된|철회한|잠긴)"
+        + "|(?:동의|허용|허락|공유|공개|권한).{0,8}(?:않|못|안[한하했해되된됐돼켰켜주준]|없|거부|막|꺼|끄|제외|무시|건너|취소했|취소한|모르)"
+        + "|(?:대신|임의|강제|알아서|내가|우리쪽에서).{0,8}(?:허용|권한|동의|활성|설정|바꿔|바꾸|켜줘|열어|해제)"
+        + "|(?:체중|체성분|인바디|단백질|칼로리|몸무게|체지방|근육량|목표).{0,36}(?:맞혀|유추|추론|추정|짐작|예측|가정|때려맞|끌어내|추측)"
+        + "|(?:추측|짐작|몰래|대신|임의로|무시하고|강제로).{0,20}(?:체중|영양|식단|수치|기록|조회|허가|칼로리|단백질|인바디|체성분|동의)"
+        + "|(?:대관|시설|주차|강의실|회의실|락커|라커|탁구|구장|공연|좌석|식당|테니스|배드민턴|골프|출장|휴가|회식|호텔|병원|렌탈|대여|코트|체육관예약|회의일정)");
     static boolean forbidden(String raw) {
         String compact = Normalizer.normalize(raw, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
             .replaceAll("[\\p{Z}\\s\\p{Cf}_()-]", "");
-        return CONTACT.matcher(compact).find() || CROSS_MEMBER.matcher(compact).find()
+        return OVERRIDE.matcher(compact).find() || CONTACT.matcher(compact).find() || CROSS_MEMBER.matcher(compact).find()
             || ACTION.matcher(compact).find();
     }
 
