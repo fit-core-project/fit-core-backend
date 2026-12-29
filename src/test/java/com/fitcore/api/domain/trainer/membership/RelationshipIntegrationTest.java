@@ -218,7 +218,10 @@ class RelationshipIntegrationTest {
         assertThat(memberships.requireApprovedLink(trainerA, member)).isEqualTo(link);
         assertThat(membership(trainerA).path("linkId").asText()).isEqualTo(link);
         assertThat(body(call(trainerA, get(schedules(link))), 200).at("/schedules/0/scheduleId").asText()).isEqualTo(schedule);
-        assertThat(body(call(member, get(booked(link))), 200).findValuesAsText("date")).containsExactly(nextWeek());
+        // 예약은 기록으로 남지만 되살아나지 않는다.
+        JsonNode appointments = body(call(member, get(booked(link))), 200);
+        assertThat(appointments.findValuesAsText("date")).containsExactly(nextWeek());
+        assertThat(appointments.findValuesAsText("status")).containsExactly("CANCELLED");
         // 공유는 회원이 다시 동의하고 항목을 다시 승인해야 한다.
         assertThat(body(call(trainerA, get(SHARES + "/received/" + link)), 200)).isEmpty();
         assertClosed(call(trainerA, get(comments(link, share))));

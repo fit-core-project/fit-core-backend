@@ -7,10 +7,12 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -22,6 +24,7 @@ import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.trainer.privacy.ConsentWithdrawnEvent;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.AccountAccessEnded;
 import com.fitcore.api.domain.trainer.privacy.PrivacyConsentService.ServiceConsentStarting;
+import com.fitcore.api.domain.trainer.pt.PtLessonCancellation;
 
 /**
  * V20 테이블과 V38 의 일시 중지 SQL. 잠금 순서는 항상 계정(ID 순), 정원, 신청, 연결이다. 코드 행은 계정을 잠근 뒤에만
@@ -63,6 +66,8 @@ class MembershipStore {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final TrainerShareCleanup shareCleanup;
+    /** PT 플래그가 꺼져 있으면 비어 있다. */
+    private final ObjectProvider<PtLessonCancellation> lessonCancellation;
 
     /**
      * status 는 저장된 값이 아니라 계정과 연결까지 본 실제 상태다. transferLinkId 는 이 신청이 승인되면 끝내도 된다고 회원이
@@ -182,28 +187,53 @@ class MembershipStore {
             new MapSqlParameterSource("linkId", linkId), String.class);
     }
 
-    /** lockLink 를 먼저 불러야 한다. active_marker 는 1 로 남는다. */
+    /** lockLink 를 먼저 불러야 하고 now 도 그 뒤의 시각이어야 한다. active_marker 는 1 로 남는다. */
     void pauseLink(String linkId, LocalDateTime now) {
         jdbc.update("UPDATE trainer_links SET paused_at = :now WHERE link_id = :linkId AND active_marker = 1",
             new MapSqlParameterSource("linkId", linkId).addValue("now", now));
+        cancelLessons(linkId);
     }
 
-    /** lockLink 를 먼저 불러야 한다. */
+    /**
+     * lockLink 를 먼저 불러야 한다. PT 를 꺼 둔 동안 중지한 연결에는 예약이 남아 있다. 그 사이 트레이너가 같은 시간에 다른
+     * 예약을 받았을 수 있으므로 되살리지 않고 취소한다.
+     */
     void resumeLink(String linkId) {
+        cancelLessons(linkId);
         jdbc.update("UPDATE trainer_links SET paused_at = NULL WHERE link_id = :linkId AND active_marker = 1",
             new MapSqlParameterSource("linkId", linkId));
     }
 
     /**
-     * 연결과 그 공유를 끝낸다. 그 사이 상대가 먼저 끝냈으면 그대로 둔다. 계정 열은 건드리지 않아야 외래 키 확인으로 예전
-     * 트레이너의 계정을 기다리지 않는다.
+     * 연결과 그 공유, 남은 PT 예약을 끝낸다. 그 사이 상대가 먼저 끝냈으면 끝낸 시각을 바꾸지 않는다. 계정 열은 건드리지
+     * 않아야 외래 키 확인으로 예전 트레이너의 계정을 기다리지 않는다.
      */
-    void endLink(String linkId, LocalDateTime now) {
+    void endLink(String linkId) {
         lockLink(linkId);
         jdbc.update("UPDATE trainer_links SET revoked_at = :now, active_marker = NULL"
                 + " WHERE link_id = :linkId AND active_marker = 1",
-            new MapSqlParameterSource("linkId", linkId).addValue("now", now));
+            new MapSqlParameterSource("linkId", linkId).addValue("now", utcNow()));
         shareCleanup.endLink(linkId);
+        cancelLessons(linkId);
+    }
+
+    /**
+     * 멈춘 연결의 끝나지 않은 PT 예약을 멈춘 트랜잭션에서 함께 취소한다. 연결 행을 잠그고 멈춘 시각을 저장한 뒤에 부른다.
+     *
+     * <p>PtSettlementGate 와 똑같이 저장된 paused_at 과 revoked_at 가운데 이른 쪽을 기준으로 한다. 다른 시각을 쓰면 취소되지도
+     * 정산할 수도 없는 수업이 생긴다. 멈추지 않은 연결이면 아무 일도 하지 않고, 다시 불러도 결과가 같다.
+     */
+    void cancelLessons(String linkId) {
+        lessonCancellation.ifAvailable(lessons -> stoppedAt(linkId)
+            .ifPresent(stoppedAt -> lessons.cancelUnfinished(linkId, stoppedAt.toInstant(ZoneOffset.UTC))));
+    }
+
+    private Optional<LocalDateTime> stoppedAt(String linkId) {
+        return jdbc.query("SELECT paused_at, revoked_at FROM trainer_links WHERE link_id = :linkId",
+                new MapSqlParameterSource("linkId", linkId),
+                (rs, row) -> Stream.of(Optional.ofNullable(rs.getObject("paused_at", LocalDateTime.class)),
+                    Optional.ofNullable(rs.getObject("revoked_at", LocalDateTime.class))))
+            .stream().flatMap(times -> times).flatMap(Optional::stream).min(LocalDateTime::compareTo);
     }
 
     // ---- 참여 코드 ----
@@ -316,17 +346,20 @@ class MembershipStore {
 
     private void closeRelationships(String userId, boolean bothRoles) {
         String party = bothRoles ? "(member_id = :userId OR trainer_id = :userId)" : "member_id = :userId";
-        var args = new MapSqlParameterSource("userId", userId).addValue("now", LocalDateTime.now(ZoneOffset.UTC));
+        var args = new MapSqlParameterSource("userId", userId).addValue("now", utcNow());
         jdbc.update("UPDATE trainer_memberships SET open_marker = NULL, closed_at = :now,"
             + " status = CASE WHEN status = 'ACTIVE' THEN 'RELEASED' ELSE 'CANCELED' END"
             + " WHERE " + party + " AND open_marker = 1", args);
         List<String> links = jdbc.queryForList("SELECT link_id FROM trainer_links"
             + " WHERE " + party + " AND active_marker = 1 ORDER BY link_id FOR UPDATE", args, String.class);
+        // 잠금을 기다리는 동안 끝난 수업은 취소하지 않고 끝난 수업으로 남긴다.
+        args.addValue("now", utcNow());
         jdbc.update("UPDATE trainer_links SET revoked_at = :now, active_marker = NULL"
             + " WHERE " + party + " AND active_marker = 1", args);
         for (String link : links) {
             if (bothRoles) shareCleanup.endLink(link);
             else shareCleanup.withdrawLink(link);
+            cancelLessons(link);
         }
     }
 
@@ -339,6 +372,11 @@ class MembershipStore {
     private List<Row> list(String column, String userId) {
         return jdbc.query(SELECT_ROW + " WHERE " + column + " = :userId ORDER BY m.created_at DESC, m.application_id",
             new MapSqlParameterSource("userId", userId), (rs, row) -> row(rs));
+    }
+
+    /** DATETIME 컬럼은 소수 초를 저장하지 않으므로 초 단위로 맞춘다. */
+    private static LocalDateTime utcNow() {
+        return LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
     }
 
     private static MapSqlParameterSource pair(String trainerId, String memberId) {

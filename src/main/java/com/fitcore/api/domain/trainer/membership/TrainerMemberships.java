@@ -103,6 +103,15 @@ public class TrainerMemberships {
         }
     }
 
+    /**
+     * 연결을 끊은 모듈이 같은 트랜잭션에서 부른다. 끝나지 않은 PT 예약을 취소하며, 끊은 시각은 연결 행을 잠근 뒤에 정하고 DB 에
+     * 이미 저장돼 있어야 한다. 부르는 쪽의 권한은 확인하지 않는다.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelLessons(String linkId) {
+        store.cancelLessons(linkId);
+    }
+
     /** 이 연결이 트레이너의 승인으로 만들어졌고 양쪽 역할·상태·epoch 가 그대로이며 해제되거나 중지되지 않았는지 */
     @Transactional(readOnly = true)
     public boolean approved(String linkId) {

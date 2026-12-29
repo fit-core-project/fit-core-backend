@@ -111,8 +111,8 @@ public class MembershipService {
         }
         memberships.requireSeat(trainerId, maxMembers);
 
+        replaced.forEach(previous -> store.endLink(previous.linkId()));
         LocalDateTime now = utcNow();
-        replaced.forEach(previous -> store.endLink(previous.linkId(), now));
         store.activate(applicationId, openLink(application, now).getId(), now);
         return view(store.find(applicationId).orElseThrow(MembershipService::notFound), trainerId);
     }
@@ -209,10 +209,11 @@ public class MembershipService {
             .flatMap(linkRepository::findForUpdateById)
             .filter(link -> link.getRevokedAt() == null)
             .ifPresent(previous -> {
-                previous.revoke(now);
+                previous.revoke(utcNow());
                 // Hibernate 는 INSERT 를 UPDATE 보다 먼저 보내므로 고유 키를 비우려면 먼저 반영해야 한다.
                 linkRepository.saveAndFlush(previous);
                 shareCleanup.endLink(previous.getId());
+                store.cancelLessons(previous.getId());
             });
         return linkRepository.saveAndFlush(TrainerLinkEntity.builder()
             .trainerId(application.trainerId())

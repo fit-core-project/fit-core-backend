@@ -199,8 +199,10 @@ abstract class EmailAuthTestSupport {
         if (token != null) {
             request.header("Authorization", "Bearer " + token);
         }
+        // 서버는 IP 주소만 받으므로 UUID 의 128비트를 IPv6 주소로 적는다.
+        String address = client.replace("-", "").replaceAll("(.{4})(?!$)", "$1:");
         MockHttpServletResponse response =
-            mockMvc.perform(request.header("X-Forwarded-For", client)).andReturn().getResponse();
+            mockMvc.perform(request.header("X-Forwarded-For", address)).andReturn().getResponse();
         String body = response.getContentAsString();
         return new Reply(response.getStatus(), json.readTree(body.startsWith("{") ? body : "{}"), response);
     }
