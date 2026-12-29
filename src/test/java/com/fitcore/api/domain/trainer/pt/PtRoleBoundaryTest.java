@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
@@ -185,11 +186,16 @@ class PtRoleBoundaryTest {
         apply(change);
         setAccount(change.trainer ? trainerA : memberA, change.trainer ? "TRAINER" : "MEMBER", "ACTIVE");
         assertClosed(linkAA, confirmed, pending);
+        assertUnchanged(confirmed);
+        assertUnchanged(pending);
 
         // 회원 계정이 바뀌면 SERVICE 동의도 끝나서 다시 동의해야 신청할 수 있다. 재동의만으로 예전 연결이 열리지도 않는다.
+        // 재동의는 남아 있던 예전 연결을 끝내므로 그 일정도 이때 취소된다.
         if (!change.trainer) {
             privacy.grant(memberA, ConsentPurpose.SERVICE, ConsentPurpose.SERVICE.version());
             assertClosed(linkAA, confirmed, pending);
+            assertCancelled(confirmed);
+            assertCancelled(pending);
         }
         String fresh = reconnectAfterLeavingTheOtherTrainer();
         assertThat(fresh).isNotEqualTo(linkAA);
@@ -206,8 +212,11 @@ class PtRoleBoundaryTest {
         }
         JsonNode renewed = confirmed(trainerA, memberA, fresh, "10:00", "11:00");
         assertThat(body(list(token(memberA), fresh), 200)).containsExactly(renewed);
-        assertUnchanged(confirmed);
-        assertUnchanged(pending);
+        // 트레이너가 바뀐 경우에는 새 승인이 예전 연결을 끝내며 취소한다. 어느 경우든 한 번만 취소되고 이력은 남는다.
+        assertCancelled(confirmed);
+        assertCancelled(pending);
+        assertThat(appointments(linkAA)).isEqualTo(2);
+        assertUnchanged(renewed);
     }
 
     /** 첫 확인을 통과한 뒤 잠금을 기다리는 사이에 계정이 바뀐 쓰기도 저장되지 않는다. */
@@ -283,10 +292,12 @@ class PtRoleBoundaryTest {
             assertRefused(list(token(party), asMember), 404);
             assertRefused(act(token(party), asMember, attended, "cancel"), 404);
         }
+        assertUnchanged(taught);
         // 회원으로 확정했던 시간도 끝난 연결의 것이라 두 사람 모두 다시 쓸 수 있다.
         body(create(token(trainerA), reconnectAfterLeavingTheOtherTrainer(), "10:00", "11:00"), 201);
         body(create(token(trainerB), linkBB, "10:00", "11:00"), 201);
-        assertUnchanged(taught);
+        // 새 승인이 대신한 예전 연결의 일정만 취소된다. 다른 사람과의 연결에 남은 일정은 그대로다.
+        assertCancelled(taught);
         assertUnchanged(attended);
     }
 
@@ -448,6 +459,20 @@ class PtRoleBoundaryTest {
         assertThat(jdbc.queryForObject("SELECT CONCAT(status, ':', version) FROM trainer_pt_appointments"
             + " WHERE appointment_id = ?", String.class, appointment.path("id").asText()))
             .isEqualTo(appointment.path("status").asText() + ":" + appointment.path("version").asText());
+    }
+
+    /** 연결이 끝나며 자동으로 취소된 일정. 버전은 한 번만 오르고 행, 연결, 시간은 이력으로 그대로 남는다. */
+    private void assertCancelled(JsonNode before) {
+        String row = jdbc.queryForObject("SELECT link_id, appointment_date, start_time, end_time, status, version"
+                + " FROM trainer_pt_appointments WHERE appointment_id = ?",
+            (rs, n) -> String.join(" ", rs.getString("link_id"),
+                rs.getObject("appointment_date", LocalDate.class).toString(),
+                rs.getObject("start_time", LocalTime.class).toString(),
+                rs.getObject("end_time", LocalTime.class).toString(), rs.getString("status"), rs.getString("version")),
+            before.path("id").asText());
+        assertThat(row).isEqualTo(String.join(" ", before.path("linkId").asText(), before.path("date").asText(),
+            before.path("startTime").asText(), before.path("endTime").asText(), "CANCELLED",
+            String.valueOf(before.path("version").asLong() + 1)));
     }
 
     private int appointments(String link) {

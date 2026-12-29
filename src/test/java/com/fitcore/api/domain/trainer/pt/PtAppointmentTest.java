@@ -558,7 +558,10 @@ class PtAppointmentTest {
 
     // ---------------------------------------------------------------- 연결 종료
 
-    /** 철회가 커밋되기 전에 도착해 첫 확인을 통과한 쓰기도 404 로 끝나야 한다. */
+    /**
+     * 철회가 커밋되기 전에 도착해 첫 확인을 통과한 쓰기도 404 로 끝나야 한다. 남은 일정은 철회와 같은 트랜잭션에서 한 번만
+     * 취소되고, 늦은 쓰기는 그 결과를 바꾸지 못한다.
+     */
     @ParameterizedTest
     @EnumSource(Revocation.class)
     void aWriteThatMeetsAnUncommittedRevocationIsRefusedAndChangesNothing(Revocation revocation) throws Exception {
@@ -572,6 +575,7 @@ class PtAppointmentTest {
         try (ExecutorService pool = Executors.newFixedThreadPool(writes.size())) {
             new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
                 revoke(revocation);
+                assertSettledBy(revocation, pending);
                 writes.forEach(write -> late.add(pool.submit(write)));
                 pause();
                 assertThat(late).as("철회가 끝나기 전에 끝난 쓰기가 없어야 한다").noneMatch(Future::isDone);
@@ -581,7 +585,7 @@ class PtAppointmentTest {
             }
         }
         assertThat(appointments(linkAA)).isEqualTo(1);
-        assertThat(stored(pending)).isEqualTo("PENDING:" + pending.path("version").asText());
+        assertSettledBy(revocation, pending);
     }
 
     @ParameterizedTest
@@ -590,8 +594,19 @@ class PtAppointmentTest {
         JsonNode confirmed = body(act(memberA, linkAA, body(create(trainerA, linkAA, day, "10:00", "11:00"), 201),
             "accept"), 200);
         JsonNode pending = body(create(trainerA, linkAA, day, "12:00", "13:00"), 201);
+        JsonNode otherMembers = confirmed(trainerA, memberB, linkAB, "18:00", "19:00");
+        JsonNode otherTrainers = confirmed(trainerB, memberA, linkBA, "08:00", "09:00");
 
         revoke(revocation);
+        assertSettledBy(revocation, confirmed);
+        assertSettledBy(revocation, pending);
+        assertUnchanged(otherMembers);
+        // SERVICE 철회는 회원의 모든 연결을 끝내지만, 해제와 정지는 다른 트레이너와의 일정을 건드리지 않는다.
+        if (revocation == Revocation.SERVICE_WITHDRAWN) {
+            assertCancelled(otherTrainers);
+        } else {
+            assertUnchanged(otherTrainers);
+        }
         assertClosed(linkAA, confirmed, pending, revocation == Revocation.TRAINER_SUSPENDED);
         // 끝난 연결의 일정은 남은 사람의 같은 시간을 막지 않는다.
         if (revocation == Revocation.TRAINER_SUSPENDED) {
@@ -607,9 +622,12 @@ class PtAppointmentTest {
         }
         // 복구나 재동의만으로는 열리지 않는다.
         assertClosed(linkAA, confirmed, pending, false);
+        assertSettledBy(revocation, confirmed);
+        assertSettledBy(revocation, pending);
 
         // 새로 승인받으려면 다른 트레이너와의 연결을 먼저 끝내야 한다.
         signedIn(memberA, () -> linkService.disconnect(linkBA));
+        assertCancelled(otherTrainers);
         String fresh = connect(trainerA, memberA);
         assertThat(fresh).isNotEqualTo(linkAA);
         assertClosed(linkAA, confirmed, pending, false);
@@ -621,8 +639,12 @@ class PtAppointmentTest {
         assertRefused(act(memberA, fresh, pending, "accept"), 404);
         assertRefused(reschedule(trainerA, fresh, pending, day, "14:00", "15:00"), 404);
         body(create(trainerA, fresh, day, "12:00", "13:00"), 201);
-        assertThat(stored(confirmed)).isEqualTo("CONFIRMED:" + confirmed.path("version").asText());
-        assertThat(stored(pending)).isEqualTo("PENDING:" + pending.path("version").asText());
+        // 정지로 닫힌 연결도 새 승인이 대신할 때 끝나므로, 이제는 어느 경우든 한 번만 취소된 이력으로 남는다.
+        assertCancelled(confirmed);
+        assertCancelled(pending);
+        assertThat(appointments(linkAA)).isEqualTo(2);
+        assertUnchanged(otherMembers);
+        assertCancelled(otherTrainers);
     }
 
     @Test
@@ -695,6 +717,29 @@ class PtAppointmentTest {
     private void assertUnchanged(JsonNode appointment) {
         assertThat(stored(appointment))
             .isEqualTo(appointment.path("status").asText() + ":" + appointment.path("version").asText());
+    }
+
+    /** 연결이 끝나며 자동으로 취소된 일정. 버전은 한 번만 오르고 행, 연결, 시간은 이력으로 그대로 남는다. */
+    private void assertCancelled(JsonNode before) {
+        String row = jdbc.queryForObject("SELECT link_id, appointment_date, start_time, end_time, status, version"
+                + " FROM trainer_pt_appointments WHERE appointment_id = ?",
+            (rs, n) -> String.join(" ", rs.getString("link_id"),
+                rs.getObject("appointment_date", LocalDate.class).toString(),
+                rs.getObject("start_time", LocalTime.class).toString(),
+                rs.getObject("end_time", LocalTime.class).toString(), rs.getString("status"), rs.getString("version")),
+            before.path("id").asText());
+        assertThat(row).isEqualTo(String.join(" ", before.path("linkId").asText(), before.path("date").asText(),
+            before.path("startTime").asText(), before.path("endTime").asText(), "CANCELLED",
+            String.valueOf(before.path("version").asLong() + 1)));
+    }
+
+    /** 해제와 철회는 연결을 끝내며 남은 일정을 취소한다. 여기의 정지는 계정 행만 바꾸므로 연결도 일정도 아직 그대로다. */
+    private void assertSettledBy(Revocation revocation, JsonNode before) {
+        if (revocation == Revocation.TRAINER_SUSPENDED) {
+            assertUnchanged(before);
+        } else {
+            assertCancelled(before);
+        }
     }
 
     /** 수업 기록 연동(V25)이 행을 잠그고 확인할 조건. 연동은 다른 담당의 몫이라 여기서는 SQL 로만 흉내 낸다. */

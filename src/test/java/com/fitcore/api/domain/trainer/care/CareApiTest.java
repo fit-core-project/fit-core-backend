@@ -727,11 +727,13 @@ class CareApiTest {
     @Test
     void thePreviousSetsComeOnlyFromRecordsStillShared() throws Exception {
         String previous = shareWorkout(first, "2026-10-01", set(1, BENCH, "working", "61", 5));
-        shareWorkout(first, "2026-12-29", set(1, BENCH, "working", "72.5", 5));
+        String latest = shareWorkout(first, "2026-12-29", set(1, BENCH, "working", "72.5", 5));
         assertThat(detail(first, 7).path("workouts").path(0).path("exercises").path(0).path("previousDate").asText())
             .isEqualTo("2026-10-01");
         shares.revoke(first.member(), previous);
-        assertThat(detail(first, 90).toString()).contains("UNKNOWN").doesNotContain("2026-10-01", "61", "EXACT");
+        // 남아 있어야 하는 두 ID 는 임의의 UUID 라 "61" 이 우연히 들어갈 수 있다. 그 둘만 가리고 나머지는 모두 본다.
+        String answer = detail(first, 90).toString().replace(first.link(), "link").replace(latest, "latest");
+        assertThat(answer).contains("UNKNOWN").doesNotContain("2026-10-01", "61", "EXACT", previous);
     }
 
     // ---------------------------------------------------------------- PT

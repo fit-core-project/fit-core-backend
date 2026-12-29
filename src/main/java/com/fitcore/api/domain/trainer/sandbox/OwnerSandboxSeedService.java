@@ -113,7 +113,7 @@ public class OwnerSandboxSeedService {
 
         CoachFixture data = requireUntouched(ownerId, trainerId, personas);
         data.members().stream().filter(CoachFixture.Member::shared).forEach(this::share);
-        pt.seed(data);
+        seedPt(data);
         workouts.seed(data);
         nutrition.seed(data);
 
@@ -121,6 +121,18 @@ public class OwnerSandboxSeedService {
         store.mark(trainerId, created, LocalDateTime.now(clock.withZone(ZoneOffset.UTC)).truncatedTo(ChronoUnit.SECONDS));
         log.info("event=owner_sandbox_seeded version={}", VERSION);
         return Seeded.of(Outcome.CREATED, created);
+    }
+
+    /** 기준일을 정한 뒤 KST 자정을 넘기면 PT 자료가 거절한다. 모두 되돌아가고 다시 하면 되므로 서버 오류로 알리지 않는다. */
+    private void seedPt(CoachFixture data) {
+        try {
+            pt.seed(data);
+        } catch (IllegalStateException e) {
+            if (LocalDate.now(clock).equals(data.baseDate())) {
+                throw e;
+            }
+            throw SandboxException.busy();
+        }
     }
 
     /** 트레이너 하나와 회원 열 명이 빠짐도 남음도 없이 있고 모두 쓸 수 있는 계정이어야 한다. */

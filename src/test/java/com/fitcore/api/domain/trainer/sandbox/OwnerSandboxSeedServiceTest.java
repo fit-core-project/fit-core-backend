@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -158,6 +159,30 @@ class OwnerSandboxSeedServiceTest {
         verify(store, never()).mark(any(), any(), any());
     }
 
+    /** 기준일을 정한 뒤 KST 자정을 넘긴 요청도 500 이 아니라 SANDBOX_BUSY 가 되어야 한다. */
+    @Test
+    void crossingMidnightInKoreaIsARetryableConflict() {
+        at(service, "2026-12-29T14:59:59Z");
+        doAnswer(call -> {
+            at(service, "2026-12-29T15:00:00Z");
+            throw new IllegalStateException("The base date is not today.");
+        }).when(pt).seed(any());
+        assertThatThrownBy(() -> service.seed(login)).isInstanceOf(SandboxException.class)
+            .hasFieldOrPropertyWithValue("code", "SANDBOX_BUSY");
+        verifyNoInteractions(workouts, nutrition);
+        verify(store, never()).mark(any(), any(), any());
+    }
+
+    /** 날짜가 그대로면 다시 해도 같은 오류다. 재시도하라고 알리지 않는다. */
+    @Test
+    void aPtRefusalOnTheSameDayIsNotRetryable() {
+        doThrow(new IllegalStateException("Open links are required.")).when(pt).seed(any());
+        assertThatThrownBy(() -> service.seed(login)).isInstanceOf(IllegalStateException.class)
+            .hasMessage("Open links are required.");
+        verifyNoInteractions(workouts, nutrition);
+        verify(store, never()).mark(any(), any(), any());
+    }
+
     /** 중간 서버는 빈 요청도 길이 없이(chunked) 넘길 수 있다. 실제로 한 글자라도 있을 때만 본문이다. */
     @Test
     void aBodyWithoutADeclaredLengthIsRefusedOnlyWhenItHasContent() throws Exception {
@@ -196,8 +221,11 @@ class OwnerSandboxSeedServiceTest {
     private OwnerSandboxSeedService service(boolean sharingEnabled) {
         var created = new OwnerSandboxSeedService(
             sandbox, owners, store, links, consents, shares, pt, workouts, nutrition, sharingEnabled);
-        ReflectionTestUtils.setField(created, "clock",
-            Clock.fixed(Instant.parse("2026-12-29T15:30:00Z"), ZoneId.of("Asia/Seoul")));
+        at(created, "2026-12-29T15:30:00Z");
         return created;
+    }
+
+    private static void at(OwnerSandboxSeedService target, String instant) {
+        ReflectionTestUtils.setField(target, "clock", Clock.fixed(Instant.parse(instant), ZoneId.of("Asia/Seoul")));
     }
 }
