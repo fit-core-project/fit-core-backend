@@ -255,7 +255,8 @@ class PaidAiPreflightTest {
             .andExpect(jsonPath("$.status").value(503))
             .andExpect(jsonPath("$.error").value("SERVICE_UNAVAILABLE"))
             .andExpect(jsonPath("$.code").value("AI_NOT_READY"))
-            .andExpect(jsonPath("$.message").isNotEmpty());
+            .andExpect(jsonPath("$.message").isNotEmpty())
+            .andExpect(jsonPath("$.length()").value(5)); // contract.md 의 다섯 칸이 전부다. 이유나 주소를 덧붙이지 않는다.
 
         assertThat(lines()).containsExactly(ASK);
         assertNothingWasSpentOrRecorded();
