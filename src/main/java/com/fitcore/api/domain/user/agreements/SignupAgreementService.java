@@ -20,13 +20,13 @@ import com.fitcore.api.global.error.exception.BusinessException;
 
 /**
  * 이용약관·개인정보 처리방침 동의 기록. accept 를 부를 때만 기록하며 로그인이나 조회로는 만들지 않는다.
- * 역할은 보지 않고, 실제 소셜 로그인으로 들어온 활성 사용자인지만 매번 DB 에서 확인한다.
+ * 역할은 보지 않고, 실제 계정 로그인으로 들어온 활성 사용자인지만 매번 DB 에서 확인한다.
  */
 @Service
 @RequiredArgsConstructor
 public class SignupAgreementService {
-    static final String TERMS_VERSION = "2026-12-29.1";
-    static final String PRIVACY_VERSION = "2026-12-29.1";
+    static final String TERMS_VERSION = "2026-12-30.1";
+    static final String PRIVACY_VERSION = "2026-12-30.1";
 
     private static final String SELECT_STATUS =
         "SELECT status FROM user_profiles WHERE user_id = ? AND is_deleted = 0";
