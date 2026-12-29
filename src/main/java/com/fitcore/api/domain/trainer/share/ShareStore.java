@@ -104,10 +104,17 @@ class ShareStore {
     }
 
     boolean withdraw(String memberId, String linkId, LocalDateTime now) {
+        // Serialize with optional grant writes on the same member. A successful
+        // "stop sharing with this trainer" must cover that link's optional data too.
+        lockSensitiveConsent(memberId);
         List<String> owned = jdbc.queryForList("SELECT consent_id FROM trainer_share_consents"
                 + " WHERE active_link_id = :linkId AND member_id = :memberId FOR UPDATE",
             new MapSqlParameterSource("memberId", memberId).addValue("linkId", linkId), String.class);
         owned.forEach(id -> endConsent(id, EndReason.WITHDRAWN, now));
+        if (!owned.isEmpty()) {
+            jdbc.update("DELETE FROM trainer_coach_metric_grants WHERE link_id = :linkId",
+                new MapSqlParameterSource("linkId", linkId));
+        }
         return !owned.isEmpty();
     }
 
@@ -206,6 +213,7 @@ class ShareStore {
         jdbc.update("DELETE FROM trainer_coaching_comments WHERE link_id = :linkId", params);
         jdbc.update("DELETE FROM trainer_coaching_schedules WHERE link_id = :linkId", params);
         jdbc.update("DELETE FROM trainer_coaching_notices WHERE link_id = :linkId", params);
+        jdbc.update("DELETE FROM trainer_coach_metric_grants WHERE link_id = :linkId", params);
     }
 
     int endExpired(LocalDateTime now) {

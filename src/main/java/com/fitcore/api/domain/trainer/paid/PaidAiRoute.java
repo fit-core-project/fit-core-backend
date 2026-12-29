@@ -19,6 +19,11 @@ public enum PaidAiRoute {
     PARSE_LOG("/parse-log", PaidAiFeature.WORKOUT, PaidAiFeature.WORKOUT, PaidAiFeature.DIET),
     PARSE_DIET("/parse-diet", PaidAiFeature.DIET, PaidAiFeature.DIET),
     SUPPLEMENT_CHAT("/supplement-chat", PaidAiFeature.SUPPLEMENT, PaidAiFeature.SUPPLEMENT),
+    /**
+     * 트레이너 도우미의 도구 선택. 정해진 영어 낱말만 보낸다. 원장과 비공개 확인 창구가 아는 기능은 넷뿐이라 가장 작은
+     * WORKOUT 의 횟수와 금액을 쓴다.
+     */
+    COACH_PLAN("/coach-plan", PaidAiFeature.WORKOUT, PaidAiFeature.WORKOUT),
     /** AI 서버 안에서 처리하고 외부 모델을 부르지 않는다. 횟수만 센다. */
     STT("/stt", null, PaidAiFeature.WORKOUT);
 

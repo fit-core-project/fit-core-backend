@@ -137,6 +137,9 @@ class CoachGuideTest {
         GET /api/trainer/help/guides
         POST /api/trainer/help/search
         POST /api/trainer/help/links/{linkId}/insights
+        POST /api/trainer/help/ask
+        GET /api/trainer/help/sharing/{linkId}
+        PUT /api/trainer/help/sharing/{linkId}
         GET /api/trainer/pt/links/{linkId}/appointments
         POST /api/trainer/pt/links/{linkId}/appointments
         POST /api/trainer/pt/links/{linkId}/appointments/{id}/reschedule
@@ -184,7 +187,7 @@ class CoachGuideTest {
         // /api/trainer/pt 로 뭉뚱그리면 수업 관리 API 가 일정 안내에 가려진다.
         entry(CoachFeature.PT_CALENDAR, List.of("/api/trainer/pt/links/{linkId}/appointments")),
         entry(CoachFeature.PT_SESSIONS, List.of("/api/trainer/pt/links/{linkId}/sessions")),
-        entry(CoachFeature.HELPER, List.of(GUIDES, SEARCH)),
+        entry(CoachFeature.HELPER, List.of(GUIDES, SEARCH, "/api/trainer/help/ask")),
         entry(CoachFeature.HELPER_SHARED_RECORDS, List.of(INSIGHTS)),
         entry(CoachFeature.HELPER_PT_SCHEDULE, List.of(INSIGHTS)),
         entry(CoachFeature.HELPER_PT_SESSIONS, List.of("/api/trainer/pt/links/{linkId}/sessions/summary")),
@@ -193,8 +196,9 @@ class CoachGuideTest {
         entry(CoachFeature.AI_USAGE, List.of("/api/trainer/ai-budget")),
         entry(CoachFeature.TRAINER_APPLICATION, List.of("/api/trainer-applications", "/api/trainer/me")));
 
-    /** 관리자 집계. */
-    private static final List<String> NOT_GUIDED_APIS = List.of("/api/trainer/privacy/reports");
+    /** 관리자 집계와, 아직 단추가 있는 화면이 없는 회원 설정. 화면이 생기면 안내를 쓰고 여기서 뺀다. */
+    private static final List<String> NOT_GUIDED_APIS = List.of("/api/trainer/privacy/reports",
+        "/api/trainer/help/sharing");
 
     /** 서버가 회원 역할만 받는 기능. */
     private static final Set<CoachFeature> MEMBER_ONLY = EnumSet.of(CoachFeature.CHECK_IN, CoachFeature.CONSENT,
