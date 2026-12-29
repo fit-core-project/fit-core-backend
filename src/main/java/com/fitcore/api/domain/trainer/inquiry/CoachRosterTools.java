@@ -412,7 +412,10 @@ public class CoachRosterTools {
         Shared first = shared(question, linkIds, window);
         Set<String> attended = first == null ? null : attended(question, linkIds, window);
         Shared again = attended == null ? null : shared(question, linkIds, window);
-        if (again == null) return unavailable(question, "지금은 회원의 활동을 확인할 수 없어요.", SHARES, CALENDAR);
+        // PT 기능이 꺼져 있으면 PT 는 읽지 않았으므로 근거나 출처로 말하지 않는다.
+        boolean lessonsRead = calendar.getIfAvailable() != null;
+        Source[] sources = lessonsRead ? new Source[] {SHARES, CALENDAR} : new Source[] {SHARES};
+        if (again == null) return unavailable(question, "지금은 회원의 활동을 확인할 수 없어요.", sources);
 
         Set<String> active = new HashSet<>(attended);
         first.workouts().forEach(workout -> active.add(workout.linkId()));
@@ -430,10 +433,11 @@ public class CoachRosterTools {
             rows.add(new Row(member.partnerAlias(), "공유한 활동 없음"
                 + (connected.isAfter(window.from()) ? " · " + connected + " 신청" : "")));
         });
-        return result(question, window.label() + " 공유한 완료 운동과 PT 출석이 모두 없는 회원은 " + listed.size() + "명이에요."
-            + SHARED_ONLY + " 운동을 하지 않았다는 뜻은 아니에요."
+        return result(question, window.label() + (lessonsRead
+            ? " 공유한 완료 운동과 끝난 확정 PT(불참 기록 제외)가 모두 없는 회원은 " : " 공유한 완료 운동이 없는 회원은 ")
+            + listed.size() + "명이에요." + SHARED_ONLY + " 운동을 하지 않았다는 뜻은 아니에요."
             + (unknown > 0 ? " 기록을 공유하지 않아 확인할 수 없는 회원 " + unknown + "명은 넣지 않았어요." : "")
-            + capped(listed.size()), rows, SHARES, CALENDAR);
+            + capped(listed.size()), rows, sources);
     }
 
     // ---------------------------------------------------------------- 읽기. 연결 ID 는 모두 위에서 확인한 것이다.
@@ -491,6 +495,8 @@ public class CoachRosterTools {
      *
      * <p>TrainerShareService 는 회원마다 여러 번 읽고 끝난 공유를 정리하며 쓰기도 해서, 같은 조건을 모아 읽기만 한다. 원본 해시는
      * 비교하지 않는다. 운동 기록은 수정할 수 없고, 삭제하면 같은 트랜잭션에서 공유가 끝난다. 내보내는 것도 날짜뿐이다.
+     * <br>해시에는 카탈로그의 운동 이름도 들어간다. 관리자가 이름을 바꾸면 공유 화면에서는 그 공유가 끝나지만, 누가 조회하거나
+     * 정리 작업이 닫을 때까지 여기서는 그 날짜를 센다.
      * <br>V1·V16·V17 은 콜레이션이 다를 수 있어 SQL 로 조인하지 않는다.
      */
     private Shared shared(Question question, Set<String> linkIds, Window window) {

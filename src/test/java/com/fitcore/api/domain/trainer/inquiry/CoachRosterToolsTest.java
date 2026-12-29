@@ -389,6 +389,26 @@ class CoachRosterToolsTest {
         assertThat(answer.toString()).doesNotContain("비공유회원", "운동한회원", "PT한회원");
     }
 
+    /** 읽지 않은 PT 를 근거로 말하지 않는다. 끝난 수업이 있어도 PT 기능이 꺼져 있으면 판단에 쓰지 않는다. */
+    @Test
+    void inactiveDoesNotClaimPtEvidenceWhilePtIsOff() {
+        grantSharing(member, link);
+        lesson(link, LocalDate.of(2026, 12, 29), "10:00", "11:00", "CONFIRMED");
+        CoachRosterTools withoutPt = new CoachRosterTools(securityUtils, access, links, consent, memberships,
+            provider(PtAppointmentService.class), provider(PtSessionService.class), named, true);
+        ReflectionTestUtils.setField(withoutPt, "clock", clock("2026-12-30T12:00"));
+
+        CoachToolResult off = withoutPt.answer(trainer, null, "INACTIVE", "LAST_14_DAYS");
+        assertThat(names(off)).containsExactly("김하나");
+        assertThat(off.answer()).contains("공유한 완료 운동이 없는 회원은 1명").doesNotContain("PT");
+        assertThat(off.sources()).extracting(Source::path).containsExactly("/trainer/shares");
+
+        CoachToolResult on = ask(null, "INACTIVE", "LAST_14_DAYS");
+        assertThat(names(on)).isEmpty();
+        assertThat(on.answer()).contains("끝난 확정 PT(불참 기록 제외)");
+        assertThat(on.sources()).extracting(Source::path).containsExactly("/trainer/shares", "/pt-calendar");
+    }
+
     // ---------------------------------------------------------------- 권한
 
     @Test
