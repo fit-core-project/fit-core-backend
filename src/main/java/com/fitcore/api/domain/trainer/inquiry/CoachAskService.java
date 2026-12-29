@@ -1,0 +1,241 @@
+package com.fitcore.api.domain.trainer.inquiry;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.List;
+import java.util.OptionalLong;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Service;
+import org.springframework.web.ErrorResponseException;
+
+import com.fitcore.api.domain.trainer.account.AccountAccessException;
+import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.inquiry.CoachAskRequest.Context;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Period;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Scope;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Topic;
+import com.fitcore.api.domain.trainer.inquiry.CoachIntent.Who;
+import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Row;
+import com.fitcore.api.domain.trainer.inquiry.CoachToolResult.Source;
+import com.fitcore.api.domain.trainer.link.TrainerLinks;
+import com.fitcore.api.domain.trainer.privacy.TrainerConsent;
+import com.fitcore.api.global.auth.SandboxPrincipal;
+import com.fitcore.api.global.auth.jwt.JwtFilter;
+import com.fitcore.api.global.error.ErrorCode;
+import com.fitcore.api.global.error.exception.BusinessException;
+
+/**
+ * 트레이너의 자유 질문을 정해진 조회 하나로 잇는다. 뜻은 먼저 CoachIntent 가 서버 안에서 정하고, 하나로 정하지 못했을 때만
+ * 정해진 영어 낱말과 후보 이름을 모델에 보낸다. 질문 원문, 이름, 식별자는 보내지도 저장하지도 기록하지도 않는다.
+ *
+ * <p>역할·연결·동의를 읽기 전과 답하기 직전에 모두 확인하고, 도구들도 부를 때마다 스스로 다시 확인한다.
+ * <br>트랜잭션을 열지 않는다. MariaDB 의 REPEATABLE READ 로 묶이면 뒤의 확인이 방금 커밋된 철회를 보지 못한다.
+ */
+@Slf4j
+@Service
+@ConditionalOnProperty(prefix = "fit.trainer", name = {"enabled", "help.enabled"}, havingValue = "true")
+@RequiredArgsConstructor
+public class CoachAskService {
+    static final int MAX_QUESTION_LENGTH = 300;
+    private static final int MAX_SUGGESTIONS = 3;
+
+    /** 소문자 UUID. 대소문자만 다른 값이 DB 에서 같은 연결로 잡히지 않게 한다. */
+    private static final String ID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+    private static final Pattern ANY_ID = Pattern.compile(ID, Pattern.CASE_INSENSITIVE);
+    /** 앱 안의 화면 주소만. 바깥 주소나 "//host" 는 통과하지 못한다. */
+    private static final Pattern APP_PATH = Pattern.compile("/(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)?"
+        + "(?:\\?[A-Za-z0-9_=&-]+)?(?:#[A-Za-z0-9_-]+)?");
+
+    private static final String UNAVAILABLE = "지금은 기록을 확인할 수 없어 답하지 않았어요. 해당 화면에서 직접 확인해 주세요.";
+    private static final String UNKNOWN = "무엇을 물어보셨는지 알지 못했어요. PT, 일정, 출석, 운동, 식단, 체중 가운데 하나로 물어봐 주세요.";
+    private static final String AMBIGUOUS = "여러 가지로 볼 수 있는 질문이에요. 아래에서 하나를 골라 물어봐 주세요.";
+    private static final String NO_MEMBER = "회원을 한 명 먼저 선택한 뒤 다시 물어봐 주세요.";
+    private static final String NOT_YET = "아직 오지 않은 기간이라 기록이 없어요. 지난 기간으로 물어봐 주세요.";
+    private static final String SELECTED = "지금 선택한 회원 기준이에요. ";
+
+    private final TrainerAccess access;
+    private final TrainerLinks links;
+    private final TrainerConsent consent;
+    private final CoachRosterTools rosterTools;
+    private final CoachHealthTools healthTools;
+    private final CoachHelpTools helpTools;
+    private final CoachIntentPlanner planner;
+
+    private enum Mode { LOCAL, AI, GUIDE, CLARIFY }
+
+    /** 확인할 때의 상대와 권한·동의 세대. 끊겼다가 바로 이어져도 세대가 달라 같지 않다. */
+    private record Party(String memberId, long trainerEpoch, long memberEpoch, OptionalLong sensitiveEpoch) {
+    }
+
+    public CoachAskResponse ask(String userId, CoachAskRequest request) {
+        if (SandboxPrincipal.active() || JwtFilter.DEMO_USER_ID.equals(userId)) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
+        String linkId = request.linkId();
+        // 연결이 필요 없는 질문이어도 남의 연결이나 끝난 연결을 보내면 거절한다.
+        Party party = enter(userId, linkId, null);
+        String question = request.question();
+        if (question == null || question.isBlank() || question.length() > MAX_QUESTION_LENGTH) throw invalid();
+        Context context = request.context();
+        CoachIntent intent = CoachIntent.read(question, linkId != null,
+            context == null ? null : Topic.of(context.topic()), context == null ? null : Period.of(context.period()));
+
+        if (intent.block() != null) {
+            List<Topic> alternatives = intent.block().alternatives;
+            return clarify(intent.block().message, alternatives.isEmpty() ? intent.topics() : alternatives);
+        }
+        if (intent.topics().isEmpty() || intent.topics().contains(Topic.GUIDE)) {
+            CoachAskResponse guide = guide(question, !intent.topics().isEmpty());
+            if (!party.equals(enter(userId, linkId, null))) throw notFound();
+            return guide;
+        }
+        // 무엇을 골라도 회원을 먼저 정해야 하면 모델을 부르지 않는다.
+        if (intent.topics().stream().allMatch(topic -> needsMember(topic, intent.who(), linkId))) {
+            return clarify(NO_MEMBER, intent.topics());
+        }
+        Topic topic = intent.certain() ? intent.topics().getFirst() : plan(intent);
+        if (topic == null) return clarify(AMBIGUOUS, intent.topics());
+        return answer(userId, linkId, intent, topic);
+    }
+
+    /** 모델의 답은 우리가 보낸 후보 가운데 하나와 글자 그대로 같을 때만 쓴다. */
+    private Topic plan(CoachIntent intent) {
+        try {
+            String selected = planner.select(intent.concepts().stream().map(Enum::name).toList(),
+                intent.topics().stream().map(Enum::name).toList());
+            return intent.topics().stream().filter(topic -> topic.name().equals(selected)).findFirst().orElse(null);
+        } catch (RuntimeException e) {
+            // 한도 초과나 연결 실패여도 되물으면 된다. 원인 메시지는 남기지 않는다.
+            log.warn("event=coach_planner_failed type={}", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private CoachAskResponse answer(String userId, String linkId, CoachIntent intent, Topic topic) {
+        if (needsMember(topic, intent.who(), linkId)) return clarify(NO_MEMBER, List.of(topic));
+        Period period = intent.periodFor(topic);
+        if (period == Period.NEXT_WEEK && !topic.future()) return clarify(NOT_YET, List.of(topic));
+
+        boolean member = topic.scope == Scope.MEMBER
+            || topic.scope == Scope.AGENDA && intent.who() != Who.EVERYONE && intent.who() != Who.TRAINER;
+        String target = member ? linkId : null;
+        Topic consented = target == null ? null : topic;
+        Party party = enter(userId, linkId, consented);
+        CoachToolResult result = call(topic.name(), () -> topic.health && topic != Topic.WORKOUT_DATES
+            ? healthTools.answer(userId, target, topic.name(), period.name())
+            : rosterTools.answer(userId, target, topic.name(), period.name()));
+        // 읽는 사이 끝난 역할, 연결, 동의의 답은 이미 만들었어도 내보내지 않는다.
+        if (!party.equals(enter(userId, linkId, consented))) throw notFound();
+
+        Mode mode = intent.certain() ? Mode.LOCAL : Mode.AI;
+        if (result == null) return response(UNAVAILABLE, topic, period, mode, List.of(), List.of(), List.of());
+        return response(target != null && intent.named() ? SELECTED + result.answer() : result.answer(), topic, period,
+            mode, result.sources(), result.rows(), result.suggestions());
+    }
+
+    /** 한 회원을 물었는데 고른 회원이 없거나, 고른 한 회원의 기록으로 답할 수 없는 "누가"를 물은 경우. */
+    private static boolean needsMember(Topic topic, Who who, String linkId) {
+        return topic.scope == Scope.MEMBER && (linkId == null || who == Who.EVERYONE)
+            || topic.scope == Scope.AGENDA && linkId == null && who == Who.ONE;
+    }
+
+    /** 사용법을 물었으면 근거가 없다는 답도 그대로 준다. 뜻을 모르는 질문은 근거가 있을 때만 안내로 답한다. */
+    private CoachAskResponse guide(String question, boolean asked) {
+        CoachToolResult result = call(Topic.GUIDE.name(), () -> helpTools.answer(question));
+        if (!asked && (result == null || result.sources().isEmpty())) {
+            return clarify(UNKNOWN, List.of(Topic.AGENDA, Topic.PT_UNSCHEDULED, Topic.INACTIVE));
+        }
+        if (result == null) {
+            return response("지금은 안내를 확인할 수 없어요. 잠시 뒤 다시 물어봐 주세요.", Topic.GUIDE, Topic.GUIDE.usual,
+                Mode.GUIDE, List.of(), List.of(), List.of());
+        }
+        return response(result.answer(), Topic.GUIDE, Topic.GUIDE.usual, Mode.GUIDE, result.sources(), result.rows(),
+            result.suggestions());
+    }
+
+    /** 읽지 못했거나 내보낼 수 없는 답이면 null. 거절은 "자료 없음"으로 바꾸지 않고, 이유도 알리지 않는다. */
+    private CoachToolResult call(String topic, Supplier<CoachToolResult> tool) {
+        try {
+            return clean(tool.get());
+        } catch (AccountAccessException e) {
+            throw e;
+        } catch (BusinessException e) {
+            if (denied(e.getErrorCode().getStatus().value())) throw notFound();
+            return failed(topic, e);
+        } catch (ErrorResponseException e) {
+            if (denied(e.getStatusCode().value())) throw notFound();
+            return failed(topic, e);
+        } catch (RuntimeException e) {
+            return failed(topic, e);
+        }
+    }
+
+    private static boolean denied(int status) {
+        return status == 403 || status == 404;
+    }
+
+    /** 원인 메시지에는 기록이 섞일 수 있어 종류만 남긴다. */
+    private static CoachToolResult failed(String topic, RuntimeException e) {
+        log.warn("event=coach_tool_failed topic={} type={}", topic, e.getClass().getSimpleName());
+        return null;
+    }
+
+    /** 식별자가 섞인 답은 통째로 버린다. 출처는 앱 안의 화면 주소만 남긴다. */
+    private static CoachToolResult clean(CoachToolResult result) {
+        Stream<String> texts = Stream.of(Stream.of(result.answer()), result.suggestions().stream(),
+            result.rows().stream().flatMap(row -> Stream.of(row.label(), row.value())),
+            result.sources().stream().map(Source::title)).flatMap(each -> each);
+        if (result.answer().isBlank() || texts.anyMatch(text -> ANY_ID.matcher(text).find())) {
+            throw new IllegalStateException("unusable tool result");
+        }
+        List<Source> sources = result.sources().stream().filter(source -> APP_PATH.matcher(source.path()).matches()
+            && !ANY_ID.matcher(source.path()).find()).toList();
+        return new CoachToolResult(result.answer(), sources, result.rows(), result.suggestions());
+    }
+
+    /**
+     * 트레이너가 아니면 403, 남의 연결·끝난 연결·없는 동의는 모두 같은 404 다. topic 은 고른 회원의 기록을 읽을 때만 넘기며,
+     * 건강 기록이면 민감정보 동의까지 확인한다.
+     */
+    private Party enter(String userId, String linkId, Topic topic) {
+        // epoch 를 먼저 읽어야 그 사이의 변경이 무효 쪽으로 처리된다 (TrainerAccess).
+        long trainerEpoch = access.epoch(userId);
+        access.requireTrainer(userId);
+        if (linkId == null) return new Party(null, trainerEpoch, TrainerAccess.NO_EPOCH, OptionalLong.empty());
+        if (!linkId.matches(ID) || !links.active(linkId) || !userId.equals(links.trainerId(linkId))) throw notFound();
+        String memberId = links.memberId(linkId);
+        long memberEpoch = access.epoch(memberId);
+        if (access.separatedBySandbox(userId, memberId)) throw notFound();
+        OptionalLong sensitiveEpoch = OptionalLong.empty();
+        if (topic != null) {
+            if (topic.health) sensitiveEpoch = consent.sensitiveEpoch(memberId);
+            if (topic.health ? sensitiveEpoch.isEmpty() : !consent.serviceAllowed(memberId)) throw notFound();
+        }
+        return new Party(memberId, trainerEpoch, memberEpoch, sensitiveEpoch);
+    }
+
+    /** 되물을 때는 다음 질문에 이어지지 않도록 언제나 UNKNOWN 이다. */
+    private static CoachAskResponse clarify(String message, List<Topic> topics) {
+        return response(message, Topic.UNKNOWN, Topic.UNKNOWN.usual, Mode.CLARIFY, List.of(), List.of(),
+            topics.stream().map(topic -> topic.sample).toList());
+    }
+
+    private static CoachAskResponse response(String answer, Topic topic, Period period, Mode mode, List<Source> sources,
+                                             List<Row> rows, List<String> suggestions) {
+        return new CoachAskResponse(answer, topic.name(), period.name(), mode.name(), sources, rows,
+            suggestions.stream().limit(MAX_SUGGESTIONS).toList());
+    }
+
+    private static BusinessException invalid() {
+        return new BusinessException(ErrorCode.INVALID_INPUT_VALUE);
+    }
+
+    private static BusinessException notFound() {
+        return new BusinessException(ErrorCode.NOT_FOUND);
+    }
+}

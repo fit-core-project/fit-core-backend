@@ -137,6 +137,7 @@ class CoachGuideTest {
         GET /api/trainer/help/guides
         POST /api/trainer/help/search
         POST /api/trainer/help/links/{linkId}/insights
+        POST /api/trainer/help/ask
         GET /api/trainer/pt/links/{linkId}/appointments
         POST /api/trainer/pt/links/{linkId}/appointments
         POST /api/trainer/pt/links/{linkId}/appointments/{id}/reschedule
@@ -184,7 +185,7 @@ class CoachGuideTest {
         // /api/trainer/pt 로 뭉뚱그리면 수업 관리 API 가 일정 안내에 가려진다.
         entry(CoachFeature.PT_CALENDAR, List.of("/api/trainer/pt/links/{linkId}/appointments")),
         entry(CoachFeature.PT_SESSIONS, List.of("/api/trainer/pt/links/{linkId}/sessions")),
-        entry(CoachFeature.HELPER, List.of(GUIDES, SEARCH)),
+        entry(CoachFeature.HELPER, List.of(GUIDES, SEARCH, "/api/trainer/help/ask")),
         entry(CoachFeature.HELPER_SHARED_RECORDS, List.of(INSIGHTS)),
         entry(CoachFeature.HELPER_PT_SCHEDULE, List.of(INSIGHTS)),
         entry(CoachFeature.HELPER_PT_SESSIONS, List.of("/api/trainer/pt/links/{linkId}/sessions/summary")),
