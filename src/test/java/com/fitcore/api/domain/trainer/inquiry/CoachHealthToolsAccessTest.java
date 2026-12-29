@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -239,6 +240,80 @@ class CoachHealthToolsAccessTest {
 
         assertThatThrownBy(() -> racing.answer(trainer, link, "BENCH_TREND", "THIS_MONTH"))
             .isInstanceOf(change.equals("TRAINER_DEMOTED") ? AccountAccessException.class : BusinessException.class);
+    }
+
+    // ---------------------------------------------------------------- 따로 켠 지표
+
+    /** 회원이 실제 API 로 저장한 형식을 읽는다. 켜져 있을 때만 나오고, 켜져 있어도 세 지표와 목표 밖의 값은 나오지 않는다. */
+    @Test
+    void optedInMetricsComeFromWhatTheMemberSavedAndNothingElse() throws Exception {
+        ok(member, put("/api/profile/me").content("{\"bodyCompositionSnapshot\":["
+            + "{\"measuredAt\":\"2026-12-20\",\"bodyWeightKg\":70.1,\"skeletalMuscleMassKg\":33.0,\"bodyFatPct\":17.4},"
+            + "{\"measuredAt\":\"2026-12-01\",\"bodyWeightKg\":71.3,\"skeletalMuscleMassKg\":32.5,\"bodyFatPct\":18.9,"
+            + "\"bodyFatMassKg\":13.7,\"visceralFatLevel\":6,\"source\":\"" + SECRET + "\"}]}"));
+        ok(member, put("/api/nutrition-targets/me").content("{\"kcalGoal\":2345,\"proteinGMin\":163.5,\"fatGMax\":88.8}"));
+        share("DIET", diet("2026-12-28", "41.5"));
+        diet("2026-12-28", "55.5");
+        CoachHealthTools on = optedIn(() -> { });
+
+        CoachToolResult body = on.answer(trainer, link, "BODY_TREND", "THIS_MONTH");
+        CoachToolResult protein = on.answer(trainer, link, "PROTEIN_GOAL", "THIS_MONTH");
+        CoachToolResult calories = on.answer(trainer, link, "CALORIE_DEFICIT", "THIS_WEEK");
+
+        assertThat(body.rows()).containsExactly(new Row("체중 (2026-12-01 → 2026-12-20)", "71.3kg → 70.1kg (-1.2kg)"),
+            new Row("골격근량 (2026-12-01 → 2026-12-20)", "32.5kg → 33kg (+0.5kg)"),
+            new Row("체지방률 (2026-12-01 → 2026-12-20)", "18.9% → 17.4% (-1.5%p)"), new Row("측정한 날", "2일"));
+        assertThat(protein.rows()).containsExactly(new Row("오늘 단백질 목표 (2026-12-30)", "하루 최소 163.5g"),
+            new Row("2026-12-28", "41.5g (식단 1개) · 오늘 목표보다 122g 적음"));
+        assertThat(calories.rows()).containsExactly(new Row("오늘 칼로리 목표 (2026-12-30)", "하루 2,345kcal"),
+            new Row("2026-12-28", "777kcal (식단 1개) · 오늘 목표보다 1,568kcal 적음"));
+        assertThat(calories.answer()).contains("계산할 수 없어요", "실제 칼로리 적자가 아니에요");
+        for (CoachToolResult answer : List.of(body, protein, calories)) {
+            assertThat(answer.toString()).doesNotContain("SECRET", "13.7", "88.8", "55.5", "합성회원", trainer, member, link);
+            assertThat(answer.sources()).allSatisfy(source -> assertThat(source.path()).startsWith("/trainer/"));
+        }
+    }
+
+    /** 지표를 다 읽고 다시 확인하는 순간 연결이나 동의가 끝나면, 켜짐 확인이 통과했더라도 답 전체를 거절한다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DISCONNECTED", "SENSITIVE_RENEWED", "TRAINER_DEMOTED"})
+    void accessLostAfterTheMetricsWereReadRefusesTheWholeAnswer(String change) throws Exception {
+        jdbc.update("UPDATE user_profiles SET body_composition_snapshot = ? WHERE user_id = ?",
+            "[{\"measuredAt\":\"2026-12-01\",\"bodyWeightKg\":71.3}]", member);
+        CoachHealthTools on = optedIn(() -> {
+            switch (change) {
+                case "DISCONNECTED" -> call(member, delete("/api/trainer/links/{id}", link));
+                case "SENSITIVE_RENEWED" -> {
+                    ok(member, delete(CONSENTS + "SENSITIVE"));
+                    agree(member, ConsentPurpose.SENSITIVE);
+                }
+                default -> account(trainer, "MEMBER", "ACTIVE");
+            }
+        });
+
+        assertThatThrownBy(() -> on.answer(trainer, link, "BODY_TREND", "THIS_MONTH"))
+            .isInstanceOf(change.equals("TRAINER_DEMOTED") ? AccountAccessException.class : BusinessException.class);
+    }
+
+    /** 두 지표가 늘 켜진 도구. 읽은 뒤의 재확인 때 atRecheck 가 다른 요청으로 커밋된다. */
+    private CoachHealthTools optedIn(Action atRecheck) {
+        CoachHealthTools built = new CoachHealthTools(access, links, consent, shares, inquiries, jdbc);
+        setClock(built);
+        AtomicInteger lookups = new AtomicInteger();
+        built.setGrants((trainerId, linkId) -> {
+            if (lookups.incrementAndGet() % 2 == 0) {
+                try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+                    pool.submit(() -> {
+                        atRecheck.run();
+                        return null;
+                    }).get(10, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+            return new CoachMetricGrants.Grant(true, true, "r1");
+        });
+        return built;
     }
 
     // ---------------------------------------------------------------- 확인과 끼어들기
