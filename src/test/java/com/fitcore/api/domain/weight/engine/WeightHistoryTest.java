@@ -166,16 +166,19 @@ class WeightHistoryTest {
     @Test
     @DisplayName("고반복 기록은 추정 1RM 과 기준 무게에서 비중이 작다")
     void downweightsHighReps() {
-        List<Session> sessions = List.of(session(2, set(50.0, 30, 0.0)), session(4, set(80.0, 8, 2.0)),
-            session(6, set(80.0, 8, 2.0)));
-        Evidence evidence = analyze(sessions);
-        assertThat(evidence.referenceKg()).isEqualTo(80);
-        assertThat(evidence.estimatedMaxKg()).isCloseTo(106.67, within(0.01));
+        // 최근 두 번은 60% 라 비중을 줄이지 않으면 50kg 이 기준이 된다.
+        Evidence highReps = analyze(afterThreeAt80(set(50.0, 30, 0.0)));
+        assertThat(highReps.referenceKg()).isEqualTo(80);
+        assertThat(highReps.estimatedMaxKg()).isCloseTo(106.67, within(0.01));
 
-        // 같은 무게 배치라도 목표 반복 안이면 최근 기록의 비중이 그대로다.
-        List<Session> inRange = List.of(session(2, set(70.0, 12, 2.0)), session(4, set(70.0, 12, 2.0)),
-            session(6, set(80.0, 8, 2.0)));
-        assertThat(analyze(inRange).referenceKg()).isEqualTo(70);
+        Evidence inRange = analyze(afterThreeAt80(set(50.0, 10, 0.0)));
+        assertThat(inRange.referenceKg()).isEqualTo(50);
+        assertThat(inRange.estimatedMaxKg()).isCloseTo(66.67, within(0.01));
+    }
+
+    private static List<Session> afterThreeAt80(SetLog latest) {
+        SetLog usual = set(80.0, 8, 2.0);
+        return List.of(session(2, latest), session(4, latest), session(6, usual), session(8, usual), session(10, usual));
     }
 
     @Test

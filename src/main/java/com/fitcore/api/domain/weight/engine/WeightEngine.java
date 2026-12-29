@@ -40,6 +40,7 @@ public final class WeightEngine {
     private static final int LONGEST_INFORMATIVE_SET = 12;
 
     private static final BigDecimal HALF_KILO = new BigDecimal("0.5");
+    private static final BigDecimal ABOVE_ZERO = new BigDecimal("0.001");
     private static final BigDecimal TWO = BigDecimal.valueOf(2);
 
     private WeightEngine() {}
@@ -189,7 +190,7 @@ public final class WeightEngine {
     /** How much of a weight remains after a cut. The ends differ only where the rule itself is a range. */
     private record Share(double low, double high) {}
 
-    /** Allowed size of one step up, as a part of the current weight. */
+    /** Allowed size of one step up, as a factor of the current weight. */
     private record Step(double least, double most) {}
 
     private static final class Decision {
@@ -420,19 +421,19 @@ public final class WeightEngine {
 
         private BigDecimal stepIn(Weights weights, BigDecimal from) {
             Step step = switch (request.kind()) {
-                case "SQUAT", "DEADLIFT" -> new Step(0.025, 0.05);
-                case "OHP" -> new Step(0.01, 0.03);
-                default -> new Step(0.02, 0.05);
+                case "SQUAT", "DEADLIFT" -> new Step(1.025, 1.05);
+                case "OHP" -> new Step(1.01, 1.03);
+                default -> new Step(1.02, 1.05);
             };
-            BigDecimal next = weights.notEasierThan(scaled(from, 1 + step.least()));
-            return next != null && harder(next, from) && !harder(next, scaled(from, 1 + step.most())) ? next : null;
+            BigDecimal next = weights.notEasierThan(scaled(from, step.least()));
+            return next != null && harder(next, from) && !harder(next, scaled(from, step.most())) ? next : null;
         }
 
         // ------------------------------------------------------------------------------------ today, after a work set
 
         /**
-         * Adjusts from the set that was just done. What it showed outweighs any forecast from history, so a cut that was
-         * already in its weight is not applied again.
+         * Adjusts from the set that was just done. A set known to be on target outweighs any forecast from history;
+         * otherwise the easier of the two counts, never both.
          */
         private BigDecimal afterSet(SetLog last, BigDecimal from) {
             Double reserve = last.failure() ? Double.valueOf(0) : reserve(last);
@@ -449,17 +450,12 @@ public final class WeightEngine {
                 BigDecimal eased = eased(from, new Share(share, share));
                 if (eased == null) {
                     reasons.add("NO_EASIER_WEIGHT");
-                    return from;
                 }
-                return eased;
+                return noHarderThanForecast(eased == null ? from : eased);
             }
             if (reserve == null || last.reps() == null) {
-                BigDecimal cut = reference == null ? null : largestCut();
-                if (cut != null && harder(from, cut)) {
-                    return cut;
-                }
                 hold("EFFORT_UNKNOWN", "방금 세트의 여유 횟수를 몰라 더 올리지 않아요.");
-                return from;
+                return noHarderThanForecast(from);
             }
             if (shown <= repsMax + rirMax) {
                 hold("TODAY_ON_TARGET", "방금 세트가 목표에 맞았어요.");
@@ -471,6 +467,16 @@ public final class WeightEngine {
                 return from;
             }
             return exploredUp(from);
+        }
+
+        private BigDecimal noHarderThanForecast(BigDecimal wanted) {
+            String sentence = why;
+            BigDecimal cut = reference == null ? null : largestCut();
+            if (cut != null && harder(wanted, cut)) {
+                return cut;
+            }
+            why = sentence;
+            return wanted;
         }
 
         /** Without a known working weight there is nothing to progress from yet, so an easy set may go up right away. */
@@ -505,7 +511,7 @@ public final class WeightEngine {
                 return stop("TRAINER_WEIGHT_UNAVAILABLE",
                         "트레이너가 정한 무게를 이 기구로 맞출 수 없어요. 트레이너와 확인하세요.");
             }
-            if (evidence.recentPain() && (afterPain == null || harder(fixed, afterPain))) {
+            if (isTooSoonAfterPain(fixed, afterPain)) {
                 return painBeforeTrainer();
             }
             hold("TRAINER_FIXED", "트레이너가 정한 무게예요.");
@@ -517,13 +523,15 @@ public final class WeightEngine {
         private Recommendation settle(BigDecimal from, BigDecimal wanted, BigDecimal afterPain) {
             BigDecimal target = allowed.notHarderThan(wanted);
             if (target == null) {
+                // Only the trainer may ask for more than wanted, not equipment that happens to start too heavy.
                 BigDecimal easiest = easiestForTrainer();
-                if (easiest == null || !harder(easiest, wanted)) {
+                if (easiest == null || equipment.notHarderThan(wanted) == null
+                        && harder(equipment.notEasierThan(wanted), easiest)) {
                     return withoutWeight("EXPLORE", "NO_SUITABLE_WEIGHT",
                             "이 기구의 가장 쉬운 무게도 지금까지 한 무게보다 어려워요. 다른 기구를 쓰거나 트레이너와 확인하세요.");
                 }
                 target = allowed.notEasierThan(wanted);
-                if (afterPain != null && harder(target, afterPain)) {
+                if (isTooSoonAfterPain(target, afterPain)) {
                     return painBeforeTrainer();
                 }
                 hold("TRAINER_LIMIT", "트레이너가 정한 범위에 맞췄어요.");
@@ -532,10 +540,14 @@ public final class WeightEngine {
                 if (harder(onEquipment, target)) {
                     hold("TRAINER_LIMIT", "트레이너가 정한 범위에 맞췄어요.");
                 } else {
-                    reasons.add("ROUNDED_TO_EQUIPMENT");
+                    hold("ROUNDED_TO_EQUIPMENT", "기구에 있는 무게로 맞췄어요.");
                 }
             }
             return weight(from, target);
+        }
+
+        private boolean isTooSoonAfterPain(BigDecimal kg, BigDecimal afterPain) {
+            return evidence.recentPain() && (afterPain == null || harder(kg, afterPain));
         }
 
         private Recommendation painBeforeTrainer() {
@@ -658,7 +670,7 @@ public final class WeightEngine {
         private BigDecimal eased(BigDecimal from, Share share) {
             Weights real = equipment.known() ? equipment : equipment.inHalfKilos();
             if (from.signum() == 0) {
-                return assist && equipment.known() ? real.above(from) : null;
+                return assist && equipment.known() ? real.notHarderThan(ABOVE_ZERO) : null;
             }
             BigDecimal low = scaled(from, share.low());
             BigDecimal high = scaled(from, share.high());
@@ -736,14 +748,6 @@ public final class WeightEngine {
 
         BigDecimal notEasierThan(BigDecimal kg) {
             return assist ? floor(kg) : ceiling(kg);
-        }
-
-        /** The next larger number. */
-        BigDecimal above(BigDecimal kg) {
-            if (list != null) {
-                return ceiling(list.higher(kg) == null ? kg.add(BigDecimal.ONE) : list.higher(kg));
-            }
-            return ceiling(kg.add(step));
         }
 
         private BigDecimal floor(BigDecimal kg) {
