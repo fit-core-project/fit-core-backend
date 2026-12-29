@@ -205,7 +205,7 @@ public class TrainerLinkService {
 
     /**
      * Either side may always cut its own link, even after losing its role or approval, so neither is checked here.
-     * The shares on it end in the same transaction.
+     * The shares and the unfinished PT appointments on it end in the same transaction.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void disconnect(String linkId) {
@@ -218,8 +218,11 @@ public class TrainerLinkService {
             .orElseThrow(TrainerLinkService::notFound);
         if (link.getRevokedAt() == null) {
             link.revoke(utcNow());
+            // The PT cancellation reads the stored time over JDBC.
+            linkRepository.saveAndFlush(link);
         }
         shareCleanup.endLink(link.getId());
+        memberships.cancelLessons(link.getId());
     }
 
     /** One 404 for every dead code, so an answer never tells whether it once existed or who used it. */
