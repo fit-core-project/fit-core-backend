@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.SandboxPrincipal;
 
 /** Rolling budgets shared by all paid POST routes in this JVM, including the legacy routine route. */
 @Component
@@ -55,7 +56,7 @@ public class AiRequestLimiter implements HandlerInterceptor {
         var principal = request.getUserPrincipal();
         String userId = principal instanceof Authentication auth && auth.getPrincipal() instanceof PrincipalDetails details
             ? details.getUser().getUserId() : principal.getName();
-        long delay = reserve(userId);
+        long delay = reserve(SandboxPrincipal.payer(userId));
         if (delay == 0) return true;
 
         response.setStatus(429);

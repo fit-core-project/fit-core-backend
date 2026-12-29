@@ -37,6 +37,7 @@ class AccountAccessStore {
             + " FROM user_profiles WHERE user_id = :userId AND is_deleted = 0";
     private static final String SUMMARY_COLUMNS =
         "SELECT user_id, nickname, email, status, account_role, created_at FROM user_profiles";
+    private static final String REAL_ACCOUNT = "is_deleted = 0 AND sandbox_owner_id IS NULL";
 
     private final NamedParameterJdbcTemplate jdbc;
     private final PrivacyConsentService consents;
@@ -76,6 +77,13 @@ class AccountAccessStore {
         return after;
     }
 
+    /** 합성 계정이면 그 샌드박스의 소유자. 실제 계정이거나 없는 계정이면 비어 있다. */
+    Optional<String> sandboxOwner(String userId) {
+        return jdbc.queryForList(
+            "SELECT sandbox_owner_id FROM user_profiles WHERE user_id = :userId AND sandbox_owner_id IS NOT NULL",
+            new MapSqlParameterSource("userId", userId), String.class).stream().findFirst();
+    }
+
     List<String> findOtherAdminIds(String userId) {
         return jdbc.queryForList(
             // 동시에 여러 행을 잠글 때 순서가 같아야 교착이 없다.
@@ -102,7 +110,11 @@ class AccountAccessStore {
             new MapSqlParameterSource("userId", userId), String.class).contains(socialAccountId);
     }
 
-    /** @param ownerId 소유자로 표시할 사용자. 모르면 null */
+    /**
+     * 관리자 화면에는 실제 계정만 나온다. 소유자 샌드박스의 합성 계정은 검색, 상세, 인원수 어디에도 없다.
+     *
+     * @param ownerId 소유자로 표시할 사용자. 모르면 null
+     */
     List<AdminAccountSummary> search(
         AccountQueryType queryType, String query, AccountRole role, UserStatus status, int limit, long offset,
         String ownerId) {
@@ -124,7 +136,7 @@ class AccountAccessStore {
         if (userIds.isEmpty()) {
             return Map.of();
         }
-        return jdbc.query(SUMMARY_COLUMNS + " WHERE is_deleted = 0 AND user_id IN (:userIds)",
+        return jdbc.query(SUMMARY_COLUMNS + " WHERE " + REAL_ACCOUNT + " AND user_id IN (:userIds)",
                 new MapSqlParameterSource("userIds", userIds), (rs, row) -> toSummary(rs, ownerId))
             .stream().collect(Collectors.toMap(AdminAccountSummary::accountId, Function.identity()));
     }
@@ -141,7 +153,7 @@ class AccountAccessStore {
 
     private static String searchCondition(
         AccountQueryType queryType, String query, AccountRole role, UserStatus status, MapSqlParameterSource params) {
-        StringBuilder where = new StringBuilder(" WHERE is_deleted = 0");
+        StringBuilder where = new StringBuilder(" WHERE " + REAL_ACCOUNT);
         if (query != null) {
             String lowered = query.toLowerCase(Locale.ROOT);
             if (queryType == AccountQueryType.EMAIL_EXACT) {

@@ -122,6 +122,11 @@ public class TrainerAccess {
             .isPresent();
     }
 
+    /** 한쪽만 소유자 샌드박스의 합성 계정이거나 서로 다른 샌드박스인지. 이런 두 계정은 어떤 방법으로도 이어지면 안 된다. */
+    public boolean separatedBySandbox(String userId, String otherId) {
+        return !accounts.sandboxOwner(userId).equals(accounts.sandboxOwner(otherId));
+    }
+
     private static void requireCurrentLogin(String userId, Predicate<Authentication> privilege) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (userId == null || !privilege.test(authentication)

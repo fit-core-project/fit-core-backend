@@ -95,6 +95,15 @@ The account that signs up or logs in with that Kakao id becomes the admin, so th
 data reset. Google and Naver logins linked to that account have the same access while they stay linked.
 With the setting off or invalid, ordinary accounts keep working and admin routes return 403.
 
+### Owner sandbox
+
+The owner, and nobody else, can use the app as one synthetic trainer or two synthetic members. It needs no
+extra setting. `POST /api/v1/admin/sandbox` creates the three accounts once, the request header
+`X-FitCore-Sandbox: TRAINER|MEMBER_1|MEMBER_2` selects one for a single request, and leaving the header out is
+the exit. No login or token exists for these accounts, they connect only to each other, and administration does
+not list them. AI used inside is real use: it counts against the owner's own daily limits and the shared budget,
+and `POST /api/v1/admin/sandbox/reset` never gives any back. See [contract.md](contract.md).
+
 ## Build
 
 Windows:

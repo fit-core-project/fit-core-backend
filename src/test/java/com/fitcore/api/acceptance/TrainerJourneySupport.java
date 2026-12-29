@@ -80,7 +80,7 @@ abstract class TrainerJourneySupport {
         return new Actor(user, account.getId());
     }
 
-    final class Actor {
+    class Actor {
         final String id;
         private final String bearer;
 
