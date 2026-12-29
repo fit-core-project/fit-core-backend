@@ -5,6 +5,7 @@ import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.logging.Level;
@@ -39,10 +40,11 @@ public class FitcoreMail {
     private static final Pattern CREDENTIAL = Pattern.compile("[!-~]{1,256}");
 
     /** SMTP 구현체는 TRACE 에서 주고받은 주소와 본문을 그대로 쓴다. 참조를 놓으면 끈 설정이 사라질 수 있다. */
-    private static final Logger WIRE_LOG = Logger.getLogger("org.eclipse.angus.mail");
+    private static final List<Logger> MAIL_LOGS =
+        List.of(Logger.getLogger("org.eclipse.angus.mail"), Logger.getLogger("jakarta.mail"));
 
     static {
-        WIRE_LOG.setLevel(Level.OFF);
+        MAIL_LOGS.forEach(log -> log.setLevel(Level.OFF));
     }
 
     private final boolean available;
