@@ -12,13 +12,18 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
 
-import jakarta.servlet.DispatcherType;
-import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublisher;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -44,6 +49,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.Ordered;
@@ -52,7 +58,6 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.RequestEntity;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -78,8 +83,10 @@ import com.fitcore.api.infrastructure.oauth.service.CustomOAuth2UserService;
 /**
  * 소셜 로그인부터 세션 교환 직전까지를 실제 필터로 확인한다. 소셜 제공자로 나가는 두 호출만 대체하고, 교환 컨트롤러 자리에는
  * 여기까지 온 요청을 기록하는 처리기를 둔다. 실제 컨트롤러가 있어도 이 처리기가 먼저 받는다.
+ * 주소 해석, chunked 본문, 오류 재디스패치는 MockMvc 와 다르므로 테스트 안에서 띄운 실제 Tomcat 으로 확인한다.
  */
-@SpringBootTest(properties = "CORS_ALLOWED_ORIGINS=http://localhost:3000")
+@SpringBootTest(properties = "CORS_ALLOWED_ORIGINS=http://localhost:3000",
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @ExtendWith(OutputCaptureExtension.class)
@@ -99,6 +106,8 @@ class LoginProofFlowTest {
     private LoggingSystem logging;
     @Autowired
     private Exchange exchange;
+    @LocalServerPort
+    private int port;
     @Value("${jwt.secret}")
     private String jwtSecret;
 
@@ -218,15 +227,10 @@ class LoginProofFlowTest {
     void aFailureAfterTheCodeIsSpentIsStillAServerError() throws Exception {
         exchange.failing = true;
         String code = code(socialLogin(null));
-        MockHttpServletRequest failed = mockMvc.perform(exchangeWith(code)).andReturn().getRequest();
-        assertThat(exchange.arrivals).hasSize(1);
 
-        failed.setDispatcherType(DispatcherType.ERROR);
-        failed.setAttribute(RequestDispatcher.ERROR_STATUS_CODE, 500);
-        failed.setRequestURI("/error");
-        failed.setPathInfo("/error");
-        assertThat(mockMvc.perform(context -> failed).andReturn().getResponse().getStatus()).isEqualTo(500);
-        assertThat(status(exchangeWith(code))).isEqualTo("409 LOGIN_PROOF_USED");
+        assertThat(send("exchange", code, BodyPublishers.noBody())).isEqualTo(500);
+        assertThat(exchange.arrivals).hasSize(1);
+        assertThat(send("exchange", code, BodyPublishers.noBody())).isEqualTo(409);
     }
 
     // ---------------------------------------------------------------- 코드가 아닌 것
@@ -274,6 +278,23 @@ class LoginProofFlowTest {
         // 같은 주소로 읽히는 표기는 코드로는 똑같이 통과한다.
         assertThat(status(post(URI.create(base + "%65xchange")).header("Origin", FRONTEND)
             .header("Authorization", "Bearer " + code(socialLogin(null))))).isEqualTo("200");
+    }
+
+    @Test
+    void theRealServerKeepsAccessTokensOutAndAcceptsOnlyAnEmptyBody() throws Exception {
+        String code = code(socialLogin(null));
+        // 길이를 알리지 않는 본문. 프록시는 빈 본문도 이렇게 보낼 수 있다.
+        assertThat(send("exchange", code, BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[1]))))
+            .isEqualTo(401);
+        assertThat(send("exchange", code, BodyPublishers.ofInputStream(InputStream::nullInputStream))).isEqualTo(200);
+
+        String jwt = exchange.arrivals.removeFirst().jwt();
+        for (String path : List.of("exchange", "%65xchange", "exchange/", "/exchange", "exchange;x=1", ";x=1/exchange",
+            "./exchange", "x/../exchange", "%2e/exchange", "x/%2e%2e/exchange", "exchange%2F", "exchange%00", "EXCHANGE",
+            "exchange?x=1", "exchange?")) {
+            assertThat(send(path, jwt, BodyPublishers.noBody())).as(path).isBetween(400, 499);
+        }
+        assertThat(exchange.arrivals).isEmpty();
     }
 
     @ParameterizedTest
@@ -353,6 +374,16 @@ class LoginProofFlowTest {
         MockHttpServletResponse response = mockMvc.perform(callback).andReturn().getResponse();
         assertThat(response.getStatus()).isEqualTo(302);
         return response.getRedirectedUrl();
+    }
+
+    /** 테스트가 띄운 Tomcat 으로 보내고 상태를 돌려준다. */
+    private int send(String path, String credential, BodyPublisher body) throws Exception {
+        URI uri = URI.create("http://localhost:" + port + "/api/v1/auth/session/" + path);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(uri).version(HttpClient.Version.HTTP_1_1)
+                .header("Origin", FRONTEND).header("Authorization", "Bearer " + credential).POST(body).build(),
+                BodyHandlers.discarding()).statusCode();
+        }
     }
 
     private static String code(String location) {
