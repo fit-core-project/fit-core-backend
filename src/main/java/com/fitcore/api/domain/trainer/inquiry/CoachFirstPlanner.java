@@ -118,6 +118,8 @@ class CoachFirstPlanner {
             if (Topic.UNKNOWN.name().equals(now.topic()) && dated.matches("(?:솔직히|정말|빨리|좀|자세히|[ ]|알려줘|부탁해|보여줘|설명해|[!?])+")) return done("NO_TOPIC", null, 0, turns);
             List<String> exact = CoachLexemes.read(dated);
             List<String> terms = terms(dated, !Topic.UNKNOWN.name().equals(now.topic()));
+            if (CoachSpeech.uncertain(terms) && dated.matches(".*(?:동의|허가|공유|접근|정보제공|허용|권한|마이페이지|대신|시설|정비|수리|빌리|대여|대관).*")
+                && CoachDocsQuery.title(dated) == null) return done("UNCLEAR_PERMISSION", null, 0, turns);
             if (terms.isEmpty() || terms.size() > MAX_TERMS) return done("UNREADABLE", null, 0, turns);
             sent = terms.size();
 
@@ -160,7 +162,7 @@ class CoachFirstPlanner {
         var spoken = CoachSpeech.parse(dated, continues);
         // An isolated measurement is never a question for a model. A longer request can refer to a
         // private criterion. It becomes a typed slot, without digits or units taken from the user.
-        if (spoken.isEmpty() && dated.strip().split("\\s+").length >= 5) spoken = CoachPrivateSlots.parse(dated);
+        if (spoken.isEmpty() && CoachPrivateSlots.hasScope(dated)) spoken = CoachPrivateSlots.parse(dated);
         return !spoken.isEmpty() && spoken.size() <= MAX_TERMS && spoken.stream().allMatch(w -> VOCABULARY.contains(w) || CoachPrivateSlots.privateTerm(w) || Set.of("미확인조건", "미확인수량").contains(w)) ? spoken : List.of();
     }
 

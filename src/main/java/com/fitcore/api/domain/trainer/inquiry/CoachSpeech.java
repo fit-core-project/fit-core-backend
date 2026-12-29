@@ -193,6 +193,10 @@ final class CoachSpeech {
             if (REQUEST.matcher(word).matches()) { words.add("알려줘"); continue; }
             if (DISCOURSE.matcher(word).matches()) continue;
             if (NUMBER.matcher(word).matches()) { words.add("미확인수량"); continue; }
+            if (word.matches("(?i)(?:kcal|protein|pt|inbody|kg|g|cm|bmi|set|rep|reps|kg대|pt쪽|pt건)[가-힣]{0,4}")) {
+                words.add("기타조건");
+                continue;
+            }
             if (!word.matches("[가-힣]+")) return List.of();
             if (MODAL.matcher(word).matches()) { words.add("방문"); continue; }
             var stem = GRAMMAR.matcher(word).replaceFirst("");
@@ -215,6 +219,10 @@ final class CoachSpeech {
             }
             if (word.matches("(?:날도|날은|날만|날들|며칠|일자별|날짜별|날짜만|몇일|언제쯤|날짜는)")) { words.add("날짜"); continue; }
             if (word.matches("(?:단위|기준|치|동안|간|기간|현재|미리|사이|그때|우리|기록|최근|전체|내용|기존|정리|기준|해당|주로|저기|정보|현황|대상|지금|개인|요약|시간대|경우|중|실제|시점|구간|수치|비율)(?:이|가|도|에|나|는|은|만|로|의|를|야|지|인지|에서|으로|이면|에서만|까지|부터)?")) {
+                words.add("내용");
+                continue;
+            }
+            if (word.matches("(?:중에서|한테는|하루치|이걸로|이쪽|정말로|일자를|이미|현재로|이후로|정확한|정확히|지나서|이전에|일단은|재확인|지금은|이건가|일정이|이걸로|시작한|오늘도|대체로|기간이|이번엔|이어서|이렇게|저번에|지금도|기준일|무엇이|아니면|이렇게|어떤지|어제는|어떠니|이전달|동일한|해당자|순서로|이걸로|합쳐서|제대로|요약해|이런거|이만큼|주중에|하나씩|이회원|이사람|회원분|저번주|그랬지|실제로|그래서|기준은|이름은|같은지|요청한|지난번|평균이|이렇게|이상은|이상인|이에요|에서만|지나도|정보가|이중에|안되는|이달에|이용할|전부다)")) {
                 words.add("내용");
                 continue;
             }

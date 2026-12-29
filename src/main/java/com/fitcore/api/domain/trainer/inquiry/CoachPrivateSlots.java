@@ -29,6 +29,11 @@ final class CoachPrivateSlots {
             default -> "기타조건";
         };
     }
+    private static final Pattern CONTEXT = Pattern.compile(
+        "(?i)pt|피티|수업일|출석률|등록|잔여|남은|벤치|스케[줄쥴]|일정|근력|최근|이번|지난|다음|누적|평균|언제|요일|금주|금일|최고|최대|기준|비교|목표|인바디|몸무게|선택|회원|누구|오늘|달성|날짜|목록|기간|추세|추이|요즘|지금|그동안|정체|개인운동|체지방|골격근|월간|주간|일주일|저번|현재|다음|그날");
+    static boolean hasScope(String text) {
+        return CONTEXT.matcher(text).find() && !text.matches(".*(?:\\d[.]\\d+|[0-9]+) *[가-힣a-zA-Z]* *이름.*");
+    }
     static boolean privateTerm(String word) { return SLOT.containsKey(word); }
     static boolean restricted(List<String> words) { return words.stream().anyMatch(CoachPrivateSlots::privateTerm); }
     static List<String> parse(String source) {
@@ -41,7 +46,7 @@ final class CoachPrivateSlots {
             .replaceAll("(?<!\\d)(?:한 *달|1 *개월|30 *일)(?:간|치)?", " 한달 ")
             .replaceAll("(?i)(?<![0-9])1rm", "최고 중량");
         var masked = MEASURE.matcher(text).replaceAll(m -> " " + key(m.group(1)) + " ");
-        if (masked.equals(text)) masked = TIME.matcher(masked).replaceAll(" 시간조건 ");
+        masked = TIME.matcher(masked).replaceAll(" 시간조건 ");
         if (masked.equals(text)) return List.of();
         return CoachSpeech.parse(masked, false);
     }
