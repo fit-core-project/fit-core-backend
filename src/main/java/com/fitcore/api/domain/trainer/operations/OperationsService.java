@@ -13,15 +13,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fitcore.api.domain.trainer.account.AccountAuditAction;
+import com.fitcore.api.domain.trainer.account.OperatorGuard;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.domain.trainer.membership.Capacity;
 import com.fitcore.api.domain.trainer.membership.TrainerMemberships;
@@ -36,9 +40,11 @@ import com.fitcore.api.domain.trainer.operations.OperationsReport.Memory;
 import com.fitcore.api.domain.trainer.operations.OperationsReport.RestoreDrill;
 import com.fitcore.api.domain.trainer.operations.OperationsStore.Kind;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
+import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.SandboxPrincipal;
 
 /**
- * 관리자에게 보여 줄 운영 지표를 모은다. 읽기만 하며 아무것도 바꾸거나 자동으로 정리하지 않는다.
+ * 소유자와 운영자에게 보여 줄 운영 지표를 모은다. 읽기만 하며 아무것도 바꾸거나 자동으로 정리하지 않는다.
  *
  * <p>항목마다 따로 읽는다. 하나를 읽지 못해도 나머지는 보여야 장애 중에 쓸 수 있다.
  */
@@ -51,6 +57,7 @@ class OperationsService {
     private static final String CAPACITY_CHANGED = "CAPACITY_CHANGED";
 
     private final TrainerAccess trainerAccess;
+    private final ObjectProvider<OperatorGuard> operatorGuard;
     private final TrainerMemberships memberships;
     private final OperationsStore store;
     private final MemoryGauge memory;
@@ -59,16 +66,19 @@ class OperationsService {
     private final Clock clock;
 
     @Autowired
-    OperationsService(TrainerAccess trainerAccess, TrainerMemberships memberships, OperationsStore store,
-                      MemoryGauge memory, PlatformTransactionManager transactionManager,
+    OperationsService(TrainerAccess trainerAccess, ObjectProvider<OperatorGuard> operatorGuard,
+                      TrainerMemberships memberships, OperationsStore store, MemoryGauge memory,
+                      PlatformTransactionManager transactionManager,
                       @Value("${ai.paid.global-per-day:0}") int globalPerDay) {
-        this(trainerAccess, memberships, store, memory, transactionManager, globalPerDay, Clock.systemUTC());
+        this(trainerAccess, operatorGuard, memberships, store, memory, transactionManager, globalPerDay,
+            Clock.systemUTC());
     }
 
-    OperationsService(TrainerAccess trainerAccess, TrainerMemberships memberships, OperationsStore store,
-                      MemoryGauge memory, PlatformTransactionManager transactionManager, int globalPerDay,
-                      Clock clock) {
+    OperationsService(TrainerAccess trainerAccess, ObjectProvider<OperatorGuard> operatorGuard,
+                      TrainerMemberships memberships, OperationsStore store, MemoryGauge memory,
+                      PlatformTransactionManager transactionManager, int globalPerDay, Clock clock) {
         this.trainerAccess = trainerAccess;
+        this.operatorGuard = operatorGuard;
         this.memberships = memberships;
         this.store = store;
         this.memory = memory;
@@ -78,9 +88,12 @@ class OperationsService {
         this.clock = clock;
     }
 
-    /** 소유자와 위임받은 관리자만. 경로가 /api/admin 아래가 아니라 SecurityConfig 가 막아 주지 않으므로 여기서 반드시 확인한다. */
+    /**
+     * 확인된 소유자와 OperatorGuard 가 허용한 운영자만. 경로가 /api/admin 아래가 아니라 SecurityConfig 가 막아 주지 않으므로
+     * 여기서 반드시 확인한다.
+     */
     OperationsReport report(String actorId) {
-        trainerAccess.requireAdmin(actorId);
+        requireReader(actorId);
         Instant now = clock.instant();
         Instant notAfter = now.plus(CLOCK_TOLERANCE);
         LocalDate day = LocalDate.ofInstant(now, RESET_ZONE);
@@ -99,6 +112,34 @@ class OperationsService {
             membership,
             consentRevision(membership),
             read("audit", () -> audit(now), Audit.unreadable()));
+    }
+
+    /**
+     * 결과를 저장하지 않고 요청마다 다시 확인하므로 권한이 끝나면 바로 막힌다. ADMIN 역할이나 소유자의 위임만으로는 볼 수 없다.
+     * 소유자를 먼저 보아 OperatorGuard 가 없거나 실패해도 소유자는 볼 수 있다. 거부는 모두 requireOwner 가 한다.
+     */
+    private void requireReader(String actorId) {
+        Authentication login = SecurityContextHolder.getContext().getAuthentication();
+        if (!trainerAccess.activeOwner(login) && operator(login, actorId)) {
+            return;
+        }
+        trainerAccess.requireOwner(actorId);
+    }
+
+    /**
+     * 지금 로그인한 본인이고 이번 로그인의 소셜 계정이 아직 연결돼 있을 때만 OperatorGuard 에 묻는다. 샌드박스 요청은 묻지 않고
+     * 거부한다. OperatorGuard 가 정확히 하나 있지 않으면 운영자는 없다.
+     */
+    private boolean operator(Authentication login, String actorId) {
+        if (login == null || !login.isAuthenticated()
+            || !(login.getPrincipal() instanceof PrincipalDetails details)
+            || details instanceof SandboxPrincipal || details.getUser() == null
+            || actorId == null || !actorId.equals(details.getUser().getUserId())
+            || !trainerAccess.linkedLogin(actorId, details.getSocialAccountId())) {
+            return false;
+        }
+        OperatorGuard guard = operatorGuard.getIfUnique();
+        return guard != null && guard.allowed(actorId);
     }
 
     /**

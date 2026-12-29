@@ -41,7 +41,8 @@ import com.fitcore.api.global.common.util.SecurityUtils;
 class PtSettlementGate {
     /** 대소문자나 뒤 공백을 구분하지 않는 DB 비교가 다른 표기의 ID 를 같은 연결로 보지 않게 한다. */
     private static final String ID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-    private static final String SELECT = "SELECT l.link_id, l.trainer_id, l.member_id, l.paused_at, l.revoked_at,"
+    private static final String SELECT = "SELECT l.link_id, l.trainer_id, l.member_id, l.created_at, l.paused_at,"
+        + " l.revoked_at,"
         + " m.application_id, m.approved_at, c.granted_at"
         + " FROM trainer_links l"
         + " JOIN trainer_memberships m ON m.link_id = l.link_id AND m.trainer_id = l.trainer_id"
@@ -63,9 +64,12 @@ class PtSettlementGate {
     private final NamedParameterJdbcTemplate jdbc;
     private final EntityManager entityManager;
 
-    /** @param stoppedAt 일시정지와 해제 가운데 먼저 일어난 시각. 멈추지 않았으면 null */
+    /**
+     * @param linkedAt 연결한 시각(trainer_links.created_at)
+     * @param stoppedAt 일시정지와 해제 가운데 먼저 일어난 시각. 멈추지 않았으면 null
+     */
     record Party(String linkId, String applicationId, String memberId, String trainerId, boolean trainer, boolean ended,
-                 Instant stoppedAt) {
+                 Instant linkedAt, Instant stoppedAt) {
         @Override
         public String toString() {
             return "Party[trainer=" + trainer + ", ended=" + ended + "]";
@@ -151,6 +155,7 @@ class PtSettlementGate {
             .map(time -> time.toInstant(ZoneOffset.UTC)).min(Instant::compareTo).orElse(null);
         String trainerId = rs.getString("trainer_id");
         return new Party(rs.getString("link_id"), rs.getString("application_id"), rs.getString("member_id"), trainerId,
-            trainerId.equals(userId), revokedAt != null, stoppedAt);
+            trainerId.equals(userId), revokedAt != null,
+            rs.getObject("created_at", LocalDateTime.class).toInstant(ZoneOffset.UTC), stoppedAt);
     }
 }

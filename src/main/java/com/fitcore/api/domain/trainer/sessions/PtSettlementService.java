@@ -228,9 +228,13 @@ public class PtSettlementService {
         PtSessionLedger ledger = state.ledger();
         List<Appointment> unprocessed = state.lessons().stream().filter(state::unprocessed).toList();
         return new Settlement(party.linkId(), party.applicationId(), party.ended() ? "ENDED" : "PAUSED",
-            DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(party.stoppedAt().atZone(PtSessionAppointments.KST)),
+            kst(party.linkedAt()), kst(party.stoppedAt()),
             ledger.version(), ledger.registered(), ledger.completed(), ledger.deducted(), ledger.remaining(),
             unprocessed.stream().limit(MAX_UNPROCESSED).map(PtSettlementService::view).toList(), unprocessed.size());
+    }
+
+    private static String kst(Instant time) {
+        return DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(time.atZone(PtSessionAppointments.KST));
     }
 
     private static AppointmentView view(Appointment lesson) {

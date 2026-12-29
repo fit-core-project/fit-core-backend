@@ -377,6 +377,25 @@ class PtSettlementTest {
 
     // ------------------------------------------------------------ 목록과 입력
 
+    /** 08:30 KST 는 UTC 로 전날이다. 연결한 시각 말고는 응답에 더해진 것이 없다. */
+    @ParameterizedTest
+    @EnumSource(Stop.class)
+    void theListAndTheDetailShowWhenTheLinkWasMade(Stop stop) throws Exception {
+        jdbc.update("UPDATE trainer_links SET created_at = ? WHERE link_id = ?", utc(day, "08:30"), link);
+        stop(stop, "12:00");
+
+        for (String actor : List.of(trainer, member)) {
+            JsonNode detail = ok(call(actor, get(settlement(link))));
+            assertThat(detail.path("linkedAt").asText()).isEqualTo(day + "T08:30:00+09:00");
+            assertThat(detail.path("stoppedAt").asText()).isEqualTo(day + "T12:00:00+09:00");
+            List<String> fields = new ArrayList<>();
+            detail.fieldNames().forEachRemaining(fields::add);
+            assertThat(fields).containsExactlyInAnyOrder("linkId", "applicationId", "state", "linkedAt", "stoppedAt",
+                "version", "registered", "completed", "deducted", "remaining", "unprocessed", "unprocessedCount");
+            assertThat(ok(call(actor, get(LIST))).path("items")).containsExactly(detail);
+        }
+    }
+
     @Test
     void stoppedLinksAndPastLessonsArePaged() throws Exception {
         ok(grant(0, 10));

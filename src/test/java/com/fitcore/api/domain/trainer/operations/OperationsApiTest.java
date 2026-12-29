@@ -3,6 +3,8 @@ package com.fitcore.api.domain.trainer.operations;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
@@ -33,12 +35,14 @@ import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.fitcore.api.domain.trainer.ApprovedLinkFixture;
 import com.fitcore.api.domain.trainer.account.AccountAuditAction;
+import com.fitcore.api.domain.trainer.account.OperatorGuard;
 import com.fitcore.api.domain.trainer.privacy.ConsentPurpose;
 import com.fitcore.api.domain.user.entity.UserProfileEntity;
 import com.fitcore.api.domain.user.enums.UserStatus;
@@ -72,6 +76,9 @@ class OperationsApiTest {
     private TokenProvider tokenProvider;
     @Autowired
     private UserRepository users;
+    /** 따로 허용하지 않으면 false 다. 소유자는 OperatorGuard 없이도 통과해야 한다. */
+    @MockitoBean
+    private OperatorGuard operatorGuard;
 
     private Login owner;
 
@@ -91,30 +98,73 @@ class OperationsApiTest {
 
     // ---- 권한 ----
 
+    /** 역할 값도 소유자의 위임도 그것만으로는 권한이 아니다. 요청에 적은 다른 사람의 ID 는 보지 않는다. */
     @Test
-    void onlyTheOwnerAndDelegatedAdminsCanRead() throws Exception {
+    void onlyTheOwnerAndAllowedOperatorsCanRead() throws Exception {
         mockMvc.perform(get(PATH)).andExpect(status().isUnauthorized());
+        Login operator = login("MEMBER", subject());
+        allow(operator);
         Login legacyAdmin = login("MEMBER", subject());
         jdbc.update("UPDATE user_profiles SET role = 'ROLE_ADMIN' WHERE user_id = ?", legacyAdmin.userId());
         Login adminWithoutDelegation = login("ADMIN", subject());
+        Login delegate = delegate();
+        mockMvc.perform(authorized(get("/api/admin/exercises"), delegate)).andExpect(status().isOk());
         for (Login other : List.of(login("MEMBER", subject()), login("TRAINER", subject()), legacyAdmin,
-            adminWithoutDelegation)) {
-            read(other).andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("ACCOUNT_ACCESS_DENIED"))
-                .andExpect(jsonPath("$.backup").doesNotExist());
+            adminWithoutDelegation, delegate)) {
+            denied(read(other));
+            for (Login claimed : List.of(owner, operator)) {
+                denied(mockMvc.perform(authorized(get(PATH), other)
+                    .param("userId", claimed.userId()).param("actorId", claimed.userId())));
+            }
         }
 
-        Login delegate = delegate();
-        for (Login admin : List.of(owner, delegate)) {
-            read(admin).andExpect(status().isOk())
+        for (Login reader : List.of(owner, operator)) {
+            read(reader).andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")));
         }
     }
 
-    /** /api/trainer/** 는 샌드박스에서 열려 있으므로 합성 계정으로 바뀐 요청이 관리자로 통과하면 안 된다. */
+    /** 토큰은 그대로인데 권한만 끝난 경우. 다음 요청부터 막힌다. */
     @Test
-    void aSandboxPersonaIsNeverAnAdmin() throws Exception {
+    void accessEndsWithTheNextRequest() throws Exception {
+        Login operator = login("MEMBER", subject());
+        allow(operator);
+        read(operator).andExpect(status().isOk());
+        when(operatorGuard.allowed(operator.userId())).thenReturn(false);
+        denied(read(operator));
+        allow(operator);
+        read(operator).andExpect(status().isOk());
+        jdbc.update("DELETE FROM social_accounts WHERE user_id = ?", operator.userId());
+        read(operator).andExpect(status().isUnauthorized());
+
+        read(owner).andExpect(status().isOk());
+        jdbc.update("UPDATE social_accounts SET provider_id = ? WHERE user_id = ?", subject(), owner.userId());
+        denied(read(owner));
+        jdbc.update("UPDATE social_accounts SET provider_id = ? WHERE user_id = ?", OWNER_SUBJECT, owner.userId());
+        read(owner).andExpect(status().isOk());
+        jdbc.update("UPDATE user_profiles SET account_role = 'MEMBER' WHERE user_id = ?", owner.userId());
+        denied(read(owner));
+    }
+
+    /** 어느 소셜 로그인인지 알 수 없는 예전 토큰. 로그인은 유지되지만 소유자도 운영자도 지표를 볼 수 없다. */
+    @Test
+    void aTokenWithoutItsSocialLoginIsNotEnough() throws Exception {
+        Login operator = login("ADMIN", subject());
+        allow(operator);
+        for (Login reader : List.of(owner, operator)) {
+            read(reader).andExpect(status().isOk());
+            denied(read(new Login(reader.userId(), token(reader.userId(), null))));
+        }
+    }
+
+    /**
+     * /api/trainer/** 는 샌드박스에서 열려 있으므로 합성 계정으로 바뀐 요청이 통과하면 안 된다. OperatorGuard 가 잘못 허용해도
+     * 마찬가지다.
+     */
+    @Test
+    void aSandboxPersonaIsNeverAReader() throws Exception {
         createSandbox();
+        when(operatorGuard.allowed(anyString())).thenReturn(true);
         for (String persona : List.of("TRAINER", "MEMBER_1")) {
             mockMvc.perform(authorized(get(PATH), owner).header(SandboxFilter.HEADER, persona))
                 .andExpect(status().isForbidden())
@@ -391,13 +441,27 @@ class OperationsApiTest {
         String socialAccountId = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO social_accounts (id, user_id, provider, provider_id) VALUES (?, ?, 'kakao', ?)",
             socialAccountId, userId, subject);
+        return new Login(userId, token(userId, socialAccountId));
+    }
+
+    private String token(String userId, String socialAccountId) {
         UserProfileEntity user = users.findById(userId).orElseThrow();
-        return new Login(userId, tokenProvider.createToken(new UsernamePasswordAuthenticationToken(
-            new PrincipalDetails(user, Map.of(), socialAccountId), null, List.of()), null));
+        return tokenProvider.createToken(new UsernamePasswordAuthenticationToken(
+            new PrincipalDetails(user, Map.of(), socialAccountId), null, List.of()), null);
+    }
+
+    private void allow(Login operator) {
+        when(operatorGuard.allowed(operator.userId())).thenReturn(true);
     }
 
     private ResultActions read(Login login) throws Exception {
         return mockMvc.perform(authorized(get(PATH), login));
+    }
+
+    private static void denied(ResultActions response) throws Exception {
+        response.andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("ACCOUNT_ACCESS_DENIED"))
+            .andExpect(jsonPath("$.backup").doesNotExist());
     }
 
     private static MockHttpServletRequestBuilder authorized(MockHttpServletRequestBuilder request, Login login) {

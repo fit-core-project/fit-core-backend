@@ -12,11 +12,11 @@ public final class PtSettlementDtos {
     }
 
     /**
-     * 멈춘 연결 하나. state 는 PAUSED 또는 ENDED 이고 stoppedAt 은 KST 다. registered 와 remaining 은 유효한 등록이 없으면
-     * null 로, 0(소진)과 다르다.
+     * 멈춘 연결 하나. state 는 PAUSED 또는 ENDED 다. linkedAt(연결한 시각)과 stoppedAt 은 같은 형식의 KST 다. registered 와
+     * remaining 은 유효한 등록이 없으면 null 로, 0(소진)과 다르다.
      */
     public record Settlement(
-        String linkId, String applicationId, String state, String stoppedAt,
+        String linkId, String applicationId, String state, String linkedAt, String stoppedAt,
         long version, Long registered, long completed, long deducted, Long remaining,
         List<AppointmentView> unprocessed, int unprocessedCount
     ) {
