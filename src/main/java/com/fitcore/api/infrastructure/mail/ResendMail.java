@@ -2,32 +2,21 @@ package com.fitcore.api.infrastructure.mail;
 
 import lombok.extern.slf4j.Slf4j;
 
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.List;
 import java.util.regex.Pattern;
 
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * Resend 의 HTTPS API 로 메일을 보낸다. 키가 없으면 꺼져 있고 어디에도 연결하지 않는다.
- *
- * <p>주소는 고정이고 리다이렉트를 따라가지 않으므로 키가 다른 서버로 나가지 않는다. 키, 받는 사람, 본문, 제공자의 응답은
- * 로그와 예외에 남기지 않는다.
+ * 더는 쓰지 않는다. 메일은 {@link SesTransactionalMail} 로만 나간다. 빈이 아니고 키 설정도 읽지 않으며 만드는 곳은 테스트뿐이라
+ * 서버는 Resend 에 연결하지 않는다. 다시 빈으로 만들지 말고 지운다.
  */
 @Slf4j
-@Component
-public class ResendMail implements TransactionalMail {
+class ResendMail implements TransactionalMail {
     static final String ENDPOINT = "https://api.resend.com/emails";
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(10);
     /** 헤더에 넣을 값이라 공백과 보이지 않는 문자를 받지 않는다. */
     private static final Pattern API_KEY = Pattern.compile("[\\x21-\\x7E]+");
     /** "이름 <주소>" 또는 주소. */
@@ -43,11 +32,6 @@ public class ResendMail implements TransactionalMail {
         public String toString() {
             return "Email[redacted]";
         }
-    }
-
-    @Autowired
-    public ResendMail(@Value("${app.mail.api-key:}") String apiKey, @Value("${app.mail.from:}") String from) {
-        this(apiKey, from, RestClient.builder().requestFactory(requestFactory()));
     }
 
     ResendMail(String apiKey, String from, RestClient.Builder builder) {
@@ -81,12 +65,5 @@ public class ResendMail implements TransactionalMail {
         if (status == null || !status.is2xxSuccessful()) {
             throw new MailDeliveryException("http_" + (status == null ? "none" : status.value()));
         }
-    }
-
-    private static JdkClientHttpRequestFactory requestFactory() {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-            .connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build());
-        factory.setReadTimeout(READ_TIMEOUT);
-        return factory;
     }
 }
