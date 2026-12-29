@@ -33,4 +33,6 @@ One optional field is added. Every other field keeps its name and type.
 - Applied only if the increase fits what is left after stored external use and all `HELD`, `UNKNOWN` and `SETTLED`
   amounts in both pools. Otherwise nothing is written and new paid calls are refused. Settlement still works.
 - The refusal lasts until a restart in which the amount fits, or in which the property is removed.
+- If the cycle is not stored yet, restarting with the property never recovers, because only a normal paid call stores
+  the cycle. Start without the property, let one call register the cycle, then restart with the property.
 - Restarting with the same value does nothing. A lower value, or removing the property, does not release what is stored.
