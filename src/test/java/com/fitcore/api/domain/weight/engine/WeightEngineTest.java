@@ -274,6 +274,29 @@ class WeightEngineTest {
     }
 
     @Test
+    void aLightSetOnTheWayUpKeepsThePlan() {
+        today = List.of(set(60, 12, 8.0));
+        Recommendation plan = decide();
+        assertThat(plan.targetKg()).isEqualTo(100);
+        assertThat(plan.action()).isEqualTo("KEEP");
+
+        condition = new Condition(null, false, true, false, false, false, null);
+        assertThat(decide().targetKg()).as("still a deload").isEqualTo(90);
+
+        today = List.of(set(60, 8, 2.0));
+        assertThat(decide().targetKg()).as("60 kg was enough today").isEqualTo(60);
+    }
+
+    @Test
+    void aSetWithoutItsWeightBlocksAnIncrease() {
+        twoAtCeiling = true;
+        today = List.of(new SetLog(null, 3, 0.0, null, true, false, false, false));
+
+        assertThat(decide().targetKg()).isEqualTo(100);
+        assertThat(decide().reasons()).containsExactly("TODAY_WEIGHT_UNKNOWN");
+    }
+
+    @Test
     void warmupsAreNotWorkSets() {
         today = List.of(new SetLog(40.0, 5, 0.0, null, true, false, false, true));
 
@@ -333,7 +356,10 @@ class WeightEngineTest {
         limits = new Constraints(null, null, null, true, false);
         assertThat(decide().reasons()).containsExactly("TRAINER_NO_INCREASE");
         assertThat(decide().targetKg()).isEqualTo(100);
+        today = List.of(set(110, 8, 2.0));
+        assertThat(decide().targetKg()).as("a heavier set of the lifter's own choice").isEqualTo(100);
 
+        today = List.of();
         limits = new Constraints(null, 101.0, null, false, false);
         assertThat(decide().targetKg()).isEqualTo(100);
         assertThat(decide().reasons()).contains("TRAINER_LIMIT");
@@ -414,6 +440,9 @@ class WeightEngineTest {
 
         assertThat(result.action()).isEqualTo("NO_LOAD");
         assertThat(result.targetKg()).isNull();
+
+        recentPain = true;
+        assertThat(decide().explanation()).contains("아프면 바로 멈추세요");
     }
 
     @Test
@@ -538,6 +567,7 @@ class WeightEngineTest {
         invalidEquipment(null, Double.NaN, null, null);
         invalidEquipment(null, 2.5, 50.0, 40.0);
         invalidEquipment(List.of(10.0), null, 20.0, 30.0);
+        invalidEquipment(null, 2.5, null, 2.0);
     }
 
     @Test
