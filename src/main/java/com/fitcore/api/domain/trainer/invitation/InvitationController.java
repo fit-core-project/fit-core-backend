@@ -102,13 +102,15 @@ public class InvitationController {
     }
 
     @GetMapping("/pending")
-    @Operation(summary = "가입하면서 쓴 회원 초대 중 동의가 남은 것")
+    @Operation(summary = "가입하면서 쓴 회원 초대와 신청 QR 중 동의가 남은 것",
+        description = "kind 는 MEMBER 또는 APPLICATION 이며, APPLICATION 의 expiresAt 은 null 입니다.")
     public ResponseEntity<List<Pending>> pending() {
         return ResponseEntity.ok(invitationService.pending());
     }
 
     @PostMapping("/{invitationId}/accept")
-    @Operation(summary = "가입하면서 쓴 회원 초대 마치기", description = "동의를 기록하고 정원 안에서 연결합니다.")
+    @Operation(summary = "가입하면서 쓴 초대 마치기",
+        description = "동의를 기록합니다. MEMBER 는 정원 안에서 연결하고, APPLICATION 은 트레이너가 승인해야 연결되는 신청만 만듭니다.")
     public ResponseEntity<Claimed> accept(@PathVariable String invitationId, @RequestBody AcceptRequest request) {
         return ResponseEntity.ok(invitationService.accept(invitationId, request.serviceConsentVersion()));
     }

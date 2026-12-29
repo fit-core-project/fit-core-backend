@@ -72,6 +72,7 @@ class InvitationIntegrationTest {
     private static final String BASE = "/api/v1/invitations";
     private static final String QR = BASE + "/application-qr";
     private static final String MEMBERS = "/api/trainer/members";
+    private static final String RELATIONSHIPS = "/api/trainer/relationships";
     private static final String CONSENT = ConsentPurpose.SERVICE.version();
 
     @Autowired
@@ -593,6 +594,273 @@ class InvitationIntegrationTest {
         assertThat(race(List.of(attempt, attempt, attempt))).containsExactlyInAnyOrder(true, false, false);
     }
 
+    // ---------------------------------------------------------------- QR 가입의 남은 동의
+
+    @Test
+    void aQrSignupWaitsForConsentAndThenOnlyMakesOneApplication() throws Exception {
+        capacity(trainer, 1);
+        String code = qr(trainer);
+        String created = signUp(code);
+
+        // 가입만으로는 신청, 연결, 동의, 자리 중 아무것도 생기지 않고, 남긴 기록에 코드나 해시도 없다.
+        assertThat(count("trainer_memberships", "member_id", created) + count("trainer_links", "member_id", created)
+            + count("trainer_privacy_consents", "user_id", created)).isZero();
+        assertThat(memberships.capacity(trainer)).isEqualTo(new Capacity(1, 0, 1));
+        assertThat(json(call(trainer, get(MEMBERS)))).isEmpty();
+        assertThat(jdbc.queryForList("SELECT * FROM invitation_qr_signups WHERE user_id = ?", created).toString())
+            .contains(created).doesNotContain(code, InvitationCodes.hash(code));
+
+        MockHttpServletResponse listed = call(created, get(BASE + "/pending"));
+        assertThat(listed.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(text(listed)).doesNotContain(code, trainer, created);
+        JsonNode waiting = json(listed);
+        assertThat(waiting).hasSize(1);
+        assertThat(fields(waiting.get(0))).containsExactlyInAnyOrder("invitationId", "kind", "inviterName", "expiresAt");
+        assertThat(waiting.get(0).path("kind").asText()).isEqualTo("APPLICATION");
+        assertThat(waiting.get(0).path("inviterName").asText()).isEqualTo("코치");
+        assertThat(waiting.get(0).path("expiresAt").isNull()).isTrue();
+        String id = waiting.get(0).path("invitationId").asText();
+
+        assertError(accept(created, id, null), 409, "TRAINER_SERVICE_CONSENT_REQUIRED");
+        assertError(accept(created, id, "2000-01-01.1"), 409, "HTTP_409");
+        assertThat(count("trainer_memberships", "member_id", created)).isZero();
+        assertThat(pendingId(created)).isEqualTo(id);
+
+        JsonNode accepted = json(accept(created, id, CONSENT));
+        assertThat(accepted.path("result").asText()).isEqualTo("APPLICATION_PENDING");
+        assertThat(accepted.path("membership").path("status").asText()).isEqualTo("PENDING");
+        assertThat(accepted.path("membership").path("linkId").isNull()).isTrue();
+        assertThat(consent.serviceAllowed(created)).isTrue();
+        assertThat(memberships.approvedTrainerIds(created)).isEmpty();
+        assertThat(memberships.capacity(trainer).activeCount()).isZero();
+        assertThat(json(call(created, get(BASE + "/pending")))).isEmpty();
+
+        // 다시 보내도 같은 신청이다. 이미 낸 신청은 QR 을 바꿔도 남는다.
+        assertThat(json(accept(created, id, null))).isEqualTo(accepted);
+        qr(trainer);
+        assertThat(json(accept(created, id, CONSENT))).isEqualTo(accepted);
+        assertThat(count("trainer_memberships", "member_id", created)).isEqualTo(1);
+
+        String applicationId = accepted.path("membership").path("applicationId").asText();
+        assertThat(call(trainer, post(MEMBERS + "/{id}/approve", applicationId)).getStatus()).isEqualTo(200);
+        assertThat(memberships.approvedTrainerIds(created)).containsExactly(trainer);
+        assertThat(json(accept(created, id, null)).path("result").asText()).isEqualTo("MEMBER_LINKED");
+    }
+
+    @Test
+    void aMemberReservationHasTheSamePendingFieldsWithItsOwnKind() throws Exception {
+        capacity(trainer, 1);
+        JsonNode waiting = json(call(signUp(code(trainer, "MEMBER")), get(BASE + "/pending")));
+        assertThat(waiting).hasSize(1);
+        assertThat(fields(waiting.get(0))).containsExactlyInAnyOrder("invitationId", "kind", "inviterName", "expiresAt");
+        assertThat(waiting.get(0).path("kind").asText()).isEqualTo("MEMBER");
+        assertThat(waiting.get(0).path("expiresAt").isNull()).isFalse();
+    }
+
+    @Test
+    void onlyAnAccountThatSignedUpWithTheQrCanAcceptIt() throws Exception {
+        String other = user("TRAINER", "다른 코치");
+        String code = qr(trainer);
+        String created = signUp(code);
+        String sameQr = signUp(code);
+        String otherQr = signUp(qr(other));
+        String id = pendingId(created);
+        assertThat(pendingId(sameQr)).isEqualTo(id);
+        assertThat(pendingId(otherQr)).isNotEqualTo(id);
+
+        assertThat(json(call(member, get(BASE + "/pending")))).isEmpty();
+        for (String stranger : List.of(member, otherQr)) {
+            assertError(accept(stranger, id, CONSENT), 404, "INVITATION_NOT_FOUND");
+            assertThat(consent.serviceAllowed(stranger)).isFalse();
+        }
+        assertError(accept(trainer, id, CONSENT), 403, "ACCOUNT_ACCESS_DENIED");
+        assertThat(count("trainer_memberships", "trainer_id", trainer)).isZero();
+
+        // 같은 QR 로 가입한 두 사람은 서로의 결과에 영향을 주지 않는다.
+        assertThat(accept(created, id, CONSENT).getStatus()).isEqualTo(200);
+        assertThat(pendingId(sameQr)).isEqualTo(id);
+        assertThat(accept(sameQr, id, CONSENT).getStatus()).isEqualTo(200);
+        assertThat(count("trainer_memberships", "trainer_id", trainer)).isEqualTo(2);
+    }
+
+    @Test
+    void aQrReferenceEndsWithItsQrItsIssuerOrItsAccount() throws Exception {
+        String rotated = signUp(qr(trainer));
+        String rotatedId = pendingId(rotated);
+        String revoked = signUp(qr(trainer));
+        String revokedId = pendingId(revoked);
+        assertThat(call(trainer, delete(QR)).getStatus()).isEqualTo(204);
+
+        String code = qr(trainer);
+        String suspended = signUp(code);
+        String suspendedId = pendingId(suspended);
+        changeAccount(suspended, "MEMBER", "BANNED");
+        changeAccount(suspended, "MEMBER", "ACTIVE");
+        assertThat(json(call(suspended, get(BASE + "/pending")))).isEmpty();
+        assertInvalid(accept(suspended, suspendedId, CONSENT));
+
+        String issuerSuspended = signUp(code);
+        String issuerSuspendedId = pendingId(issuerSuspended);
+        changeAccount(trainer, "TRAINER", "BANNED");
+        changeAccount(trainer, "TRAINER", "ACTIVE");
+
+        for (List<String> ended : List.of(List.of(rotated, rotatedId), List.of(revoked, revokedId),
+            List.of(suspended, suspendedId), List.of(issuerSuspended, issuerSuspendedId))) {
+            assertThat(json(call(ended.get(0), get(BASE + "/pending")))).isEmpty();
+            assertInvalid(accept(ended.get(0), ended.get(1), CONSENT));
+            assertThat(consent.serviceAllowed(ended.get(0))).isFalse();
+        }
+        assertThat(count("trainer_memberships", "trainer_id", trainer)).isZero();
+    }
+
+    @Test
+    void anAcceptedReferenceNeverReopensAnEndedApplication() throws Exception {
+        String created = signUp(qr(trainer));
+        String id = pendingId(created);
+        String applicationId = json(accept(created, id, CONSENT)).path("membership").path("applicationId").asText();
+        assertThat(call(trainer, post(MEMBERS + "/{id}/reject", applicationId)).getStatus()).isEqualTo(200);
+
+        assertInvalid(accept(created, id, CONSENT));
+        assertThat(json(call(created, get(BASE + "/pending")))).isEmpty();
+        assertThat(count("trainer_memberships", "member_id", created)).isEqualTo(1);
+    }
+
+    @Test
+    void aFailedQrSignupLeavesNoReference() throws Exception {
+        String code = qr(trainer);
+        long before = users.count();
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            signup.claim(code, newUser(null));
+            throw new IllegalStateException("later signup step");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(users.count()).isEqualTo(before);
+        String qrId = json(call(trainer, get(QR))).path("invitationId").asText();
+        assertThat(count("invitation_qr_signups", "invitation_id", qrId)).isZero();
+    }
+
+    @Test
+    void theExistingMembershipRoutesCannotUseTheQrOrItsReference() throws Exception {
+        capacity(trainer, 5);
+        String code = qr(trainer);
+        String created = signUp(code);
+        String id = pendingId(created);
+        privacy.grant(created, ConsentPurpose.SERVICE, CONSENT);
+
+        assertThat(applyWithJoinCode(created, code).getStatus()).isEqualTo(404);
+        assertThat(call(trainer, post(MEMBERS + "/{id}/approve", id)).getStatus()).isEqualTo(404);
+        assertThat(call(trainer, post(MEMBERS + "/{id}/reject", id)).getStatus()).isEqualTo(404);
+        assertThat(call(created, delete(MEMBERS + "/applications/{id}", id)).getStatus()).isEqualTo(404);
+        assertThat(count("trainer_memberships", "member_id", created) + count("trainer_links", "member_id", created))
+            .isZero();
+        assertThat(pendingId(created)).isEqualTo(id);
+
+        // 참여 코드로 먼저 신청했으면 새 신청을 더 만들지 않고 그 신청을 돌려주며 끝난다.
+        String joinCode = json(call(trainer, post(MEMBERS + "/code"))).path("code").asText();
+        JsonNode applied = json(applyWithJoinCode(created, joinCode));
+        assertThat(applied.path("status").asText()).isEqualTo("PENDING");
+        JsonNode accepted = json(accept(created, id, null));
+        assertThat(accepted.path("result").asText()).isEqualTo("APPLICATION_PENDING");
+        assertThat(accepted.path("membership")).isEqualTo(applied);
+        assertThat(count("trainer_memberships", "member_id", created)).isEqualTo(1);
+        assertThat(json(call(created, get(BASE + "/pending")))).isEmpty();
+    }
+
+    @Test
+    void competingAcceptsMakeOneApplicationAndARotationHasOneWinner() throws Exception {
+        String code = qr(trainer);
+        String created = signUp(code);
+        String late = signUp(code);
+        String id = pendingId(created);
+        Callable<String> attempt =
+            () -> json(accept(created, id, CONSENT)).path("membership").path("applicationId").asText();
+        assertThat(race(List.of(attempt, attempt, attempt)).stream().distinct().toList())
+            .hasSize(1).doesNotContain("");
+        assertThat(count("trainer_memberships", "member_id", created)).isEqualTo(1);
+
+        List<Integer> statuses = race(List.<Callable<Integer>>of(
+            () -> accept(late, id, CONSENT).getStatus(), () -> call(trainer, post(QR)).getStatus()));
+        assertThat(statuses).isIn(List.of(200, 201), List.of(404, 201));
+        assertThat(count("trainer_memberships", "member_id", late)).isEqualTo(statuses.get(0) == 200 ? 1 : 0);
+        assertThat(consent.serviceAllowed(late)).isEqualTo(statuses.get(0) == 200);
+    }
+
+    // ---------------------------------------------------------------- 일시 중지와 트레이너 변경 (V38)
+
+    @Test
+    void noInvitationRestartsAPausedRelationship() throws Exception {
+        capacity(trainer, 2);
+        String qr = qr(trainer);
+        String created = signUp(qr);
+        String id = pendingId(created);
+        String used = code(trainer, "MEMBER");
+        String linkId = json(claim(created, used, CONSENT)).path("membership").path("linkId").asText();
+        assertThat(call(trainer, post(RELATIONSHIPS + "/{id}/pause", linkId)).getStatus()).isEqualTo(200);
+
+        String fresh = code(trainer, "MEMBER");
+        for (String code : List.of(used, fresh, qr)) {
+            assertError(claim(created, code, CONSENT), 409, "TRAINER_RELATIONSHIP_PAUSED");
+        }
+        assertError(accept(created, id, CONSENT), 409, "TRAINER_RELATIONSHIP_PAUSED");
+        assertThat(statusOf(trainer, fresh)).isEqualTo("ACTIVE");
+        assertThat(memberships.approvedTrainerIds(created)).isEmpty();
+        assertThat(memberships.capacity(trainer).activeCount()).isZero();
+        assertThat(count("trainer_links", "member_id", created)).isEqualTo(1);
+        assertThat(count("trainer_memberships", "member_id", created)).isEqualTo(1);
+
+        assertThat(call(created, json(post(RELATIONSHIPS + "/{id}/resume", linkId), objectMapper.writeValueAsString(
+            Map.of("confirmed", true, "noticeVersion", CONSENT)))).getStatus()).isEqualTo(200);
+        assertThat(memberships.requireApprovedLink(trainer, created)).isEqualTo(linkId);
+    }
+
+    @Test
+    void anotherTrainersInvitationNeedsTheMembersTransferAndTheApproval() throws Exception {
+        String other = user("TRAINER", "다른 코치");
+        capacity(trainer, 1);
+        capacity(other, 1);
+        String created = signUp(qr(other));
+        String id = pendingId(created);
+        String linkId = json(claim(created, code(trainer, "MEMBER"), CONSENT))
+            .path("membership").path("linkId").asText();
+
+        // 회원 초대로는 지금 트레이너를 바꿀 수 없고, 중지한 트레이너도 지금 트레이너다.
+        String direct = code(other, "MEMBER");
+        assertError(claim(created, direct, null), 409, "TRAINER_MEMBER_HAS_TRAINER");
+        assertThat(call(trainer, post(RELATIONSHIPS + "/{id}/pause", linkId)).getStatus()).isEqualTo(200);
+        assertError(claim(created, direct, null), 409, "TRAINER_MEMBER_HAS_TRAINER");
+        assertThat(statusOf(other, direct)).isEqualTo("ACTIVE");
+        assertThat(count("trainer_memberships", "trainer_id", other)).isZero();
+
+        // QR 은 신청만 만든다. 회원이 변경을 승인하기 전에는 새 트레이너도 승인할 수 없다.
+        String applicationId = json(accept(created, id, null)).path("membership").path("applicationId").asText();
+        assertError(call(other, post(MEMBERS + "/{id}/approve", applicationId)), 409, "TRAINER_MEMBER_HAS_TRAINER");
+        assertThat(call(created, json(post(RELATIONSHIPS + "/transfers"), objectMapper.writeValueAsString(
+            Map.of("applicationId", applicationId, "fromLinkId", linkId, "confirmed", true)))).getStatus())
+            .isEqualTo(200);
+
+        // 변경을 승인했어도 정원은 그대로 지켜지고, 실패하면 예전 연결이 남는다.
+        String seated = user("MEMBER", null);
+        String seat = json(claim(seated, direct, CONSENT)).path("membership").path("linkId").asText();
+        assertError(call(other, post(MEMBERS + "/{id}/approve", applicationId)), 409, "TRAINER_CAPACITY_FULL");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM trainer_links WHERE link_id = ? AND revoked_at IS NULL",
+            Integer.class, linkId)).isEqualTo(1);
+        assertThat(call(seated, delete("/api/trainer/links/{id}", seat)).getStatus()).isEqualTo(204);
+        assertThat(call(other, post(MEMBERS + "/{id}/approve", applicationId)).getStatus()).isEqualTo(200);
+        assertThat(memberships.approvedTrainerIds(created)).containsExactly(other);
+        assertThat(json(accept(created, id, null)).path("result").asText()).isEqualTo("MEMBER_LINKED");
+    }
+
+    @Test
+    void twoTrainersLinksUsedAtOnceConnectOnlyOne() throws Exception {
+        String other = user("TRAINER", "다른 코치");
+        capacity(trainer, 1);
+        capacity(other, 1);
+        String first = code(trainer, "MEMBER");
+        String second = code(other, "MEMBER");
+        assertThat(race(List.<Callable<Integer>>of(() -> claim(member, first, CONSENT).getStatus(),
+            () -> claim(member, second, CONSENT).getStatus()))).containsExactlyInAnyOrder(200, 409);
+        assertThat(memberships.approvedTrainerIds(member)).hasSize(1);
+    }
+
     // ---------------------------------------------------------------- 샌드박스, 탈퇴, 스키마, 공개 경로
 
     @Test
@@ -611,8 +879,11 @@ class InvitationIntegrationTest {
                 .isInstanceOf(BusinessException.class);
             assertThatThrownBy(() -> signupClaim(code, synthetic)).isInstanceOf(BusinessException.class);
         }
+        String forApplication = qr(trainer);
+        assertThatThrownBy(() -> signupClaim(forApplication, synthetic)).isInstanceOf(BusinessException.class);
         assertThat(role(synthetic)).isEqualTo("MEMBER");
         assertThat(count("invitations", "actor_id", coach) + count("invitations", "user_id", synthetic)).isZero();
+        assertThat(count("invitation_qr_signups", "user_id", synthetic)).isZero();
 
         // 헤더로 합성 계정을 고른 소유자의 요청은 필터가 경로에서 막는다.
         assertThat(call(owner, post(QR).header("X-FitCore-Sandbox", "TRAINER")).getStatus()).isEqualTo(403);
@@ -627,9 +898,16 @@ class InvitationIntegrationTest {
         assertThat(statusOf(trainer, code)).isEqualTo("COMPLETED");
         assertInvalid(claim(user("MEMBER", null), code, CONSENT));
 
-        qr(trainer);
+        String qr = qr(trainer);
+        String gone = signUp(qr);
+        String left = signUp(qr);
+        purge(gone);
+        assertThat(count("invitation_qr_signups", "user_id", gone)).isZero();
+        assertThat(count("invitation_qr_signups", "user_id", left)).isEqualTo(1);
         purge(trainer);
         assertThat(count("invitations", "actor_id", trainer)).isZero();
+        assertThat(count("invitation_qr_signups", "user_id", left)).isZero();
+        assertThat(json(call(left, get(BASE + "/pending")))).isEmpty();
         assertInvalid(claim(user("MEMBER", null), code, CONSENT));
     }
 
@@ -846,6 +1124,17 @@ class InvitationIntegrationTest {
 
     private int count(String table, String column, String value) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE " + column + " = ?", Integer.class, value);
+    }
+
+    /** 기존 참여 코드 신청 (V20) */
+    private MockHttpServletResponse applyWithJoinCode(String userId, String code) throws Exception {
+        return call(userId, json(post(MEMBERS + "/applications"), objectMapper.writeValueAsString(Map.of("code", code))));
+    }
+
+    private static List<String> fields(JsonNode object) {
+        List<String> fields = new ArrayList<>();
+        object.fieldNames().forEachRemaining(fields::add);
+        return fields;
     }
 
     private JsonNode json(MockHttpServletResponse response) throws Exception {

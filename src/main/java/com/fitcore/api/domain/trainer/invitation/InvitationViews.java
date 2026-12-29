@@ -62,8 +62,12 @@ public final class InvitationViews {
     public record Preview(InvitationKind kind, String inviterName, Instant expiresAt) {
     }
 
-    /** 가입하면서 쓴 회원 초대. 동의하면 연결된다. */
-    public record Pending(String invitationId, String inviterName, Instant expiresAt) {
+    /**
+     * 가입하면서 쓴 초대. 동의하면 MEMBER 는 연결되고, APPLICATION 은 트레이너의 승인을 기다리는 신청이 된다.
+     *
+     * @param expiresAt APPLICATION 이면 원래 QR 과 같이 null
+     */
+    public record Pending(String invitationId, InvitationKind kind, String inviterName, Instant expiresAt) {
     }
 
     public enum Result {
