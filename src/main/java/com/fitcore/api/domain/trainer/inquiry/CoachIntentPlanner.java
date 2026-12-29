@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -21,6 +22,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
+import com.fitcore.api.domain.trainer.paid.PaidAiException;
 import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 import com.fitcore.api.global.auth.SandboxPrincipal;
 import com.fitcore.api.global.common.util.SecurityUtils;
@@ -119,29 +121,57 @@ public class CoachIntentPlanner {
 
     record Tool(CoachIntent.Subject subject, CoachIntent.When period) {}
 
+    /**
+     * How one planning step ended. NOT_SENT was refused by the paid gate before anything left this server. FAILED does not
+     * say whether the request arrived. Only modelRan, read from the receipt of this reservation, says that a model answered.
+     */
+    private enum Exit { DISABLED, NO_TERMS, NOT_PERMITTED, NOT_SENT, FAILED, NO_RECEIPT, REVOKED, REFUSED, ACCEPTED }
+
+    /** Fixed words only. Never the question, its terms, an account or a link. */
+    private static void route(Exit exit, boolean attempted, boolean modelRan) {
+        log.info("event=coach_route stage=PLANNER exit={} attempted={} modelRan={}", exit, attempted, modelRan);
+    }
+
     /** null means unavailable (local fallback). Empty means an explicit refusal, never fallback. */
     List<Tool> interpret(String dated, boolean selected, CoachIntent.Subject last, CoachIntent.When period) {
-        if (!enabled) return null;
+        if (!enabled) {
+            route(Exit.DISABLED, false, false);
+            return null;
+        }
         List<String> terms = CoachLexemes.read(dated);
-        if (terms.isEmpty() || terms.size() > 80) return null;
+        if (terms.isEmpty() || terms.size() > 80) {
+            route(Exit.NO_TERMS, false, false);
+            return null;
+        }
+        boolean attempted = false;
+        var ran = new AtomicBoolean();
         try {
             String id = securityUtils.getCurrentUserId();
             long epoch = access.epoch(id);
             access.requireTrainer(id);
-            if (foreignPersona()) return List.of();
+            if (foreignPersona()) {
+                route(Exit.NOT_PERMITTED, false, false);
+                return List.of();
+            }
             SemanticPlan plan = new SemanticPlan(2, terms, selected, last == null ? "UNKNOWN" : last.name(),
                 period == null ? "TODAY" : period.name());
+            attempted = true;
             List<Tool> tools = aiRestClient.post().uri("/coach-plan")
                 .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_JSON).body(plan)
                 .exchange((request, response) -> {
-                    if (response.getStatusCode().value() != 200
-                        || !modelRan(request.getHeaders(), response.getHeaders())) return null;
+                    ran.set(modelRan(request.getHeaders(), response.getHeaders()));
+                    if (response.getStatusCode().value() != 200 || !ran.get()) return null;
                     byte[] body = response.getBody().readNBytes(MAX_BODY + 1);
                     return decode(body);
                 });
-            return access.sameEpoch(id, epoch) ? tools : List.of();
+            boolean current = access.sameEpoch(id, epoch);
+            route(!current ? Exit.REVOKED : tools == null ? Exit.NO_RECEIPT : tools.isEmpty() ? Exit.REFUSED : Exit.ACCEPTED,
+                true, ran.get());
+            return current ? tools : List.of();
         } catch (RuntimeException failure) {
             refused(failure.getClass().getSimpleName());
+            route(!attempted ? Exit.NOT_PERMITTED : failure instanceof PaidAiException ? Exit.NOT_SENT : Exit.FAILED,
+                attempted, ran.get());
             return null;
         }
     }

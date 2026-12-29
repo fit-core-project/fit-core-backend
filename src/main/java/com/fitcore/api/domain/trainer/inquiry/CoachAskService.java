@@ -9,6 +9,7 @@ import java.time.format.TextStyle;
 import java.util.List;
 import java.util.Locale;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -92,6 +93,23 @@ public class CoachAskService {
 
     private enum Mode { LOCAL, AI, GUIDE, CLARIFY }
 
+    /**
+     * Where a question left this service. PLAN_* only says that the planner returned a plan or a refusal. Whether a model
+     * really ran is on the planner's own line (modelRan).
+     */
+    private enum Exit {
+        OUT_OF_SCOPE, DATE, NAMED, CHANGE, BLOCKED, GUIDE, NO_MEMBER, AMBIGUOUS, LOCAL_TOOL, PLAN_REFUSED, PLAN_HELD, PLAN_RUN
+    }
+
+    /** Words that make a comparison mean something other than "the lowest attendance" or "stalled weight" of the roster. */
+    private static final Set<String> OTHER_COMPARISON = Set.of("안", "못", "없다", "말고", "제외", "다른", "높다", "많다",
+        "최고", "최대", "잘", "이회원", "그회원", "이사람", "선택", "벤치", "벤치프레스", "프레스", "스쿼트", "데드리프트");
+
+    /** Fixed words only. Never the question, an account or a link. */
+    private static void route(Exit exit) {
+        log.info("event=coach_route stage=ANSWER exit={}", exit);
+    }
+
     /** 확인할 때의 상대와 권한·동의 세대. 끊겼다가 바로 이어져도 세대가 달라 같지 않다. */
     private record Party(String memberId, long trainerEpoch, long memberEpoch, OptionalLong sensitiveEpoch) {
     }
@@ -126,52 +144,86 @@ public class CoachAskService {
         // 우리가 답한 적이 없는 짝은 이어받지 않는다.
         if (last != null && !last.allows(lastPeriod)) throw invalid();
         if (outsideScope(question)) {
+            route(Exit.OUT_OF_SCOPE);
             return clarify("질문에 맞는 기능을 찾지 못했어요. 회원에게 허용받은 기록, PT 일정과 횟수, 앱 사용법만 안내할 수 있어요.",
                 List.of(Topic.PT_BALANCE, Topic.AGENDA, Topic.GUIDE));
         }
         // A complete usage question can contain a verb such as "approve" without requesting a change.
         // Do not send incomplete, named or mixed questions through this path.
-        if (CoachDocsQuery.title(question) != null) {
-            CoachAskResponse help = guide(question, true);
-            if (!party.equals(enter(userId, linkId, null))) throw notFound();
-            return help;
-        }
+        boolean usage = CoachDocsQuery.title(question) != null;
+        if (usage && !semanticEnabled) return localGuide(userId, linkId, question, true, party);
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         String calendar = CoachCalendarLanguage.resolve(question, today);
         if (calendar == null) {
+            route(Exit.DATE);
             return clarify("이번 주와 다음 주의 PT 일정만 조회할 수 있어요. 날짜 한 개를 지정해 주세요.",
                 List.of(Topic.AGENDA));
         }
         String dated = relativeDay(calendar, today);
         CoachIntent intent = CoachIntent.read(dated, linkId != null, last, lastPeriod);
 
-        if (semanticEnabled && intent.named()) {
+        if (semanticEnabled && intent.named() && !usage) {
+            route(Exit.NAMED);
             return clarify("이름으로는 회원을 확인하지 않아요. 해당 회원을 선택한 뒤 이름 없이 다시 물어봐 주세요.", List.of());
         }
-        if (semanticEnabled && intent.block() != CoachIntent.Block.CHANGE
-            && intent.block() != CoachIntent.Block.LIFT && intent.block() != CoachIntent.Block.COMPARE
-            && !intent.topics().contains(Topic.GUIDE)) {
+        // The planner reads every question that is safe to send, even one the server already understands. A request to
+        // change something, or a comparison that calls someone by name, is never sent.
+        boolean sendable = usage || intent.block() != CoachIntent.Block.CHANGE
+            && !(intent.block() == CoachIntent.Block.COMPARE && CoachIntent.addresses(dated));
+        if (semanticEnabled && sendable) {
             var tools = planner.interpret(dated, linkId != null, last, lastPeriod);
             if (!party.equals(enter(userId, linkId, null))) throw notFound();
-            if (tools != null) return execute(userId, linkId, dated, intent, tools, last, lastPeriod, party);
+            if (tools != null) {
+                CoachAskResponse held = tools.isEmpty() ? null : held(usage, dated, intent, tools);
+                route(tools.isEmpty() ? Exit.PLAN_REFUSED : held != null ? Exit.PLAN_HELD : Exit.PLAN_RUN);
+                return held != null ? held : execute(userId, linkId, dated, intent, tools, last, lastPeriod, party);
+            }
         }
+        if (usage) return localGuide(userId, linkId, question, true, party);
         if (intent.block() != null) {
+            route(intent.block() == CoachIntent.Block.CHANGE ? Exit.CHANGE : Exit.BLOCKED);
             List<Subject> alternatives = intent.block().alternatives;
             return clarify(intent.block().message, alternatives.isEmpty() ? intent.subjects() : alternatives);
         }
-        if (intent.ranking() != null) return rank(userId, linkId, intent);
-        if (intent.topics().isEmpty() || intent.topics().contains(Topic.GUIDE)) {
-            CoachAskResponse guide = guide(question, !intent.topics().isEmpty());
-            if (!party.equals(enter(userId, linkId, null))) throw notFound();
-            return guide;
+        if (intent.ranking() != null) {
+            route(Exit.LOCAL_TOOL);
+            return rank(userId, linkId, intent);
         }
-        // 무엇을 골라도 회원을 먼저 정해야 하면 모델을 부르지 않는다.
+        if (intent.topics().isEmpty() || intent.topics().contains(Topic.GUIDE)) {
+            return localGuide(userId, linkId, question, !intent.topics().isEmpty(), party);
+        }
+        // 무엇을 골라도 회원을 먼저 정해야 하면 이전 계약의 모델은 부르지 않는다.
         if (intent.topics().stream().allMatch(topic -> needsMember(topic, intent.who(), linkId))) {
+            route(Exit.NO_MEMBER);
             return clarify(NO_MEMBER, intent.topics());
         }
         Topic topic = intent.certain() ? intent.topics().getFirst() : semanticEnabled ? null : plan(intent);
+        route(topic == null ? Exit.AMBIGUOUS : Exit.LOCAL_TOOL);
         if (topic == null) return clarify(AMBIGUOUS, intent.topics());
         return answer(userId, linkId, intent, topic);
+    }
+
+    private CoachAskResponse localGuide(String userId, String linkId, String question, boolean asked, Party party) {
+        route(Exit.GUIDE);
+        CoachAskResponse help = guide(question, asked);
+        if (!party.equals(enter(userId, linkId, null))) throw notFound();
+        return help;
+    }
+
+    /**
+     * What the server already knows about the question limits the plan. Returns the question to ask back, or null when the
+     * plan may go on to the grounding checks. A usage question never opens a record, another lift is never answered with the
+     * bench press, and a comparison we cannot make is never answered with a similar one.
+     */
+    private static CoachAskResponse held(boolean usage, String dated, CoachIntent intent,
+                                         List<CoachIntentPlanner.Tool> tools) {
+        if (tools.size() == 1 && tools.getFirst().subject() == Topic.GUIDE) return null;
+        if (usage || intent.topics().contains(Topic.GUIDE)) return clarify(AMBIGUOUS, List.of(Topic.GUIDE));
+        CoachIntent.Block block = intent.block();
+        boolean comparable = tools.size() == 1 && tools.getFirst().subject() instanceof Ranking
+            && CoachLexemes.read(dated).stream().noneMatch(OTHER_COMPARISON::contains);
+        return block == CoachIntent.Block.LIFT || block == CoachIntent.Block.COMPARE && !comparable
+            ? clarify(block.message, block.alternatives) : null;
     }
 
     /** 복합 조회도 도구별로 권한을 재검증하고 결과가 바뀌면 내보내지 않는다. */
