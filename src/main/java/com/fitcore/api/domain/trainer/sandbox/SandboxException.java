@@ -41,6 +41,12 @@ public class SandboxException extends RuntimeException {
         return new SandboxException(HttpStatus.CONFLICT, "SANDBOX_NOT_READY", "샌드박스를 먼저 만들어 주세요.");
     }
 
+    /** 다시 시도해도 같다. 기록을 잃을 수 있으므로 스스로 고치지 않는다. */
+    static SandboxException incomplete() {
+        return new SandboxException(HttpStatus.CONFLICT, "SANDBOX_INCOMPLETE",
+            "샌드박스 계정 구성이 맞지 않아 아무것도 바꾸지 않았습니다.");
+    }
+
     static SandboxException busy() {
         return new SandboxException(HttpStatus.CONFLICT, "SANDBOX_BUSY",
             "다른 요청과 겹쳐 처리하지 못했습니다. 다시 시도해 주세요.");

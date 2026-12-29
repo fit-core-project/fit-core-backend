@@ -10,7 +10,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,8 +54,8 @@ class OwnerSandboxServiceTest {
     /** MariaDB 는 잠금 대기 시간 초과를 분류되지 않는 HY000/1205 로 알린다. 500 이 아니라 SANDBOX_BUSY 가 되어야 한다. */
     @Test
     void aMariaDbLockTimeoutWhileDeletingIsARetryableConflict() {
-        when(store.lockAccounts("owner")).thenReturn(Map.of(
-            SandboxPersona.TRAINER, "t", SandboxPersona.MEMBER_1, "m1", SandboxPersona.MEMBER_2, "m2"));
+        when(store.lockAccounts("owner")).thenReturn(Arrays.stream(SandboxPersona.values())
+            .collect(Collectors.toMap(Function.identity(), SandboxPersona::name)));
         when(records.deleteRecords(anyString())).thenThrow(new UncategorizedSQLException("delete", "DELETE",
             new SQLException("Lock wait timeout exceeded", "HY000", 1205)));
 
@@ -60,10 +63,11 @@ class OwnerSandboxServiceTest {
         verifyNoInteractions(users, consents, memberships);
     }
 
-    /** 셋이 아니면 무엇을 지울지 확실하지 않으므로 아무것도 지우지 않는다. */
+    /** 다 있지 않으면 아무것도 지우지 않는다. 회원이 둘이던 때의 샌드박스도 먼저 만들기로 채워야 한다. */
     @Test
     void anIncompleteSandboxIsNeverReset() {
-        when(store.lockAccounts("owner")).thenReturn(Map.of(SandboxPersona.TRAINER, "t", SandboxPersona.MEMBER_1, "m1"));
+        when(store.lockAccounts("owner")).thenReturn(Map.of(
+            SandboxPersona.TRAINER, "t", SandboxPersona.MEMBER_1, "m1", SandboxPersona.MEMBER_2, "m2"));
 
         assertThatThrownBy(() -> service.reset(owner)).isInstanceOf(SandboxException.class)
             .hasFieldOrPropertyWithValue("code", "SANDBOX_NOT_READY");

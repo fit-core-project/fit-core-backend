@@ -7,7 +7,7 @@ Base `6fa234a`, branch `feature/owner-quota-1229`, 2026-12-29. No migration, no 
 | `quotaScope` | Who | Individual daily total, per-feature count, per-user rolling limit | Counted under |
 | --- | --- | --- | --- |
 | `MASTER` | The verified owner, without the sandbox header | **not enforced**, still counted per day | the owner's own user ID |
-| `SANDBOX` | The owner acting as `TRAINER`, `MEMBER_1` or `MEMBER_2` | standard, separate for each persona | that persona's permanent synthetic user ID |
+| `SANDBOX` | The owner acting as `TRAINER` or `MEMBER_1` to `MEMBER_10` | standard, separate for each persona | that persona's permanent synthetic user ID |
 | `ACCOUNT` | Everyone else, including delegated admins | standard, as before | their own user ID |
 
 **Verified owner** is the existing `TrainerAccess.activeOwner`, checked against the database on every request:
@@ -52,7 +52,7 @@ Two fields are added. Nothing is removed, renamed or changed in type.
 - `unlimited` (boolean, always present): `true` only for `MASTER`.
 - `quotaScope` (string, always present): `MASTER`, `SANDBOX` or `ACCOUNT`.
 - `limits` always has all five features. **Counts are per role**: they belong to whoever the request acts as. Without the
-  header they are the owner's; with `X-FitCore-Sandbox: MEMBER_1` they are that persona's. To show all four, call once each.
+  header they are the owner's; with `X-FitCore-Sandbox: MEMBER_1` they are that persona's. To show several, call once each.
 - When `unlimited` is `true`, `used` is the real count and `limit` is the standard number for reference only. `remaining`
   always equals `limit`, never 0, so a client that does not know `unlimited` yet does not block the owner. **Do not compute
   `limit - used`** and do not show a limit.

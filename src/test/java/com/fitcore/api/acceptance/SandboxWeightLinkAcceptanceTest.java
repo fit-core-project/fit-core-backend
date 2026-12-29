@@ -34,8 +34,9 @@ class SandboxWeightLinkAcceptanceTest extends SandboxPaidSupport {
         String link = listedLink(first);
         String secondLink = listedLink(second);
         JsonNode coachSees = body(coach.call(get(LINKS)).andExpect(status().isOk()));
-        assertThat(coachSees.findValuesAsText("linkId")).containsExactlyInAnyOrder(link, secondLink);
-        assertThat(coachSees.toString()).doesNotContain(coach.id, first.id, second.id);
+        assertThat(coachSees.findValuesAsText("linkId")).contains(link, secondLink)
+            .containsExactlyInAnyOrderElementsOf(members.stream().map(this::onlyLink).toList());
+        assertThat(coachSees.toString()).doesNotContain(personaIds());
 
         // Connected is not enough: the workout has to be shared first, and then the member has to turn it on.
         first.call(change(allow(link), SHARING)).andExpect(status().isConflict());

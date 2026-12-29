@@ -77,7 +77,7 @@ class SandboxEnterTest extends SandboxJourneySupport {
         Claims ownersClaims = claims(session.access());
         var before = allRows();
 
-        for (Persona persona : List.of(coach, first, second)) {
+        for (Persona persona : personas()) {
             Instant asked = Instant.now().truncatedTo(ChronoUnit.SECONDS);
             var response = enter(session.access(), persona.key.name()).andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
@@ -149,7 +149,9 @@ class SandboxEnterTest extends SandboxJourneySupport {
     @ParameterizedTest
     @ValueSource(strings = {"", "{}", "null", "[]", "{\"persona\":null}", "{\"persona\":\"\"}", "{\"persona\":0}",
         "{\"persona\":\"0\"}", "{\"persona\":true}", "{\"persona\":[\"TRAINER\"]}", "{\"persona\":\"trainer\"}",
-        "{\"persona\":\" TRAINER\"}", "{\"persona\":\"TRAINER\\n\"}", "{\"persona\":\"MEMBER_3\"}",
+        "{\"persona\":\" TRAINER\"}", "{\"persona\":\"TRAINER\\n\"}", "{\"persona\":\"MEMBER_0\"}",
+        "{\"persona\":\"MEMBER_11\"}", "{\"persona\":\"MEMBER_01\"}", "{\"persona\":\"MEMBER_\"}",
+        "{\"persona\":\"MEMBER_10\\n\"}", "{\"persona\":\"XMEMBER_10\"}",
         "{\"persona\":\"ADMIN\"}", "{\"persona\":\"TRAINER,MEMBER_1\"}", "{\"key\":\"TRAINER\"}"})
     void anythingButOneExactPersonaIsABadRequest(String content) throws Exception {
         owner.call(post(ENTER).contentType(MediaType.APPLICATION_JSON).content(content))
@@ -197,7 +199,7 @@ class SandboxEnterTest extends SandboxJourneySupport {
             "/api/weight/sharing", "/api/weight/prescriptions", "/api/weight/feedback", "/api/weight/analytics-consent");
         List<String> trainers = List.of(MEMBERS, MEMBERS + "/capacity", INVITES, "/api/trainer/help/guides");
 
-        for (Persona persona : List.of(coach, first, second)) {
+        for (Persona persona : personas()) {
             String token = personaToken(persona.key);
             String link = onlyLink(persona == coach ? first : persona);
             List<String> screens = new ArrayList<>(everyone);
@@ -258,7 +260,7 @@ class SandboxEnterTest extends SandboxJourneySupport {
     })
     void everythingElseIsForbiddenToAPersona(String method, String path) throws Exception {
         String accounts = accountRows();
-        for (SandboxPersona key : List.of(SandboxPersona.TRAINER, SandboxPersona.MEMBER_1)) {
+        for (SandboxPersona key : List.of(SandboxPersona.TRAINER, SandboxPersona.MEMBER_1, SandboxPersona.MEMBER_10)) {
             withToken(personaToken(key), request(HttpMethod.valueOf(method), path)
                     .contentType(MediaType.APPLICATION_JSON).content("{\"confirmed\":true,\"persona\":\"MEMBER_2\"}"))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SANDBOX_ROUTE_BLOCKED"))
@@ -317,7 +319,8 @@ class SandboxEnterTest extends SandboxJourneySupport {
 
         Session rotated = refresh(session.cookie());
         withToken(entered, get(PROFILE)).andExpect(status().isOk());
-        String afterRotation = token(rotated.access(), "TRAINER");
+        String afterRotation = token(rotated.access(), "MEMBER_10");
+        withToken(afterRotation, get(PROFILE)).andExpect(status().isOk());
 
         mvc.perform(post(SESSION + "logout").header(HttpHeaders.ORIGIN, ORIGIN)
             .cookie(new Cookie(COOKIE, rotated.cookie()))).andExpect(status().isNoContent());
@@ -375,7 +378,8 @@ class SandboxEnterTest extends SandboxJourneySupport {
         "UPDATE user_profiles SET is_deleted = 1 WHERE user_id = ?"})
     void theOwnerIsVerifiedOnEveryRequest(String change) throws Exception {
         Session session = exchange(login());
-        List<String> entered = List.of(token(session.access(), "TRAINER"), token(session.access(), "MEMBER_1"));
+        List<String> entered = List.of(token(session.access(), "TRAINER"), token(session.access(), "MEMBER_1"),
+            token(session.access(), "MEMBER_10"));
         for (String token : entered) {
             withToken(token, get(PROFILE)).andExpect(status().isOk());
         }
@@ -414,7 +418,7 @@ class SandboxEnterTest extends SandboxJourneySupport {
         for (String token : before) {
             expectEnded(token);
         }
-        for (Persona persona : List.of(coach, first, second)) {
+        for (Persona persona : personas()) {
             enter(owner, persona.key.name()).andExpect(status().isOk()).andExpect(jsonPath("$.userId").value(persona.id));
             withToken(personaToken(persona.key), get(PROFILE)).andExpect(status().isOk());
         }

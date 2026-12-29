@@ -59,14 +59,14 @@ class OwnerSandboxLifecycleTest extends TrainerJourneySupport {
         LocalDateTime cutoff = LocalDateTime.of(2001, 2, 1, 0, 0);
         List<String> personas = jdbc.queryForList("SELECT user_id FROM user_profiles WHERE sandbox_owner_id = ?",
             String.class, verified.id);
-        assertThat(personas).hasSize(3);
+        assertThat(personas).hasSize(11);
         // Not yet due: nothing happens to the sandbox.
         jdbc.update("UPDATE user_profiles SET is_deleted = 1, deleted_at = ? WHERE user_id = ?", cutoff.plusDays(1), verified.id);
         assertThat(purger.purgeUser(verified.id, cutoff)).isEmpty();
         assertThat(purger.findExpiredUserIds(cutoff, 100)).isEmpty();
 
         jdbc.update("UPDATE user_profiles SET deleted_at = ? WHERE user_id = ?", cutoff.minusDays(1), verified.id);
-        assertThat(purger.purgeUser(verified.id, cutoff)).containsEntry("sandbox_accounts", 3);
+        assertThat(purger.purgeUser(verified.id, cutoff)).containsEntry("sandbox_accounts", 11);
         assertThat(purger.findExpiredUserIds(cutoff, 100)).containsExactlyInAnyOrderElementsOf(personas);
         for (String persona : personas) {
             assertThat(purger.purgeUser(persona, cutoff)).containsEntry("user_profiles", 1);

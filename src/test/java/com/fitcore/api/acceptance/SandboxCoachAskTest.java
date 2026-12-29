@@ -86,11 +86,13 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
 
         JsonNode unscheduled = answer(coach, UNSCHEDULED, null);
         assertThat(unscheduled.required("mode").asText()).isEqualTo("LOCAL");
-        assertThat(unscheduled.required("answer").asText()).contains("회원 2명 가운데", "회원은 1명");
-        assertThat(unscheduled.toString()).contains("샌드박스 회원 2").doesNotContain("샌드박스 회원 1");
-        assertThat(answer(coach, AGENDA, null).toString()).contains("수락 대기 1건", "샌드박스 회원 1");
+        assertThat(unscheduled.required("answer").asText()).contains("회원 10명 가운데", "회원은 9명");
+        // With the closing quote: the name of member 10 starts like the name of member 1.
+        assertThat(unscheduled.toString()).contains("\"샌드박스 회원 2\"", "\"샌드박스 회원 10\"")
+            .doesNotContain("\"샌드박스 회원 1\"");
+        assertThat(answer(coach, AGENDA, null).toString()).contains("수락 대기 1건", "\"샌드박스 회원 1 · ");
         assertThat(answer(coach, INACTIVE, null).required("answer").asText())
-            .contains("회원은 0명", "확인할 수 없는 회원 1명");
+            .contains("회원은 0명", "확인할 수 없는 회원 9명");
 
         assertThat(answer(coach, BALANCE, link).required("answer").asText()).contains("남은 PT는 10회");
         assertThat(answer(coach, ATTENDANCE, link).required("topic").asText()).isEqualTo("ATTENDANCE");
@@ -113,6 +115,8 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
 
         List<String> hidden = new ArrayList<>(List.of(PRIVATE_NOTE, "133", "@", link, onlyLink(second), realLink, workout,
             share, owner.id, trainer.id, member.id, coach.id, first.id, second.id));
+        hidden.addAll(personaIds());
+        members.forEach(persona -> hidden.add(onlyLink(persona)));
         for (Actor real : List.of(owner, trainer, member)) {
             hidden.add(users.findById(real.id).orElseThrow().getNickname());
         }
@@ -162,7 +166,7 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
         for (String question : List.of(GUIDE, UNSCHEDULED, BALANCE, BENCH)) {
             coach.call(ask(question, link)).andExpect(status().isNotFound());
         }
-        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 1명 가운데");
+        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 9명 가운데");
     }
 
     @Test
@@ -177,7 +181,7 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
         for (String question : List.of(GUIDE, UNSCHEDULED, BALANCE, BENCH)) {
             coach.call(ask(question, old)).andExpect(status().isNotFound());
         }
-        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 2명 가운데", "회원은 2명");
+        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 10명 가운데", "회원은 10명");
         coach.call(ask(BENCH, onlyLink(first))).andExpect(status().isNotFound());
         answer(coach, BALANCE, onlyLink(first));
     }
@@ -203,7 +207,7 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
             mvc.perform(ask(question, link)).andExpect(status().isUnauthorized());
         }
         assertThat(answer(trainer, UNSCHEDULED, null).required("answer").asText()).contains("회원 1명 가운데");
-        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 2명 가운데");
+        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 10명 가운데");
     }
 
     /** Rows written past every other check. Neither the roster nor a count may mix real and synthetic accounts. */
@@ -216,9 +220,9 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
         point(mixed, otherMember.id);
         point(realLink, first.id);
 
-        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 1명 가운데", "회원은 1명");
+        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원 9명 가운데", "회원은 9명");
         assertThat(answer(coach, AGENDA, null).required("answer").asText()).contains("일정이 없어요");
-        assertThat(answer(coach, INACTIVE, null).required("answer").asText()).contains("확인할 수 없는 회원 1명");
+        assertThat(answer(coach, INACTIVE, null).required("answer").asText()).contains("확인할 수 없는 회원 9명");
         assertThat(answer(trainer, UNSCHEDULED, null).required("answer").asText()).contains("연결된 회원이 없어요");
         for (String question : List.of(GUIDE, BALANCE, BENCH)) {
             coach.call(ask(question, mixed)).andExpect(status().isNotFound());
@@ -238,7 +242,7 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
             + " VALUES (RANDOM_UUID(), ?, 1, RANDOM_UUID(), ?, ?, 'COMPLETED', 1, 0, RANDOM_UUID(), ?, CURRENT_TIMESTAMP)",
             link, first.id, coach.id, today().atStartOfDay());
         assertThat(answer(coach, "최근 2주 출석 알려줘", link).required("answer").asText()).contains("완료 1회");
-        assertThat(answer(coach, INACTIVE, null).required("answer").asText()).contains("확인할 수 없는 회원 1명");
+        assertThat(answer(coach, INACTIVE, null).required("answer").asText()).contains("확인할 수 없는 회원 9명");
 
         agreeToService(member);
         agree(member, "SENSITIVE");
@@ -251,10 +255,10 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
             + " WHERE active_link_id = ?", member.id, member.id, member.id, link);
         jdbc.update("UPDATE trainer_shares SET item_id = ? WHERE share_id = ?", realWorkout, share);
 
-        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원은 2명");
+        assertThat(answer(coach, UNSCHEDULED, null).required("answer").asText()).contains("회원은 10명");
         assertThat(answer(coach, AGENDA, null).required("answer").asText()).contains("일정이 없어요");
         assertThat(answer(coach, "최근 2주 출석 알려줘", link).required("answer").asText()).contains("기록한 PT 수업이 없어");
-        assertThat(answer(coach, INACTIVE, null).required("answer").asText()).contains("확인할 수 없는 회원 2명");
+        assertThat(answer(coach, INACTIVE, null).required("answer").asText()).contains("확인할 수 없는 회원 10명");
         assertThat(answer(coach, WORKOUT_DAYS, link).required("answer").asText()).contains("완료 운동 기록이 없어");
         assertThat(answer(coach, BENCH, link).toString()).doesNotContain("133", "82.5");
     }
@@ -275,10 +279,10 @@ class SandboxCoachAskTest extends SandboxJourneySupport {
         String moved = jdbc.queryForObject("SELECT link_id FROM trainer_links WHERE trainer_id = ? AND member_id = ?",
             String.class, nextCoach, account(next, SandboxPersona.MEMBER_1).getUserId());
         assertThat(body(withHeader(next, "TRAINER", ask(UNSCHEDULED, null))).required("answer").asText())
-            .contains("회원 2명 가운데", "회원은 2명");
+            .contains("회원 10명 가운데", "회원은 10명");
         point(moved, second.id);
         assertThat(body(withHeader(next, "TRAINER", ask(UNSCHEDULED, null))).required("answer").asText())
-            .contains("회원 1명 가운데", "회원은 1명");
+            .contains("회원 9명 가운데", "회원은 9명");
         withHeader(next, "TRAINER", ask(BALANCE, moved)).andExpect(status().isNotFound());
     }
 
