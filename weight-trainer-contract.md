@@ -57,23 +57,8 @@ Errors use the existing `ErrorResponse`. Every response is `Cache-Control: no-st
   work. They do not see the caller's own uncommitted changes. Inside an open transaction they need a second database
   connection, so prefer to call them before opening one.
 
-Still to do centrally:
+## 4. Link identifiers and privacy
 
-- [ ] `SandboxResetCoverageTest.CHILDREN`: add `weight_trainer_permissions` and `weight_trainer_prescriptions`. That test fails
-      until then. The reset itself already removes both, through the foreign key from `trainer_links`.
-- [ ] `SandboxFilter.ALLOWED`: add `/api/weight/**`. Until then every sandbox request to these routes is blocked.
-- [ ] IDs for the frontend: see section 4.
-- [ ] Before trainers can read feedback: this permission also opens `pain`, `formIssue` and the free-text `reason`, but the
-      SENSITIVE and sharing notices tell members that pain and memos are not sent. Show a separate notice, or leave those
-      fields out of the trainer response.
-- [ ] Deletion cleanup: after a link ends or a consent is withdrawn, access is closed but the prescriptions and notes stay
-      stored until the member turns sharing off or on again, or the link or an account is deleted.
-- [ ] Release V30, V31 and V32 together. Flyway rejects a lower version that arrives after a higher one.
-- [ ] Run V31 and the lock tests on MariaDB. Only H2 was used here, and it does not reproduce InnoDB deadlocks.
+Use a current linkId from GET /api/trainer/links. On the member side, send the linkId in the trainerId field when enabling sharing. Enabled responses include the active linkId. Trainers can use the linkId for the memberId path segment of equipment, prescriptions and feedback. The server verifies the link, role, permissions and current sharing before disclosing results.
 
-## 4. Open question: how clients get the IDs
-
-These routes take `memberId`, and `PUT /sharing` takes `trainerId`. No existing member or trainer response returns either
-one: links and memberships expose only `linkId`, `applicationId` and an alias. A trainer client therefore cannot build
-`/members/{memberId}/...`, and a member with two trainers cannot choose one. Either an existing list must return the ID, or the
-contract should use `linkId`.
+Trainer feedback omits pain, form, the reason for edits and free-text notes about stopping a set. The member can still see these fields. Revocation closes access immediately. The two parties can no longer retrieve prescriptions with an inactive link, although stored rows can remain until the next permission change or account cleanup.

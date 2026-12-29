@@ -29,7 +29,4 @@ used only for that member, and separately from the opt-in analytics.
   7 days pass with a newer session. After pain, failure or bad form at some weight, heavier earlier records are not used.
 - `stopReason` counts as pain, failure or bad form by its words. `reason` is not read.
 
-## Known limits
-
-- The day of an actual is `recorded_at`, the first time the result was saved. If only the decision was sent first and the
-  actuals on a later day, they count for the first day, and may not pair with the workout of the later day.
+The first submitted set result determines its day in Korea. Accepting a suggestion before training does not backdate the actual set. Subsequent edits and retries preserve the saved time.

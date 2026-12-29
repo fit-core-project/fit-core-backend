@@ -103,6 +103,12 @@ public class WeightFeedbackService {
         }
 
         int updated = jdbc.update("UPDATE weight_feedback SET decision = :decision,"
+            // 운동 전에 수락만 한 경우 첫 실적 시각을 사용하고 재전송이나 수정으로는 옮기지 않는다.
+            + " recorded_at = CASE WHEN actual_weight_kg IS NULL AND actual_reps IS NULL"
+            + " AND actual_rir IS NULL AND failed IS NULL AND pain IS NULL AND form_issue IS NULL"
+            + " AND (:actualWeightKg IS NOT NULL OR :actualReps IS NOT NULL OR :actualRir IS NOT NULL"
+            + " OR :failed IS NOT NULL OR :pain IS NOT NULL OR :formIssue IS NOT NULL)"
+            + " THEN :now ELSE recorded_at END,"
             + " actual_weight_kg = COALESCE(:actualWeightKg, actual_weight_kg),"
             + " actual_reps = COALESCE(:actualReps, actual_reps), actual_rir = COALESCE(:actualRir, actual_rir),"
             + " failed = COALESCE(:failed, failed), form_issue = COALESCE(:formIssue, form_issue),"

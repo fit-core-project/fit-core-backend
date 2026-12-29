@@ -1,17 +1,4 @@
-# Weight equipment: notes for the integration worker
-
-Implements the GYM section of `api.md` v1. Code is in `domain/weight/gym`, table `weight_equipment` in V30.
-
-## Central registration still needed
-
-None of these files belong to this branch, so they are unchanged here.
-
-| Where | Add | Until then |
-| --- | --- | --- |
-| `OwnerSandboxStore.CASCADING_RECORDS` | `Map.entry("weight_equipment", List.of("user_id"))` | `SandboxResetCoverageTest` fails, and a sandbox reset keeps the equipment |
-| `SandboxFilter.ALLOWED` | `/api/weight/**` | Personas get 403 `SANDBOX_ROUTE_BLOCKED` |
-
-The withdrawal purge needs nothing: the table follows `user_profiles` with ON DELETE CASCADE.
+# Weight equipment and load units
 
 ## `WeightEquipmentService.current(exerciseId, equipmentId)`
 
@@ -57,20 +44,11 @@ it is null whenever `unit` is null. `recent` only holds kilograms of the same un
 - `WeightFeedbackService.record` receives `unit`. It is not stored yet.
 - V33 is on another branch. Merge it before V34 is deployed: Flyway refuses a V33 that arrives after V34.
 
-### Merging `feature/weight-fusion-1229` (read at 7cdc08c)
-
-Without these changes per-hand and assisted equipment just gets no number. The first one also closes a gap: results of a
-deleted per-hand machine would otherwise be read as `KG`.
-
-- `ActualFacts` gives every session the unit of the workout history, so results on per-hand equipment are called `KG`. A
-  session with an `equipmentId` needs the unit of that equipment (join `weight_equipment.unit`), and null if the equipment is
-  gone or its unit is null. `ActualFacts.kilograms()` drops numbers when the workouts are not `KG` and has to follow.
-- `TodaySets` builds `PreviousSet` without `unit`. `flagged` has to pass `set.unit()` on, and results reported today need the
-  unit of their equipment.
+For feedback, the server checks the original machine identifier before interpreting a load with its immutable unit. Deleting a machine never converts its results to generic kilograms.
 
 ## Behaviour that `api.md` leaves open
 
-- Everything except `selected` is required. `selected` and `sharedWithTrainer` must be JSON booleans.
+- Everything except `selected` and `unit` is required. `selected` and `sharedWithTrainer` must be JSON booleans.
 - `selected` omitted: a new equipment is not selected, an existing one keeps its state. Changing `exerciseId` drops the
   selection unless `selected` is `true`. Deleting the selected equipment selects nothing else.
 - Limits: `gymName` and `alias` 100 characters, `exerciseId` 128, 200 weights, 200 equipments per user (then 409).

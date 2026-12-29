@@ -279,6 +279,19 @@ class WeightFeedbackApiTest {
     }
 
     @Test
+    void aDecisionBeforeTrainingDoesNotBackdateTheFirstActualSetOrMoveItOnRetry() throws Exception {
+        Login login = newLogin();
+        String id = record(login, recommendation("60", null));
+        submit(login, "{\"recommendationId\":\"" + id + "\",\"decision\":\"ACCEPTED\"}").andExpect(status().isOk());
+        jdbc.update("UPDATE weight_feedback SET recorded_at='2000-01-01 00:00:00' WHERE recommendation_id=?", id);
+        String result = "{\"recommendationId\":\"" + id + "\",\"decision\":\"ACCEPTED\",\"actualReps\":8}";
+        JsonNode first = body(submit(login, result).andExpect(status().isOk()));
+        assertThat(first.required("recordedAt").asText()).doesNotStartWith("2000");
+        jdbc.update("UPDATE weight_feedback SET recorded_at='2001-01-01 00:00:00' WHERE recommendation_id=?", id);
+        JsonNode retry = body(submit(login, result).andExpect(status().isOk()));
+        assertThat(retry.required("recordedAt").asText()).startsWith("2001");
+    }
+    @Test
     void fieldsTheServerOwnsAreIgnoredInRequests() throws Exception {
         Login login = newLogin();
         Login other = newLogin();
