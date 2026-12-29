@@ -4,9 +4,11 @@ import lombok.RequiredArgsConstructor;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import java.util.Locale;
 import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService;
 import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest;
@@ -24,6 +26,10 @@ import com.fitcore.api.domain.user.enums.UserStatus;
 import com.fitcore.api.domain.user.repository.SocialAccountRepository;
 import com.fitcore.api.domain.user.repository.UserRepository;
 import com.fitcore.api.global.auth.PrincipalDetails;
+import com.fitcore.api.global.auth.email.EmailAddress;
+import com.fitcore.api.global.auth.email.SocialSignupSession;
+import com.fitcore.api.global.auth.email.SocialSignups;
+import com.fitcore.api.global.auth.invitation.SignupInvitationException;
 import com.fitcore.api.global.common.util.NetworkUtil;
 import com.fitcore.api.infrastructure.oauth.OwnerLinkSession;
 import com.fitcore.api.infrastructure.oauth.userinfo.OAuth2UserInfo;
@@ -37,17 +43,24 @@ public class CustomOAuth2UserService extends DefaultOAuth2UserService {
     private final SocialAccountRepository socialAccountRepository;
     private final MasterBootstrapService masterBootstrapService;
     private OwnerLinkService ownerLinks;
+    private SocialSignups socialSignups;
 
     @Autowired
     void setOwnerLinks(OwnerLinkService ownerLinks) {
         this.ownerLinks = ownerLinks;
     }
 
+    @Autowired
+    void setSocialSignups(SocialSignups socialSignups) {
+        this.socialSignups = socialSignups;
+    }
+
     @Override
     @Transactional
     public OAuth2User loadUser(OAuth2UserRequest userRequest) throws OAuth2AuthenticationException {
-        // 이후 단계가 실패해도 다음 로그인에 남지 않도록 연결 확인 표시를 가장 먼저 꺼내 지운다.
+        // 이후 단계가 실패해도 다음 로그인에 남지 않도록 연결 확인과 초대 가입 표시를 가장 먼저 꺼내 지운다.
         Optional<String> ownerLink = OwnerLinkSession.consume(request);
+        Optional<String> invitedSignup = SocialSignupSession.consume(request);
 
         OAuth2User oAuth2User = fetchOAuth2User(userRequest);
         String provider = userRequest.getClientRegistration().getRegistrationId();
@@ -74,11 +87,11 @@ public class CustomOAuth2UserService extends DefaultOAuth2UserService {
         String clientIp = NetworkUtil.getClientIp(request);
         Optional<SocialAccountEntity> registered = findSocialAccount(provider, providerId);
         // 이메일은 본인 확인 수단이 아니다. 같은 이메일의 계정이 있으면 원래 로그인으로 들어가 직접 연결해야 한다.
-        if (registered.isEmpty() && userRepository.findByEmail(email).isPresent()) {
+        if (registered.isEmpty() && (userRepository.findByEmail(email).isPresent() || hasEmailLogin(email))) {
             throw new OAuth2AuthenticationException("explicit_link_required");
         }
-        SocialAccountEntity socialAccount =
-            registered.orElseGet(() -> signUp(userInfo, email, provider, providerId, clientIp));
+        SocialAccountEntity socialAccount = registered.orElseGet(
+            () -> signUpInvited(invitedSignup, userInfo, email, provider, providerId, clientIp));
         UserProfileEntity user = socialAccount.getUser();
         user.setUpdatedIp(clientIp);
 
@@ -98,6 +111,33 @@ public class CustomOAuth2UserService extends DefaultOAuth2UserService {
     private Optional<SocialAccountEntity> findSocialAccount(String provider, String providerId) {
         return socialAccountRepository.findByProviderAndProviderId(provider, providerId)
             .filter(account -> account.getProviderId().equals(providerId));
+    }
+
+    /** 다른 주소로 가입한 계정에 이 주소의 이메일 로그인이 연결돼 있는지. */
+    private boolean hasEmailLogin(String email) {
+        return EmailAddress.normalize(email)
+            .flatMap(address -> findSocialAccount(OwnerLinkService.EMAIL, address)).isPresent();
+    }
+
+    /**
+     * 초대 코드로 시작한 로그인만 새 회원이 된다. 초대는 같은 트랜잭션에서 쓰므로 거절되면 회원도 남지 않는다.
+     * 설정된 소유자만 예외다. 데이터를 초기화한 뒤에는 소유자를 초대해 줄 사람이 없다.
+     */
+    private SocialAccountEntity signUpInvited(Optional<String> invitedSignup, OAuth2UserInfo userInfo, String email,
+        String provider, String providerId, String ip) {
+        if (masterBootstrapService.isMasterIdentity(provider, providerId)) {
+            return signUp(userInfo, email, provider, providerId, ip);
+        }
+        try {
+            String invitation = socialSignups.redeem(invitedSignup, provider);
+            SocialAccountEntity created = signUp(userInfo, email, provider, providerId, ip);
+            socialSignups.claim(invitation, created.getUser().getUserId());
+            return created;
+        } catch (SignupInvitationException e) {
+            throw new OAuth2AuthenticationException(new OAuth2Error(e.getCode().toLowerCase(Locale.ROOT)), e);
+        } catch (ConcurrencyFailureException e) {
+            throw new OAuth2AuthenticationException(new OAuth2Error("signup_failed"), e);
+        }
     }
 
     /** 새 일반 회원과 소셜 계정을 함께 만든다. */
