@@ -175,7 +175,7 @@ class CoachGuideTest {
         "/workout/programs/[programId]", "/workout/programs/new");
 
     private static final Map<CoachFeature, List<String>> APIS = Map.ofEntries(
-        entry(CoachFeature.MEMBERSHIP, List.of("/api/trainer/members")),
+        entry(CoachFeature.MEMBERSHIP, List.of("/api/trainer/members", "/api/trainer/care")),
         entry(CoachFeature.LINK, List.of("/api/trainer/links")),
         entry(CoachFeature.ROUTINE_INVITE, List.of("/api/trainer/invites")),
         entry(CoachFeature.RECORD_SHARING, List.of("/api/trainer/shares")),
