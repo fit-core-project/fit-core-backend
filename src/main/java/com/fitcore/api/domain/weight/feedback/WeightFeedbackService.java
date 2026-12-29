@@ -82,6 +82,8 @@ public class WeightFeedbackService {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> submit(WeightFeedbackRequest request) {
+        LocalDateTime now = utcNow();
+        LocalDateTime dayStart = now.plusHours(9).toLocalDate().atStartOfDay().minusHours(9);
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("id", request.recommendationId())
             .addValue("userId", securityUtils.getCurrentUserId())
@@ -96,15 +98,15 @@ public class WeightFeedbackService {
             .addValue("setType", request.setType())
             .addValue("restSeconds", request.restSeconds())
             .addValue("stopReason", stripped(request.stopReason()))
-            .addValue("now", utcNow());
+            .addValue("dayStart", dayStart).addValue("now", now);
         if (jdbc.queryForList("SELECT recommendation_id FROM weight_recommendations"
             + " WHERE recommendation_id = :id AND user_id = :userId FOR UPDATE", params, String.class).isEmpty()) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
 
         int updated = jdbc.update("UPDATE weight_feedback SET decision = :decision,"
-            // 운동 전에 수락만 한 경우 첫 실적 시각을 사용하고 재전송이나 수정으로는 옮기지 않는다.
-            + " recorded_at = CASE WHEN actual_weight_kg IS NULL AND actual_reps IS NULL"
+            // 다른 날에 수락만 한 경우 첫 실적 날짜를 사용하고 재전송이나 수정으로는 옮기지 않는다.
+            + " recorded_at = CASE WHEN recorded_at < :dayStart AND actual_weight_kg IS NULL AND actual_reps IS NULL"
             + " AND actual_rir IS NULL AND failed IS NULL AND pain IS NULL AND form_issue IS NULL"
             + " AND (:actualWeightKg IS NOT NULL OR :actualReps IS NOT NULL OR :actualRir IS NOT NULL"
             + " OR :failed IS NOT NULL OR :pain IS NOT NULL OR :formIssue IS NOT NULL)"
