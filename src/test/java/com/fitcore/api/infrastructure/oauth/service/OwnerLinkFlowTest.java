@@ -211,6 +211,14 @@ class OwnerLinkFlowTest {
         "INSERT INTO workout_sessions (workout_session_id, user_id, workout_date)"
             + " VALUES (RANDOM_UUID(), ?, CURRENT_DATE) | REVERSE_REQUIRED",
         "INSERT INTO trainer_pt_participants (user_id) VALUES (?) | REVERSE_REQUIRED",
+        "INSERT INTO weight_equipment (equipment_id, user_id, gym_name, machine_alias, exercise_id, unit_kg, weights_kg,"
+            + " created_at, updated_at) VALUES (RANDOM_UUID(), ?, 'gym', 'machine', '1', 2.5, '20,22.5',"
+            + " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) | REVERSE_REQUIRED",
+        "INSERT INTO weight_recommendations (recommendation_id, user_id, exercise_id, exploration, blocked,"
+            + " engine_version, created_at)"
+            + " VALUES (RANDOM_UUID(), ?, '1', 0, 0, 'synthetic', CURRENT_TIMESTAMP) | REVERSE_REQUIRED",
+        "INSERT INTO weight_analytics_consents (user_id, enabled, access_epoch, changed_at)"
+            + " VALUES (?, 1, 0, CURRENT_TIMESTAMP) | REVERSE_REQUIRED",
         "INSERT INTO social_accounts (id, user_id, provider, provider_id)"
             + " VALUES (RANDOM_UUID(), ?, 'naver', RANDOM_UUID()) | REVERSE_REQUIRED",
         // 그 계정으로 로그인해도 반대로 연결할 수 없으면 안내하지 않는다.

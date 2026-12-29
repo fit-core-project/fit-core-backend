@@ -125,7 +125,77 @@ class WithdrawnUserPurgeServiceTest {
         seeds.forEach(this::assertAllGone);
     }
 
+    /** 중량 기록은 user_profiles 의 FK 로 지워진다. 남은 사람의 기록과 익명 집계는 그대로 둔다. */
+    @Test
+    void purgeExpired_removesWeightRecordsOfTheWithdrawnAccountOnly() {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 17, 4, 0);
+        LocalDate week = LocalDate.of(2000, 1, 3);
+        String trainer = seedUser(null).userId;
+        String expiredTrainer = seedUser(now.minusDays(31)).userId;
+        WeightSeed expired = seedWeight(seedUser(now.minusDays(31)).userId, trainer);
+        WeightSeed recent = seedWeight(seedUser(now.minusDays(29)).userId, trainer);
+        WeightSeed active = seedWeight(seedUser(null).userId, trainer);
+        WeightSeed lostTrainer = seedWeight(seedUser(null).userId, expiredTrainer);
+        jdbc.update("INSERT INTO weight_feedback_weekly (week_start, engine_version, result_count, adopted, modified,"
+            + " rejected, target_met, too_light, too_heavy, failures) VALUES (?, 'purge-test', 10, 10, 0, 0, 0, 0, 0, 0)",
+            week);
+        try {
+            purgeService.purgeExpired(now);
+
+            assertThat(weightRows(expired).values()).containsOnly(0);
+            assertThat(weightRows(recent).values()).containsOnly(1);
+            assertThat(weightRows(active).values()).containsOnly(1);
+            // 트레이너가 탈퇴하면 그 트레이너의 허락과 처방만 사라지고 회원 본인의 기록은 남는다.
+            assertThat(weightRows(lostTrainer)).isEqualTo(Map.of(
+                "weight_equipment", 1, "weight_analytics_consents", 1, "weight_recommendations", 1,
+                "weight_feedback", 1, "weight_trainer_permissions", 0, "weight_trainer_prescriptions", 0));
+            assertThat(countWhere("weight_feedback_weekly", "engine_version", "purge-test")).isEqualTo(1);
+        } finally {
+            jdbc.update("DELETE FROM weight_feedback_weekly WHERE engine_version = 'purge-test'");
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    private record WeightSeed(String memberId, String recommendationId, String permissionId) {
+    }
+
+    /** 중량 표마다 한 줄씩 넣는다. */
+    private WeightSeed seedWeight(String memberId, String trainerId) {
+        LocalDateTime at = LocalDateTime.of(2026, 10, 1, 0, 0);
+        String linkId = UUID.randomUUID().toString();
+        WeightSeed seed = new WeightSeed(memberId, UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        jdbc.update("INSERT INTO trainer_links (link_id, trainer_id, member_id, trainer_epoch, member_epoch, created_at)"
+            + " VALUES (?, ?, ?, 0, 0, ?)", linkId, trainerId, memberId, at);
+        jdbc.update("INSERT INTO weight_equipment (equipment_id, user_id, gym_name, machine_alias, exercise_id, unit_kg,"
+                + " weights_kg, created_at, updated_at) VALUES (?, ?, 'gym', 'machine', '1', 2.5, '20,22.5', ?, ?)",
+            UUID.randomUUID().toString(), memberId, at, at);
+        jdbc.update("INSERT INTO weight_analytics_consents (user_id, enabled, access_epoch, changed_at)"
+            + " VALUES (?, 1, 0, ?)", memberId, at);
+        jdbc.update("INSERT INTO weight_recommendations (recommendation_id, user_id, exercise_id, weight_kg,"
+                + " exploration, blocked, engine_version, created_at) VALUES (?, ?, '1', 20, 0, 0, 'purge-test', ?)",
+            seed.recommendationId, memberId, at);
+        jdbc.update("INSERT INTO weight_feedback (recommendation_id, decision, recorded_at) VALUES (?, 'ACCEPTED', ?)",
+            seed.recommendationId, at);
+        jdbc.update("INSERT INTO weight_trainer_permissions (member_id, permission_id, trainer_id, link_id,"
+                + " share_consent_id, granted_at) VALUES (?, ?, ?, ?, ?, ?)",
+            memberId, seed.permissionId, trainerId, linkId, UUID.randomUUID().toString(), at);
+        jdbc.update("INSERT INTO weight_trainer_prescriptions (permission_id, exercise_id, weight_kg, updated_at)"
+            + " VALUES (?, '1', 20, ?)", seed.permissionId, at);
+        return seed;
+    }
+
+    /** 표마다 남은 줄 수. 사용자 컬럼이 없는 표는 부모 행의 ID 로 센다. */
+    private Map<String, Integer> weightRows(WeightSeed seed) {
+        return Map.of(
+            "weight_equipment", countByUser("weight_equipment", seed.memberId),
+            "weight_analytics_consents", countByUser("weight_analytics_consents", seed.memberId),
+            "weight_recommendations", countByUser("weight_recommendations", seed.memberId),
+            "weight_feedback", countWhere("weight_feedback", "recommendation_id", seed.recommendationId),
+            "weight_trainer_permissions", countWhere("weight_trainer_permissions", "member_id", seed.memberId),
+            "weight_trainer_prescriptions",
+            countWhere("weight_trainer_prescriptions", "permission_id", seed.permissionId));
+    }
 
     private record Seed(String userId, String sessionId, String programId) {
     }

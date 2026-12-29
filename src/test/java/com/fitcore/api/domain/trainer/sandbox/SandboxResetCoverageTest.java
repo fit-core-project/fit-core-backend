@@ -22,7 +22,8 @@ import com.fitcore.api.domain.user.purge.WithdrawnUserDataPurger;
 class SandboxResetCoverageTest {
     /** 지워지는 표의 FK 로 함께 지워진다. */
     private static final Set<String> CHILDREN = Set.of(
-        "trainer_shares", "trainer_privacy_corrections", "trainer_coaching_schedule_days");
+        "trainer_shares", "trainer_privacy_corrections", "trainer_coaching_schedule_days",
+        "weight_feedback", "weight_trainer_prescriptions");
     /** 초기화가 절대 지우지 않는다. */
     private static final Set<String> KEPT = Set.of(
         // 계정과 로그인, 관리 이력
@@ -31,7 +32,7 @@ class SandboxResetCoverageTest {
         "ai_request_limits", "ai_budget_lock", "ai_budget_cycles", "ai_budget_reservations", "ai_dispatch_claims",
         // 사용자를 가리키지 않는 집계와 기준 자료
         "trainer_privacy_ai_daily", "trainer_privacy_ai_contributors", "trainer_privacy_reports",
-        "exercise_tier", "flyway_schema_history");
+        "weight_feedback_weekly", "exercise_tier", "flyway_schema_history");
 
     @Autowired
     private JdbcTemplate jdbc;

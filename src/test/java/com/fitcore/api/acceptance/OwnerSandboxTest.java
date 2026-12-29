@@ -354,6 +354,7 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         String realLink = connect(trainer, member);
         logDiet(member, "real-meal");
         finishWorkout(member, playerPayload(member, saveRoutine(member)));
+        logWeights(member, trainer, realLink);
         logDiet(owner, "owner-meal");
         saveRoutine(owner);
         var others = rows(personaIds(), false);
@@ -545,6 +546,27 @@ class OwnerSandboxTest extends SandboxJourneySupport {
         return accounts;
     }
 
+    /** One row in every weight table, written directly. Feedback and prescriptions do not name an account themselves. */
+    private void logWeights(Actor lifter, Actor trainer, String link) {
+        String recommendation = UUID.randomUUID().toString();
+        String permission = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO weight_equipment (equipment_id, user_id, gym_name, machine_alias, exercise_id, unit_kg,"
+            + " weights_kg, created_at, updated_at) VALUES (RANDOM_UUID(), ?, 'gym', 'machine', '47', 2.5, '20,22.5',"
+            + " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", lifter.id);
+        jdbc.update("INSERT INTO weight_analytics_consents (user_id, enabled, access_epoch, changed_at)"
+            + " VALUES (?, 1, 0, CURRENT_TIMESTAMP)", lifter.id);
+        jdbc.update("INSERT INTO weight_recommendations (recommendation_id, user_id, exercise_id, weight_kg, exploration,"
+            + " blocked, engine_version, created_at) VALUES (?, ?, '47', 20, 0, 0, 'synthetic', CURRENT_TIMESTAMP)",
+            recommendation, lifter.id);
+        jdbc.update("INSERT INTO weight_feedback (recommendation_id, decision, recorded_at)"
+            + " VALUES (?, 'ACCEPTED', CURRENT_TIMESTAMP)", recommendation);
+        jdbc.update("INSERT INTO weight_trainer_permissions (member_id, permission_id, trainer_id, link_id,"
+            + " share_consent_id, granted_at) VALUES (?, ?, ?, ?, RANDOM_UUID(), CURRENT_TIMESTAMP)",
+            lifter.id, permission, trainer.id, link);
+        jdbc.update("INSERT INTO weight_trainer_prescriptions (permission_id, exercise_id, weight_kg, updated_at)"
+            + " VALUES (?, '47', 20, CURRENT_TIMESTAMP)", permission);
+    }
+
     /** One write through each kind of screen, so that a reset has something to remove everywhere. */
     private void useEveryFeature() throws Exception {
         first.call(put(PROFILE).contentType(MediaType.APPLICATION_JSON).content("""
@@ -599,11 +621,13 @@ class OwnerSandboxTest extends SandboxJourneySupport {
             .put("startTime", "10:00").put("endTime", "11:00"))).andExpect(status().isCreated());
         coach.call(submit(pt + "/sessions/grants", json.createObjectNode().put("version", 0)
             .put("requestId", UUID.randomUUID().toString()).put("quantity", 10))).andExpect(status().is2xxSuccessful());
+        logWeights(first, coach, link);
 
         for (String table : List.of("diet_logs", "nutrition_targets", "routine_programs", "routine_finals",
             "routine_drafts", "workout_sessions", "trainer_invites", "trainer_member_codes", "trainer_share_consents",
             "trainer_coaching_comments", "trainer_coaching_notices", "trainer_coaching_checkins",
-            "trainer_pt_appointments", "trainer_pt_session_events")) {
+            "trainer_pt_appointments", "trainer_pt_session_events", "weight_equipment", "weight_recommendations",
+            "weight_analytics_consents", "weight_trainer_permissions")) {
             assertThat(rows(personaIds(), true).entrySet().stream()
                 .filter(entry -> entry.getKey().equalsIgnoreCase(table)).findFirst().orElseThrow().getValue())
                 .as(table).isNotEmpty();
