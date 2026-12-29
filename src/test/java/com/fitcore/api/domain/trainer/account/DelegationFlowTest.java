@@ -887,7 +887,8 @@ class DelegationFlowTest {
     }
 
     private static LocalDateTime ago(Duration age) {
-        return LocalDateTime.now(ZoneOffset.UTC).minus(age);
+        // DATETIME(6) rounds a higher precision value up on some clocks. Keep an expiry at now in the past.
+        return LocalDateTime.now(ZoneOffset.UTC).minus(age).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     private static LocalDateTime time(Map<String, Object> row, String column) {
