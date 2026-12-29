@@ -119,11 +119,11 @@ class SandboxFilterTest {
         SecurityContextHolder.clearContext();
         var request = new MockHttpServletRequest("GET", "/api/weight/equipment");
         request.addHeader(SandboxFilter.HEADER, SandboxPersona.MEMBER_1.name());
-        var seen = new AtomicReference<Authentication>();
+        var seen = new AtomicReference<String>();
         filter.doFilter(request, new MockHttpServletResponse(),
-            (req, res) -> seen.set(SecurityContextHolder.getContext().getAuthentication()));
+            (req, res) -> seen.set("login=" + SecurityContextHolder.getContext().getAuthentication()));
 
-        assertThat(seen.get()).isNull();
+        assertThat(seen.get()).isEqualTo("login=null");
         verify(sandbox, never()).requireOwner(any());
         verify(sandbox, never()).principal(anyString(), any());
     }
