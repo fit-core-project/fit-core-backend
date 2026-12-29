@@ -44,6 +44,7 @@ class OwnerLinkStore {
         Map.entry("trainer_member_codes", List.of("trainer_id")),
         Map.entry("trainer_memberships", List.of("trainer_id", "member_id")),
         Map.entry("invitations", List.of("actor_id", "user_id")),
+        Map.entry("invitation_qr_signups", List.of("user_id")),
         Map.entry("trainer_pt_participants", List.of("user_id")),
         Map.entry("trainer_pt_appointments", List.of("trainer_id", "member_id")),
         Map.entry("trainer_pt_session_events", List.of("trainer_id", "member_id")),

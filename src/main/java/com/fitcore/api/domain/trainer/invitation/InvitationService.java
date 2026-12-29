@@ -151,31 +151,35 @@ public class InvitationService {
         return use(found, userId, serviceConsentVersion);
     }
 
-    /** 가입하면서 쓴 초대 중 동의만 남은 것 */
+    /** 가입하면서 쓴 회원 초대와 신청 QR 중 동의만 남은 것 */
     public List<Pending> pending() {
         String userId = currentUserId();
         long epoch = trainerAccess.epoch(userId);
         trainerAccess.requireMember(userId);
         LocalDateTime now = utcNow();
-        return store.listReserved(userId).stream()
-            .filter(invitation -> !invitation.expired(now) && invitation.userEpoch() == epoch)
+        return Stream.concat(store.listReserved(userId).stream(), store.qrSignup(userId).stream())
+            .filter(invitation -> invitation.revokedAt() == null && invitation.completedAt() == null
+                && !invitation.expired(now) && invitation.userEpoch() == epoch)
             .flatMap(invitation -> store.account(invitation.actorId()).filter(actor -> issuerValid(invitation, actor))
-                .map(actor -> new Pending(
-                    invitation.id(), inviterName(invitation, actor), toInstant(invitation.expiresAt()))).stream())
+                .map(actor -> new Pending(invitation.id(), invitation.kind(), inviterName(invitation, actor),
+                    toInstant(invitation.expiresAt()))).stream())
             .toList();
     }
 
+    /** QR 의 ID 는 여러 사람이 함께 쓰므로, 그 QR 로 가입한 본인에게만 있는 초대로 다룬다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Claimed accept(String invitationId, String serviceConsentVersion) {
         String userId = currentMember();
         Invitation found = store.find(invitationId).filter(invitation -> invitation.claimedBy(userId))
+            .or(() -> store.qrSignup(userId).filter(signup -> signup.id().equals(invitationId)))
             .orElseThrow(InvitationException::notFound);
         return use(found, userId, serviceConsentVersion);
     }
 
     /**
      * 가입 트랜잭션에서 SignupInvitation 이 부른다. 새 회원은 아직 SERVICE 에 동의하지 않았고, 동의는 그 전의 연결을 모두
-     * 닫으므로 회원 초대는 여기서 연결하지 않고 이 사용자에게 묶어 두기만 한다. QR 은 확인만 한다.
+     * 닫으므로 회원 초대는 여기서 연결하지 않고 이 사용자에게 묶어 두기만 한다. QR 도 어느 QR 로 가입했는지만 남기고 신청은
+     * 동의한 뒤에 만든다.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void claimAtSignup(String code, String userId) {
@@ -192,7 +196,7 @@ public class InvitationService {
                 store.reserve(invitation.id(), locked.user(), now,
                     finishBy.isAfter(invitation.expiresAt()) ? finishBy : invitation.expiresAt());
             }
-            case APPLICATION -> { }
+            case APPLICATION -> store.insertQrSignup(invitation.id(), locked.user(), now);
         }
     }
 
@@ -212,18 +216,25 @@ public class InvitationService {
             return new Claimed(Result.TRAINER_GRANTED, true, null);
         }
 
+        boolean qr = invitation.kind() == InvitationKind.APPLICATION;
         String trainerId = invitation.actorId();
         Optional<InvitedMemberships.Open> open = memberships.open(trainerId, userId);
-        boolean linked = open.filter(InvitedMemberships.Open::linked).isPresent();
-        // 응답을 받지 못해 다시 보낸 요청은 같은 연결을 돌려준다. 그 사이 연결이 끝났으면 쓴 코드로 되살리지 않는다.
-        boolean repeated = linked && invitation.completedAt() != null && invitation.claimedBy(userId);
+        // 응답을 받지 못해 다시 보낸 요청은 같은 연결이나 신청을 돌려준다. 그 사이 끝났으면 쓴 초대로 되살리지 않는다.
+        // 쓴 회원 초대로는 그 뒤에 따로 낸 신청도 승인하지 않는다.
+        boolean repeated = invitation.completedAt() != null && invitation.claimedBy(userId)
+            && open.filter(current -> qr || !current.pending()).isPresent();
         if (!repeated) {
             requireUsable(locked, now);
         }
-        if (linked) {
+        open.ifPresent(InvitedMemberships.Open::requireNotPaused);
+        if (qr) {
+            // 코드로 직접 신청했어도 가입하면서 남긴 기록은 여기서 끝난다.
+            store.completeQrSignup(invitation.id(), userId, now);
+        }
+        if (open.filter(InvitedMemberships.Open::linked).isPresent()) {
             return claimed(Result.MEMBER_LINKED, open.get().applicationId());
         }
-        if (invitation.kind() == InvitationKind.APPLICATION) {
+        if (qr) {
             String applicationId = open.map(InvitedMemberships.Open::applicationId).orElseGet(() -> {
                 memberships.requireConsent(userId, serviceConsentVersion);
                 return memberships.apply(trainerId, userId);
@@ -255,7 +266,10 @@ public class InvitationService {
             .filter(account -> account.active() && account.role() == AccountRole.MEMBER && !account.sandbox())
             .filter(account -> !trainers.owner(userId))
             .orElseThrow(() -> new BusinessException(ErrorCode.ACCESS_DENIED));
-        Invitation invitation = store.lock(found.id()).orElseThrow(InvitationException::invalid);
+        // 가입 기록은 이 계정을 잠근 요청만 바꾸므로 QR 행까지 잠근 뒤에 다시 읽는다.
+        Invitation invitation = store.lock(found.id())
+            .flatMap(row -> found.fromQrSignup() ? store.qrSignup(userId) : Optional.of(row))
+            .orElseThrow(InvitationException::invalid);
         accounts.stream().filter(account -> account.userId().equals(actorId)).findFirst()
             .filter(actor -> issuerValid(invitation, actor))
             .orElseThrow(InvitationException::invalid);

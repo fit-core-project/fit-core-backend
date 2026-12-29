@@ -30,7 +30,7 @@ class SandboxResetCoverageTest {
         // 계정과 로그인, 관리 이력
         "user_profiles", "social_accounts", "login_sessions", "account_audit_logs",
         // 합성 계정은 초대를 만들거나 쓸 수 없어 지울 행이 없다 (InvitationIntegrationTest).
-        "invitations",
+        "invitations", "invitation_qr_signups",
         // 소유자가 실제 계정에 준 권한. 합성 계정은 로그인할 수 없어 여기에 행이 생기지 않는다.
         "delegation_invites", "delegation_grants", "delegation_mfa", "delegation_audit", "auth_login_states",
         "email_credentials", "email_challenges",

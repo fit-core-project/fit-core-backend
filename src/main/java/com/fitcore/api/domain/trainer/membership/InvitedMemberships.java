@@ -34,6 +34,7 @@ public class InvitedMemberships {
     private static final int DEFAULT_MAX_MEMBERS = 10;
 
     private final MembershipStore store;
+    private final TrainerMemberships memberships;
     private final MembershipRateLimiter rateLimiter;
     private final TrainerAccess trainerAccess;
     private final TrainerConsent consent;
@@ -41,8 +42,22 @@ public class InvitedMemberships {
     private final TrainerLinkRepository links;
     private final TrainerShareCleanup shareCleanup;
 
-    /** 지금 유효한 신청이나 연결. */
-    public record Open(String applicationId, boolean linked) {
+    /** 지금 유효한 신청이나 연결. 일시 중지한 연결도 든다. */
+    public record Open(String applicationId, MembershipStatus status) {
+        public boolean pending() {
+            return status == MembershipStatus.PENDING;
+        }
+
+        public boolean linked() {
+            return status == MembershipStatus.ACTIVE;
+        }
+
+        /** 중지한 연결은 회원이 안내를 다시 확인하고 재개해야 한다 (RelationshipService.resume). 초대로 대신할 수 없다. */
+        public void requireNotPaused() {
+            if (status == MembershipStatus.PAUSED) {
+                throw MembershipException.relationshipPaused();
+            }
+        }
     }
 
     /** 참여 코드 발급과 한도를 함께 쓴다. */
@@ -57,7 +72,7 @@ public class InvitedMemberships {
 
     public Optional<Open> open(String trainerId, String memberId) {
         return store.lockUnclosed(trainerId, memberId).filter(row -> row.status().open())
-            .map(row -> new Open(row.applicationId(), row.status() == MembershipStatus.ACTIVE));
+            .map(row -> new Open(row.applicationId(), row.status()));
     }
 
     /**
@@ -83,14 +98,17 @@ public class InvitedMemberships {
 
     /** 가입 전에 자리가 있는지 미리 본다. 자리를 잡아 두지는 않으며 연결할 때 다시 확인한다. */
     public void requireSeat(String trainerId) {
-        int maxMembers = store.lockMaxMembers(trainerId).orElseThrow(MembershipException::capacityNotSet);
-        if (store.activeCount(trainerId) >= maxMembers) {
-            throw MembershipException.capacityFull();
-        }
+        memberships.requireSeat(trainerId, store.lockMaxMembers(trainerId));
     }
 
-    /** 초대가 곧 트레이너의 승인이다. 이미 낸 신청이 있으면 그 신청을 승인한다. READ_COMMITTED 여야 한다. */
+    /**
+     * 초대가 곧 트레이너의 승인이다. 이미 낸 신청이 있으면 그 신청을 승인한다. READ_COMMITTED 여야 한다.
+     *
+     * <p>다른 트레이너가 있으면(중지한 연결도) 거부한다. 트레이너 변경은 회원이 신청하고 승인한 뒤
+     * {@link MembershipService#approve} 로만 한다.
+     */
     public String link(String trainerId, String memberId) {
+        memberships.requireNoOtherTrainer(trainerId, memberId);
         requireSeat(trainerId);
         LocalDateTime now = now();
         Optional<MembershipStore.Row> pending = closeEnded(trainerId, memberId, now);

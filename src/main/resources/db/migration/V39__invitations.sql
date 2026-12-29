@@ -42,3 +42,19 @@ CREATE TABLE IF NOT EXISTS invitations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_invitations_actor ON invitations (actor_id, created_at);
+
+-- QR 로 가입한 계정이 동의를 마치고 신청할 때까지 원래 QR 을 가리킨다. 계정마다 하나이고, 신청도 자리도 권한도 아니다.
+-- 코드나 해시는 두지 않는다. 쓸 수 있는지는 늘 원래 QR 행으로 판단하므로 QR 을 바꾸거나 철회하면 함께 끝난다.
+CREATE TABLE IF NOT EXISTS invitation_qr_signups (
+    user_id        CHAR(36)  NOT NULL,
+    user_epoch     BIGINT    NOT NULL,
+    invitation_id  CHAR(36)  NOT NULL,
+    created_at     DATETIME  NOT NULL,
+    -- 동의하고 신청한 시각. 그 신청이 끝나도 다시 쓸 수 없다.
+    completed_at   DATETIME,
+    PRIMARY KEY (user_id),
+    CONSTRAINT fk_invitation_qr_signups_user
+        FOREIGN KEY (user_id) REFERENCES user_profiles (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_invitation_qr_signups_invitation
+        FOREIGN KEY (invitation_id) REFERENCES invitations (invitation_id) ON DELETE CASCADE
+);
