@@ -3,6 +3,7 @@ package com.fitcore.api.infrastructure.oauth.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,9 +66,11 @@ class MasterIdentitiesLoginTest {
     static final String KAKAO = "Synthetic-Owner-Kakao-Anchor";
     static final String OLD_GOOGLE = "Synthetic-Old-Google";
     static final String OLD_USER = "00000000-0000-4000-8000-00000000000a";
-    /** 관리자·개발용 경로 전체. 마지막 둘은 매핑이 없는 경로라 소유자에게만 404 다. */
-    private static final List<String> ADMIN_ROUTES = List.of("/api/admin/audit-logs", "/api/admin/trainer-applications",
-        "/api/admin/ai-budget", "/api/admin/exercises", "/api/dev/logs", "/api/admin/unmapped", "/api/dev/unmapped");
+    private static final String PROVIDERS = "/api/v1/auth/owner-link/providers";
+    /** 관리자·개발용 경로 전체. 마지막 셋은 없어진 신청 심사와 매핑이 없는 경로라 소유자에게만 404 다. */
+    private static final List<String> ADMIN_ROUTES = List.of("/api/admin/audit-logs", "/api/admin/ai-budget",
+        "/api/admin/exercises", "/api/dev/logs",
+        "/api/admin/trainer-applications", "/api/admin/unmapped", "/api/dev/unmapped");
 
     @Autowired
     private MockMvc mockMvc;
@@ -98,7 +101,8 @@ class MasterIdentitiesLoginTest {
         String userId = owner.getUser().getUserId();
 
         assertThat(roleOf(userId)).isEqualTo("ADMIN");
-        assertThat(statuses(tokenFor(owner))).containsExactly(200, 200, 200, 200, 200, 404, 404);
+        assertThat(statuses(tokenFor(owner))).containsExactly(200, 200, 200, 200, 404, 404, 404);
+        assertOwnerFlag(tokenFor(owner), true);
         assertThat(jdbc.queryForObject("SELECT role FROM user_profiles WHERE user_id = ?", String.class, userId))
             .isEqualTo("ROLE_USER");
 
@@ -146,18 +150,19 @@ class MasterIdentitiesLoginTest {
         String googleToken = tokenFor(googleLogin);
         String naverToken = tokenFor(naverLogin);
         for (String token : List.of(googleToken, naverToken)) {
-            assertThat(statuses(token)).containsExactly(200, 200, 200, 200, 200, 404, 404);
+            assertThat(statuses(token)).containsExactly(200, 200, 200, 200, 404, 404, 404);
+            assertOwnerFlag(token, true);
         }
 
-        // 연결이 끊기거나 다른 사용자에게 옮겨진 로그인은 토큰이 살아 있어도 바로 권한을 잃는다.
+        // 연결이 끊기거나 다른 사용자에게 옮겨진 로그인은 토큰이 살아 있어도 관리자 권한뿐 아니라 로그인 자체가 끝난다.
         jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", google);
         jdbc.update("UPDATE social_accounts SET user_id = ? WHERE provider_id = ?", newUser(), naver);
-        assertDeniedButSignedIn(googleToken);
-        assertDeniedButSignedIn(naverToken);
-        assertThat(isAdmin(tokenFor(login("naver", naver)))).isFalse();
+        assertSignedOut(googleToken);
+        assertSignedOut(naverToken);
+        assertDeniedButSignedIn(tokenFor(login("naver", naver)));
         // 같은 식별자를 다시 연결해도 행이 다르면 예전 세션은 되살아나지 않는다.
         attach(owner, "google", google);
-        assertDeniedButSignedIn(googleToken);
+        assertSignedOut(googleToken);
     }
 
     @Test
@@ -166,12 +171,14 @@ class MasterIdentitiesLoginTest {
         PrincipalDetails member = login("google", newSubject());
         UserProfileEntity ownerUser = userRepository.findById(owner.getUser().getUserId()).orElseThrow();
 
-        for (String socialAccountId : new String[] {null, "", UUID.randomUUID().toString(), member.getSocialAccountId(),
-            owner.getSocialAccountId().toUpperCase() + " ", KAKAO}) {
-            assertDeniedButSignedIn(tokenFor(new PrincipalDetails(ownerUser, Map.of(), socialAccountId)));
+        // 소셜 계정 id 가 없던 예전 토큰은 일반 로그인으로만 남는다.
+        assertDeniedButSignedIn(tokenFor(new PrincipalDetails(ownerUser, Map.of(), null)));
+        for (String socialAccountId : List.of("", UUID.randomUUID().toString(), member.getSocialAccountId(),
+            owner.getSocialAccountId().toUpperCase() + " ", KAKAO)) {
+            assertSignedOut(tokenFor(new PrincipalDetails(ownerUser, Map.of(), socialAccountId)));
         }
-        // 회원이 소유자의 소셜 계정 id 를 달아도 회원일 뿐이다.
-        assertDeniedButSignedIn(tokenFor(new PrincipalDetails(
+        // 회원이 소유자의 소셜 계정 id 를 달아도 로그인되지 않는다.
+        assertSignedOut(tokenFor(new PrincipalDetails(
             userRepository.findById(member.getUser().getUserId()).orElseThrow(), Map.of(), owner.getSocialAccountId())));
         assertThat(isAdmin(tokenFor(owner))).isTrue();
     }
@@ -187,7 +194,7 @@ class MasterIdentitiesLoginTest {
 
         jdbc.update("UPDATE social_accounts SET user_id = ? WHERE provider_id = ?", newUser(), KAKAO);
         assertDeniedButSignedIn(googleToken);
-        assertDeniedButSignedIn(kakaoToken);
+        assertSignedOut(kakaoToken); // 옮겨진 카카오 로그인으로는 이 계정에 더 들어올 수 없다.
 
         jdbc.update("DELETE FROM social_accounts WHERE provider_id = ?", KAKAO);
         assertDeniedButSignedIn(googleToken);
@@ -372,6 +379,19 @@ class MasterIdentitiesLoginTest {
     private void assertDeniedButSignedIn(String token) throws Exception {
         assertThat(statuses(token)).containsOnly(403);
         assertThat(status("/api/profile/me", token)).isEqualTo(200);
+        assertOwnerFlag(token, false);
+    }
+
+    /** 관리자 경로뿐 아니라 일반 경로에서도 로그인되지 않는다. */
+    private void assertSignedOut(String token) throws Exception {
+        assertThat(statuses(token)).containsOnly(401);
+        assertThat(status("/api/profile/me", token)).isEqualTo(401);
+        assertThat(status(PROVIDERS, token)).isEqualTo(401);
+    }
+
+    private void assertOwnerFlag(String token, boolean owner) throws Exception {
+        mockMvc.perform(get(PROVIDERS).header(JwtFilter.AUTHORIZATION_HEADER, "Bearer " + token))
+            .andExpect(jsonPath("$.owner").value(owner));
     }
 
     private List<Integer> statuses(String token) throws Exception {

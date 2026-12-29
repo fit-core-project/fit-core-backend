@@ -54,7 +54,31 @@ final class BudgetFixture {
     }
 
     static AiBudgetConfig config(String... overrides) {
-        Map<String, String> values = settings(overrides);
+        return read(settings(overrides));
+    }
+
+    /** 선불 방식에 필요한 속성만 있다. 무료 지급용 cycle.* 와 확인 값은 하나도 없다. */
+    static Map<String, String> prepaidSettings(String... overrides) {
+        Map<String, String> values = settings();
+        values.keySet().removeIf(key -> key.startsWith("cycle.") || key.startsWith("evidence."));
+        values.putAll(Map.of(
+            "mode", "PREPAID",
+            "prepaid.available-usd", "44.08",
+            "evidence.prepaid-approved", "true",
+            "evidence.autoreload-disabled", "true",
+            "evidence.usage", "true",
+            "evidence.prices", "true"));
+        for (int i = 0; i < overrides.length; i += 2) {
+            values.put(overrides[i], overrides[i + 1]);
+        }
+        return values;
+    }
+
+    static AiBudgetConfig prepaid(String... overrides) {
+        return read(prepaidSettings(overrides));
+    }
+
+    private static AiBudgetConfig read(Map<String, String> values) {
         return AiBudgetConfig.read(key -> values.get(key.substring(AiBudgetConfig.PREFIX.length())));
     }
 

@@ -45,13 +45,16 @@ public class OwnerLinkService {
     private final AccountAccessStore accounts;
     private final MasterBootstrapService master;
     private final UserRepository userRepository;
+    private final TrainerAccess trainerAccess;
 
     /**
      * @param providers 아직 연결하지 않은 제공자
      * @param currentProvider 이번 로그인에 쓴 제공자. 예전 토큰처럼 알 수 없으면 null
      * @param linkedProviders 이미 연결한 제공자
+     * @param owner 이번 로그인이 소유자의 로그인인지. 위임받은 관리자는 false
      */
-    public record Providers(List<String> providers, String currentProvider, List<String> linkedProviders) {
+    public record Providers(
+        List<String> providers, String currentProvider, List<String> linkedProviders, boolean owner) {
     }
 
     /** @param marker 세션에 두는 값. 티켓으로는 쓸 수 없다. */
@@ -66,7 +69,8 @@ public class OwnerLinkService {
             PROVIDERS.stream().filter(provider -> !linked(socials, provider)).toList(),
             socials.stream().filter(social -> social.id().equals(login.getSocialAccountId()))
                 .map(Social::provider).findFirst().orElse(null),
-            PROVIDERS.stream().filter(provider -> linked(socials, provider)).toList());
+            PROVIDERS.stream().filter(provider -> linked(socials, provider)).toList(),
+            trainerAccess.activeOwner(authentication));
     }
 
     @Transactional(readOnly = true)

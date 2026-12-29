@@ -13,14 +13,23 @@ import java.util.stream.Stream;
 /**
  * 외부에서 확인해 넣는 지급 주기와 단가. 하나라도 빠지거나 잘못되면 기동은 되고 예약만 모두 막힌다.
  *
+ * <p>mode 속성이 없으면 무료 지급 방식이고, PREPAID 면 소유자가 승인한 선불 방식이다. 선불 방식은 이름과 기간이 고정된
+ * {@link BudgetCycle#prepaid} 만 쓰고 cycle.* 와 무료 지급용 확인 값은 읽지 않는다. 금액은 prepaid.available-usd 로 반드시
+ * 적어야 하며 기본값이 없다. 적힌 금액이 그대로 상한이고, 0.01 ~ 44.08 을 벗어나면 줄여 쓰지 않고 닫힌다.
+ *
+ * @param prepaid 선불 방식을 골랐는지. 확인이 빠져 닫혀 있어도 true
  * @param problem 예약을 막는 이유. 없으면 null
  * @param cycle   확인됐고 올바른 주기. 아니면 null
  */
-record AiBudgetConfig(boolean enabled, BudgetBlock problem, BudgetCycle cycle, List<FeaturePlan> plans) {
+record AiBudgetConfig(boolean enabled, boolean prepaid, BudgetBlock problem, BudgetCycle cycle,
+                      List<FeaturePlan> plans) {
     static final String PREFIX = "fit.trainer.cost.";
+    static final String PREPAID = "PREPAID";
 
     private static final List<String> EVIDENCE =
         List.of("evidence.cycle", "evidence.usage", "evidence.prices", "evidence.paid-disabled");
+    private static final List<String> PREPAID_EVIDENCE =
+        List.of("evidence.prepaid-approved", "evidence.autoreload-disabled", "evidence.usage", "evidence.prices");
     private static final String CYCLE_ID = "[a-z0-9][a-z0-9._-]{2,63}";
     private static final String MODEL = "[A-Za-z0-9][A-Za-z0-9._:-]{0,79}";
     private static final Duration MAX_PERIOD = Duration.ofDays(366);
@@ -38,15 +47,22 @@ record AiBudgetConfig(boolean enabled, BudgetBlock problem, BudgetCycle cycle, L
             }
         };
         boolean enabled = "true".equals(values.apply("enabled"));
-        if (!EVIDENCE.stream().allMatch(key -> "true".equals(values.apply(key)))) {
-            return closed(enabled, BudgetBlock.UNVERIFIED);
+        String mode = readMode(properties);
+        boolean prepaid = PREPAID.equals(mode);
+        if (mode != null && !prepaid) {
+            return closed(enabled, false, BudgetBlock.CONFIG_INVALID);
+        }
+        List<String> evidence = prepaid ? PREPAID_EVIDENCE : EVIDENCE;
+        if (!evidence.stream().allMatch(key -> "true".equals(values.apply(key)))) {
+            return closed(enabled, prepaid, BudgetBlock.UNVERIFIED);
         }
         try {
-            BudgetCycle cycle = readCycle(values);
+            BudgetCycle cycle = prepaid
+                ? BudgetCycle.prepaid(BudgetMoney.cents(values.apply("prepaid.available-usd"))) : readCycle(values);
             List<FeaturePlan> plans = readPlans(values);
-            return new AiBudgetConfig(enabled, enabled ? null : BudgetBlock.DISABLED, cycle, plans);
+            return new AiBudgetConfig(enabled, prepaid, enabled ? null : BudgetBlock.DISABLED, cycle, plans);
         } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
-            return closed(enabled, BudgetBlock.CONFIG_INVALID);
+            return closed(enabled, prepaid, BudgetBlock.CONFIG_INVALID);
         }
     }
 
@@ -54,8 +70,33 @@ record AiBudgetConfig(boolean enabled, BudgetBlock problem, BudgetCycle cycle, L
         return plans.stream().filter(plan -> plan.feature().name().equals(feature)).findFirst();
     }
 
-    private static AiBudgetConfig closed(boolean enabled, BudgetBlock problem) {
-        return new AiBudgetConfig(enabled, enabled ? problem : BudgetBlock.DISABLED, null, List.of());
+    /**
+     * 이번 호출의 최대 비용을 예약할 수 없는 이유. 선불은 풀 상한과 85%·95% 선을 두지 않고, 어느 풀로 들어오든 정산액과
+     * 예약액의 합에 이번 최대 비용을 더해 승인 금액 안에 들 때만 통과한다.
+     */
+    Optional<BudgetBlock> check(BudgetPosition position, BudgetPool pool, FeaturePlan plan) {
+        if (!prepaid) {
+            return position.check(pool, plan);
+        }
+        return plan.maxCost() > prepaidRoom(position) ? Optional.of(BudgetBlock.CYCLE_STOP) : Optional.empty();
+    }
+
+    /** 선불에서 모든 풀이 함께 쓰는 남은 금액. */
+    static long prepaidRoom(BudgetPosition position) {
+        return Math.max(0, position.cycle().grant() - position.used());
+    }
+
+    private static AiBudgetConfig closed(boolean enabled, boolean prepaid, BudgetBlock problem) {
+        return new AiBudgetConfig(enabled, prepaid, enabled ? problem : BudgetBlock.DISABLED, null, List.of());
+    }
+
+    /** 속성이 아예 없을 때만 null 이다. 비어 있거나 채워지지 않은 값은 무료 지급 방식으로 넘기지 않고 모르는 방식으로 본다. */
+    private static String readMode(UnaryOperator<String> properties) {
+        try {
+            return properties.apply(PREFIX + "mode");
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
     }
 
     private static BudgetCycle readCycle(UnaryOperator<String> values) {
@@ -70,6 +111,8 @@ record AiBudgetConfig(boolean enabled, BudgetBlock problem, BudgetCycle cycle, L
             BudgetMoney.cents(values.apply("cycle.member-limit-usd")),
             BudgetMoney.cents(values.apply("cycle.trainer-limit-usd")));
         require(cycle.id().matches(CYCLE_ID));
+        // 선불 승인 이름을 무료 지급으로 등록하지 못하게 한다.
+        require(!cycle.id().equals(BudgetCycle.PREPAID_ID));
         // DB 에는 초 단위로 저장하므로 소수 초를 받으면 다시 읽었을 때 다른 주기로 보인다.
         require(cycle.startsAt().getNano() == 0 && cycle.expiresAt().getNano() == 0);
         require(cycle.expiresAt().isAfter(cycle.startsAt())

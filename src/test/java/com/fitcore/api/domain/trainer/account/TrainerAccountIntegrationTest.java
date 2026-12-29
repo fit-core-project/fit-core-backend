@@ -135,11 +135,16 @@ class TrainerAccountIntegrationTest {
         read("/api/admin/audit-logs", token(master, linked)).andExpect(status().isOk());
         read("/api/trainer/me", token(master, linked)).andExpect(jsonPath("$.role").value("ADMIN"));
 
+        // 연결을 해제한 소셜 계정과 다른 사용자의 소셜 계정으로는 로그인 자체가 되지 않는다.
         jdbc.update("DELETE FROM social_accounts WHERE id = ?", linked);
-        for (String notLinked : new String[] {linked, newMember().socialAccountId(), null}) {
-            read("/api/admin/audit-logs", token(master, notLinked)).andExpect(status().isForbidden());
-            read("/api/trainer/me", token(master, notLinked)).andExpect(jsonPath("$.role").value("MEMBER"));
+        for (String notLinked : List.of(linked, newMember().socialAccountId())) {
+            read("/api/admin/audit-logs", token(master, notLinked)).andExpect(status().isUnauthorized());
+            read("/api/trainer/me", token(master, notLinked)).andExpect(status().isUnauthorized());
         }
+        // 어느 소셜 로그인인지 모르는 예전 토큰은 로그인은 되지만 관리자는 아니다.
+        read("/api/admin/audit-logs", token(master, null)).andExpect(status().isForbidden());
+        read("/api/trainer/me", token(master, null)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.role").value("MEMBER")).andExpect(jsonPath("$.owner").value(false));
         read("/api/trainer/me", masterToken).andExpect(jsonPath("$.role").value("ADMIN"));
     }
 
@@ -203,23 +208,36 @@ class TrainerAccountIntegrationTest {
         mockMvc.perform(post(rolePath(member)).contentType(MediaType.APPLICATION_JSON).content(role("TRAINER")))
             .andExpect(status().isUnauthorized());
         for (Login other : List.of(member, trainer, legacyAdmin, forgedAdmin)) {
-            write(rolePath(member), role("TRAINER"), token(other)).andExpect(status().isForbidden());
-            write(rolePath(other), role("TRAINER"), token(other)).andExpect(status().isForbidden());
+            for (String role : List.of("TRAINER", "ADMIN")) {
+                write(rolePath(member), role(role), token(other)).andExpect(status().isForbidden());
+                write(rolePath(other), role(role), token(other)).andExpect(status().isForbidden());
+            }
         }
+        // 소유자 계정이라도 연결이 끊긴 로그인과 어느 소셜 로그인인지 모르는 토큰으로는 바꿀 수 없다.
         String otherIdentity = attachIdentity(master.userId(), "naver", UUID.randomUUID().toString());
-        write(rolePath(member), role("TRAINER"), token(master, otherIdentity)).andExpect(status().isForbidden());
+        String linkedToken = token(master, otherIdentity);
+        jdbc.update("DELETE FROM social_accounts WHERE id = ?", otherIdentity);
+        write(rolePath(member), role("TRAINER"), linkedToken).andExpect(status().isUnauthorized());
+        write(rolePath(member), role("TRAINER"), token(master, null)).andExpect(status().isForbidden());
 
         assertThat(roleOf(member.userId())).isEqualTo("MEMBER");
         assertThat(trainerAccess.epoch(member.userId())).isZero();
+        assertThat(count("account_audit_logs", "target_user_id", member.userId())).isZero();
+
+        // 소유자 계정에 연결된 동안에는 다른 소셜 로그인도 소유자의 로그인이다.
+        String stillLinked = attachIdentity(master.userId(), "google", UUID.randomUUID().toString());
+        write(rolePath(member), role("TRAINER"), token(master, stillLinked)).andExpect(status().isNoContent());
+        assertThat(roleOf(member.userId())).isEqualTo("TRAINER");
     }
 
     /** 숫자는 enum 순서로, 배열은 첫 값으로 읽히면 안 된다. */
     @Test
-    void onlyTrainerAndMemberAreAcceptedAsRoles() throws Exception {
+    void onlyExactRoleNamesAreAccepted() throws Exception {
         Login member = newMember();
-        for (String body : List.of("{}", "{\"role\":null}", "{\"role\":\"ADMIN\"}", "{\"role\":\"ROLE_ADMIN\"}",
-            "{\"role\":\"trainer\"}", "{\"role\":\"TRAINER \"}", "{\"role\":\"\"}", "{\"role\":0}", "{\"role\":1}",
-            "{\"role\":2}", "{\"role\":true}", "{\"role\":[\"TRAINER\"]}", "[]", "")) {
+        for (String body : List.of("{}", "{\"role\":null}", "{\"role\":\"admin\"}", "{\"role\":\"ROLE_ADMIN\"}",
+            "{\"role\":\"OWNER\"}", "{\"role\":\"trainer\"}", "{\"role\":\"TRAINER \"}", "{\"role\":\"\"}",
+            "{\"role\":0}", "{\"role\":1}", "{\"role\":2}", "{\"role\":true}", "{\"role\":[\"TRAINER\"]}",
+            "{\"role\":[\"ADMIN\"]}", "[]", "")) {
             assertThat(write(rolePath(member), body, masterToken).andReturn().getResponse().getStatus())
                 .as(body).isEqualTo(400);
         }
@@ -228,9 +246,7 @@ class TrainerAccountIntegrationTest {
     }
 
     @Test
-    void theRoleOfTheMasterAnAdminOrAnInactiveAccountCannotChange() throws Exception {
-        Login forgedAdmin = newMember();
-        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", forgedAdmin.userId());
+    void theRoleOfTheMasterOrAnInactiveAccountCannotChange() throws Exception {
         Login suspended = newTrainer();
         write("/api/admin/accounts/" + suspended.userId() + "/suspend", REASON, masterToken).andExpect(status().isOk());
         Login withoutStatus = newMember();
@@ -238,10 +254,10 @@ class TrainerAccountIntegrationTest {
         Login withdrawn = newMember();
         jdbc.update("UPDATE user_profiles SET is_deleted = 1 WHERE user_id = ?", withdrawn.userId());
 
-        for (String role : List.of("TRAINER", "MEMBER")) {
+        for (String role : List.of("TRAINER", "MEMBER", "ADMIN")) {
             write(rolePath(master), role(role), masterToken)
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SELF_ACTION_FORBIDDEN"));
-            for (Login refused : List.of(forgedAdmin, suspended, withoutStatus)) {
+            for (Login refused : List.of(suspended, withoutStatus)) {
                 write(rolePath(refused), role(role), masterToken)
                     .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE"));
             }
@@ -251,9 +267,27 @@ class TrainerAccountIntegrationTest {
             }
         }
         assertThat(roleOf(master.userId())).isEqualTo("ADMIN");
-        assertThat(roleOf(forgedAdmin.userId())).isEqualTo("ADMIN");
         assertThat(roleOf(suspended.userId())).isEqualTo("TRAINER");
         read("/api/admin/audit-logs", masterToken).andExpect(status().isOk());
+    }
+
+    /** 위임 근거 없이 ADMIN 값만 남은 계정은 권한이 없고, 소유자가 내릴 수 있다. */
+    @Test
+    void theMasterCanDemoteAnAdminThatWasNeverDelegated() throws Exception {
+        Login forgedAdmin = newMember();
+        jdbc.update("UPDATE user_profiles SET account_role = 'ADMIN' WHERE user_id = ?", forgedAdmin.userId());
+        String forgedToken = token(forgedAdmin);
+        read("/api/admin/audit-logs", forgedToken).andExpect(status().isForbidden());
+
+        write(rolePath(forgedAdmin), role("MEMBER"), masterToken).andExpect(status().isNoContent());
+
+        assertThat(roleOf(forgedAdmin.userId())).isEqualTo("MEMBER");
+        read("/api/trainer/me", forgedToken).andExpect(status().isUnauthorized());
+        read("/api/admin/audit-logs?targetId=" + forgedAdmin.userId(), masterToken)
+            .andExpect(jsonPath("$.totalElements").value(1))
+            .andExpect(jsonPath("$.content[0].action").value("ADMIN_REVOKED"))
+            .andExpect(jsonPath("$.content[0].beforeState").value("ADMIN/ACTIVE"))
+            .andExpect(jsonPath("$.content[0].afterState").value("MEMBER/ACTIVE"));
     }
 
     @Test
@@ -452,14 +486,14 @@ class TrainerAccountIntegrationTest {
     }
 
     @Test
-    void tokenIssuedBeforeThisFeatureWorksUntilTheAccountChanges() throws Exception {
+    void legacyTokenWithoutImmutableUserIdCannotSurviveRejoin() throws Exception {
         Login member = newMember();
         String email = userRepository.findById(member.userId()).orElseThrow().getEmail();
         String legacyToken = Jwts.builder().setSubject(email).claim("auth", "ROLE_USER")
             .signWith(Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8)), SignatureAlgorithm.HS512)
             .setExpiration(new Date(System.currentTimeMillis() + 60_000)).compact();
 
-        read("/api/profile/me", legacyToken).andExpect(status().isOk());
+        read("/api/profile/me", legacyToken).andExpect(status().isUnauthorized());
         write("/api/admin/accounts/" + member.userId() + "/suspend", REASON, masterToken);
         write("/api/admin/accounts/" + member.userId() + "/restore", REASON, masterToken);
         read("/api/profile/me", legacyToken).andExpect(status().isUnauthorized());

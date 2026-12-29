@@ -17,7 +17,7 @@ import com.fitcore.api.domain.trainer.account.AccountViews.AdminCapacityRequest;
 import com.fitcore.api.domain.trainer.membership.Capacity;
 import com.fitcore.api.global.common.util.SecurityUtils;
 
-/** 관리자 전용.권한은 AccountAdminController 와 같이 SecurityConfig 와 서비스가 각각 확인한다. */
+/** 관리자 전용. 권한은 AccountAdminController 와 같이 SecurityConfig 와 서비스가 각각 확인한다. */
 @RestController
 @RequestMapping("/api/admin/trainers/{accountId}/capacity")
 @RequiredArgsConstructor

@@ -292,10 +292,14 @@ class OwnerLinkFlowTest {
         assertThat(ownersOf(bystander.subject())).containsExactly(bystander.userId());
         assertThat(epochs(me.userId())).containsExactly(0L, 0L);
         assertThat(unlink(other, me.token())).isEqualTo("409 INVALID_STATE");
-        // 해제한 로그인으로는 아무것도 바꿀 수 없다. 토큰 검사가 먼저 끊으면 401 이다.
-        assertThat(unlink(current, otherToken)).matches("401.*|403 REAUTH_REQUIRED");
-        assertThat(start(other, otherToken)).matches("401.*|403 REAUTH_REQUIRED");
-        assertThat(confirm(other, pending, otherToken)).matches("401.*|403 ACCOUNT_ACCESS_DENIED");
+        // 해제한 로그인의 토큰은 만료 전이라도 일반 조회까지 모두 끝나고, 남은 로그인은 그대로 쓴다.
+        assertThat(unlink(current, otherToken)).isEqualTo("401 U003");
+        assertThat(start(other, otherToken)).isEqualTo("401 U003");
+        assertThat(confirm(other, pending, otherToken)).isEqualTo("401 U003");
+        for (String path : List.of("/api/profile/me", API + "/providers")) {
+            assertThat(status(get(path), otherToken)).isEqualTo("401 U003");
+            assertThat(status(get(path), me.token())).isEqualTo("200");
+        }
         assertThat(ownersOf(me.subject())).containsExactly(me.userId());
 
         // 다시 로그인하면 연결이 되살아나지 않고 별도의 새 회원이 된다.
@@ -368,11 +372,11 @@ class OwnerLinkFlowTest {
             assertThat(start(unsupported, me.token())).isEqualTo("403 ACCOUNT_ACCESS_DENIED");
         }
 
-        // 어느 소셜로 로그인했는지 모르는 예전 토큰. 토큰 검사가 먼저 끊으면 401 이다.
-        assertThat(start("kakao", tokenFor(me.userId(), null))).matches("401.*|403 REAUTH_REQUIRED");
-        // 다른 사람의 소셜 계정 ID를 적은 로그인도 마찬가지다.
+        // 어느 소셜로 로그인했는지 모르는 예전 토큰은 로그인은 되지만 연결을 바꾸지 못한다.
+        assertThat(start("kakao", tokenFor(me.userId(), null))).isEqualTo("403 REAUTH_REQUIRED");
+        // 다른 사람의 소셜 계정 ID를 적은 토큰은 로그인부터 되지 않는다.
         Account other = account("naver", 0);
-        assertThat(start("kakao", tokenFor(me.userId(), other.socialId()))).matches("401.*|403 REAUTH_REQUIRED");
+        assertThat(start("kakao", tokenFor(me.userId(), other.socialId()))).isEqualTo("401 U003");
     }
 
     @Test
@@ -515,7 +519,9 @@ class OwnerLinkFlowTest {
     @Test
     void everyTableWithAUserColumnIsCheckedOrKnowinglySkipped() throws Exception {
         Set<String> known = new TreeSet<>(Set.of("user_profiles.user_id", "social_accounts.user_id",
-            "ai_request_limits.user_id", "account_audit_logs.actor_user_id", "account_audit_logs.target_user_id"));
+            "ai_request_limits.user_id", "account_audit_logs.actor_user_id", "account_audit_logs.target_user_id",
+            // 가입 동의 기록은 그 계정에 그대로 남는 영수증이라 연결을 막는 계정 데이터로 보지 않는다.
+            "signup_agreements.user_id"));
         Class<?> store = Class.forName("com.fitcore.api.domain.trainer.account.OwnerLinkStore");
         @SuppressWarnings("unchecked")
         Map<String, List<String>> checked =
@@ -607,7 +613,8 @@ class OwnerLinkFlowTest {
             mockMvc.perform(authorized(get(API + "/providers"), token)).andReturn().getResponse();
         assertThat(response.getStatus()).isEqualTo(200);
         JsonNode expected = json.valueToTree(Map.of("providers", unlinked.stream().sorted().toList(),
-            "currentProvider", current, "linkedProviders", linked.stream().sorted().toList()));
+            "currentProvider", current, "linkedProviders", linked.stream().sorted().toList(),
+            "owner", false)); // 이 프로필에는 소유자 설정이 없다.
         assertThat(json.readTree(response.getContentAsString())).isEqualTo(expected);
     }
 

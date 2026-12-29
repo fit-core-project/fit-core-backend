@@ -286,7 +286,9 @@ class CustomOAuth2UserServiceTest {
 
     private void assertOwnerApis(String token, int expected) throws Exception {
         assertThat(statusOf(get("/api/admin/audit-logs"), token)).isEqualTo(expected);
-        assertThat(statusOf(get("/api/admin/trainer-applications"), token)).isEqualTo(expected);
+        assertThat(statusOf(get("/api/admin/ai-budget"), token)).isEqualTo(expected);
+        // 신청 심사는 없어졌다. 소유자에게는 404 지만 다른 로그인은 여전히 경로 규칙에서 먼저 막힌다.
+        assertThat(statusOf(get("/api/admin/trainer-applications"), token)).isEqualTo(expected == 200 ? 404 : expected);
         assertThat(statusOf(post("/api/admin/accounts/search").contentType(MediaType.APPLICATION_JSON)
             .content("{\"queryType\":\"NICKNAME_PREFIX\",\"query\":\"synthetic\"}"), token)).isEqualTo(expected);
     }

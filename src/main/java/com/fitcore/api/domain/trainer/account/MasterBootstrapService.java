@@ -26,20 +26,6 @@ public class MasterBootstrapService {
     }
 
     /**
-     * 이메일이 같다는 이유로 새 소셜 계정을 기존 사용자에 붙여도 되는지.
-     * 이메일은 본인 확인 수단이 아니므로 트레이너·관리자·심사 중인 계정과 소유자에게는 허용하지 않는다.
-     * 승인과 엇갈리지 않도록 사용자 행을 잠그고 현재 역할을 읽는다.
-     */
-    @Transactional
-    public boolean mayLinkByEmail(String existingUserId, String provider, String subject) {
-        return !masterIdentity.matches(provider, subject)
-            && accounts.lock(existingUserId).filter(account -> account.role() == AccountRole.MEMBER).isPresent()
-            && applications.findLatest(existingUserId)
-                .filter(application -> application.status() == TrainerApplicationStatus.PENDING).isEmpty()
-            && !trainerAccess.ownsMasterIdentity(existingUserId);
-    }
-
-    /**
      * 소셜 제공자가 확인한 일반 로그인(연동 모드 제외) 직후에 호출한다.
      * 소유자가 로그인할 때마다 위임 근거가 없는 다른 ADMIN 을 내린다. 이 소유자가 위임한 관리자는 그대로 둔다.
      */

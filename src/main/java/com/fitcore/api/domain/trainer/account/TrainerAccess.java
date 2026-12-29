@@ -78,6 +78,11 @@ public class TrainerAccess {
         return adminLogin(authentication).filter(admin -> ownsMasterIdentity(admin.userId())).isPresent();
     }
 
+    /** 로그인에 쓴 소셜 계정이 지금도 이 사용자의 것인지. 역할이나 상태는 보지 않으며 모든 토큰 인증에서 확인한다. */
+    public boolean linkedLogin(String userId, String socialAccountId) {
+        return userId != null && socialAccountId != null && accounts.hasSocialAccount(userId, socialAccountId);
+    }
+
     /**
      * 지금의 소유자가 직접 준 ADMIN 이 그 뒤로 바뀌지 않았는지. 소유자 본인에게는 false 다.
      * 정지·복구·역할 변경은 모두 epoch 를 올리고 이력을 남기므로, 한 번 끝난 위임은 역할 값만 되돌려도 살아나지 않는다.

@@ -71,6 +71,7 @@ public class AccountAdminService {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void changeRole(String actorId, String accountId, AccountRole role) {
+        if (role == null) throw AccountAccessException.badRequest("역할을 선택해 주세요.");
         AccountSnapshot before = lockRoleTarget(actorId, accountId);
         if (!before.active()) {
             throw AccountAccessException.invalidState();

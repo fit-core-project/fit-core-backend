@@ -88,7 +88,7 @@ class AiBudgetStore {
                 + " max_input, max_output, input_price_micro, output_price_micro, reserved_micro, status, created_at)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HELD', ?)",
             reservationId, requestId, cycleId, pool.name(), plan.feature().name(), plan.model(),
-            plan.maxInput(), plan.maxOutput(), plan.inputPrice(), plan.outputPrice(), plan.maxCost(), utc(now));
+            plan.maxInput(), plan.maxOutput(), plan.inputPrice(), plan.outputPrice(), plan.maxCost(), utc(now.truncatedTo(java.time.temporal.ChronoUnit.MICROS)));
     }
 
     boolean dispatched(String reservationId) {

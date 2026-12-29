@@ -109,9 +109,9 @@ public class TokenProvider {
             .filter(account -> account.getStatus() == UserStatus.ACTIVE)
             .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
 
-        // userId 클레임이 있는 토큰은 발급 당시 계정과 같아야 한다 (탈퇴 후 재가입한 새 계정으로 넘어가지 않게).
+        // 모든 토큰은 발급 당시의 회원 ID가 있어야 하고 현재 계정과 같아야 한다 (탈퇴 후 재가입한 새 계정으로 넘어가지 않게).
         Object tokenUserId = claims.get(USER_ID_CLAIM);
-        if (tokenUserId != null && !tokenUserId.toString().equals(user.getUserId())) {
+        if (!(tokenUserId instanceof String id) || !id.equals(user.getUserId())) {
             throw new UsernameNotFoundException("토큰의 사용자가 현재 계정과 다릅니다.");
         }
 
@@ -122,8 +122,15 @@ public class TokenProvider {
             throw new CredentialsExpiredException("계정 권한이 바뀌어 다시 로그인해야 합니다.");
         }
 
+        // 연결을 해제했거나 다른 계정으로 옮긴 소셜 로그인의 토큰은 역할과 상관없이 거부한다.
+        // 클레임이 없는 기존 토큰은 어느 로그인인지 알 수 없어 유지하지만, 관리자 권한과 연결 변경은 받지 못한다.
+        Object tokenSocialAccountId = claims.get(SOCIAL_ACCOUNT_CLAIM);
+        String socialAccountId = tokenSocialAccountId == null ? null : tokenSocialAccountId.toString();
+        if (socialAccountId != null && !trainerAccess.linkedLogin(user.getUserId(), socialAccountId)) {
+            throw new CredentialsExpiredException("더 이상 이 계정에 연결되지 않은 로그인입니다.");
+        }
+
         // 3) PrincipalDetails 객체 생성 (우리가 만든 객체)
-        String socialAccountId = claims.get(SOCIAL_ACCOUNT_CLAIM) instanceof String id ? id : null;
         Date issuedAt = claims.getIssuedAt(); // 이 클레임이 생기기 전의 토큰은 null
         PrincipalDetails principalDetails = new PrincipalDetails(
             user, null, socialAccountId, issuedAt == null ? null : issuedAt.toInstant());

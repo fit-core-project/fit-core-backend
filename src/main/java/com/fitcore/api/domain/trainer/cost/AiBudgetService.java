@@ -99,7 +99,7 @@ public class AiBudgetService {
     AdminAiBudget adminView() {
         BudgetCycle configured = config.cycle();
         if (configured == null) {
-            return AdminAiBudget.unconfirmed(config.enabled(), config.problem());
+            return AdminAiBudget.unconfirmed(config);
         }
         try {
             List<BudgetCycle> stored = store.cycles();
@@ -132,7 +132,7 @@ public class AiBudgetService {
         if (store.requestUsed(requestId)) {
             return Optional.of(BudgetBlock.DUPLICATE_REQUEST);
         }
-        Optional<BudgetBlock> limit = new BudgetPosition(cycle, store.uses(cycle.id())).check(pool, plan);
+        Optional<BudgetBlock> limit = config.check(new BudgetPosition(cycle, store.uses(cycle.id())), pool, plan);
         if (limit.isEmpty()) {
             store.insertHold(reservationId, requestId, cycle.id(), pool, plan, now);
         }

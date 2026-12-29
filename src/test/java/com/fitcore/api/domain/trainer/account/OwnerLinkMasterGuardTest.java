@@ -82,7 +82,7 @@ class OwnerLinkMasterGuardTest {
         link(anchorLogin, "google", "g-" + owner);
         link(anchorLogin, "naver", "n-" + owner);
         assertThat(ownerLinks.providers(anchorLogin))
-            .isEqualTo(new OwnerLinkService.Providers(List.of(), "kakao", List.of("google", "kakao", "naver")));
+            .isEqualTo(new OwnerLinkService.Providers(List.of(), "kakao", List.of("google", "kakao", "naver"), true));
 
         // 다른 로그인으로 들어와도 소유자 식별자는 해제할 수 없다.
         Authentication googleLogin = login(owner, socialId("g-" + owner));

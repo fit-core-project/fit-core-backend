@@ -57,7 +57,7 @@ import com.fitcore.api.global.auth.jwt.TokenProvider;
 import com.fitcore.api.global.error.ErrorCode;
 import com.fitcore.api.global.error.exception.BusinessException;
 
-/** 실제 보안 필터 체인, Flyway, H2 로 확인한다. 데모 로그인을 켜 두고 모든 식별자는 합성 값이다. */
+/** 실제 보안 필터 체인, Flyway, H2 로 확인한다. 없어진 데모 로그인의 예전 설정을 남겨 두고 모든 식별자는 합성 값이다. */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -273,12 +273,12 @@ class SignupAgreementApiTest {
     }
 
     @Test
-    void demoLoginIsForbiddenEvenWhenDemoIsEnabled() throws Exception {
+    void demoTokenIsUnauthorizedEvenWithTheOldFlag() throws Exception {
         long before = allReceipts();
         String demo = demoToken();
 
-        read(demo).andExpect(status().isForbidden());
-        accept(demo, AGREE).andExpect(status().isForbidden());
+        read(demo).andExpect(status().isUnauthorized());
+        accept(demo, AGREE).andExpect(status().isUnauthorized());
 
         assertThat(allReceipts()).isEqualTo(before);
     }

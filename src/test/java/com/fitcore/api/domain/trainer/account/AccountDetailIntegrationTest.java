@@ -88,8 +88,8 @@ class AccountDetailIntegrationTest extends AccountDetailTestSupport {
 
         read(path(member.userId()), token(master, linked)).andExpect(status().isOk());
         jdbc.update("DELETE FROM social_accounts WHERE id = ?", linked);
-        read(path(member.userId()), token(master, linked)).andExpect(status().isForbidden());
-        read(path(member.userId()), token(master, member.socialAccountId())).andExpect(status().isForbidden());
+        read(path(member.userId()), token(master, linked)).andExpect(status().isUnauthorized());
+        read(path(member.userId()), token(master, member.socialAccountId())).andExpect(status().isUnauthorized());
         read(path(member.userId()), token(master, null)).andExpect(status().isForbidden());
     }
 
@@ -122,7 +122,7 @@ class AccountDetailIntegrationTest extends AccountDetailTestSupport {
 
         JsonNode ofMember = detail(member);
         assertThat(names(ofMember)).containsExactlyInAnyOrder("accountId", "nickname", "maskedEmail", "status", "role",
-            "trainerStatus", "createdAt", "activeLinkCount", "links");
+            "trainerStatus", "createdAt", "owner", "activeLinkCount", "links");
         assertThat(ofMember.get("accountId").asText()).isEqualTo(member.userId());
         assertThat(ofMember.get("nickname").asText()).isEqualTo(nickname(member));
         assertThat(ofMember.get("maskedEmail").asText()).contains("***");

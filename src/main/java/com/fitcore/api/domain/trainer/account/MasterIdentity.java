@@ -38,11 +38,6 @@ class MasterIdentity {
         }
     }
 
-    /** 없어진 identities 설정을 아직 넘기는 OwnerLink 쪽 코드용. 그쪽이 위 생성자로 옮기면 지운다. */
-    MasterIdentity(boolean enabled, String provider, String subject, String removedIdentities) {
-        this(enabled && removedIdentities.isEmpty(), provider, subject);
-    }
-
     boolean configured() {
         return subject != null;
     }
@@ -54,10 +49,5 @@ class MasterIdentity {
 
     boolean matches(String provider, String candidate) {
         return configured() && PROVIDER.equals(provider) && subject.equals(candidate);
-    }
-
-    /** 사용자를 고정하는 설정은 없어졌다. OwnerLinkService 가 아직 부르므로 남겨 둔다. */
-    boolean userBound() {
-        return false;
     }
 }
