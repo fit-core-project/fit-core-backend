@@ -72,7 +72,8 @@ final class CoachTerms {
         "관장", "회원님", "고객님", "수강생님", "코치님", "트레이너님", "선생님", "강사님", "관장님", "여러분", "쌤", "샘");
     /** 이름으로도 쓰는 낱말과 활용형. 이름을 모두 알 수는 없으므로 나머지는 모르는 말이라서 걸러진다. */
     private static final Set<String> NAMESAKES = Set.of("하나", "하늘", "보라", "나라", "이슬", "사랑", "가을", "여름", "겨울", "봄", "지은",
-        "나은", "고은", "보람", "미래", "소리", "다운", "우주", "바다", "나래", "은혜", "지혜", "슬기", "기쁨", "초롱", "아름", "소망", "가람");
+        "나은", "고은", "보람", "미래", "소리", "다운", "우주", "바다", "나래", "은혜", "지혜", "슬기", "기쁨", "초롱", "아름", "소망", "가람",
+        "이주", "미리", "하루", "이상", "현재");
     /** 목록에 있어도 홀로 읽지 않는 글자. 호칭과 한자 숫자다. */
     private static final String NEVER_ALONE = "님씨삼사오육칠구십백천영공";
     private static final String COUNTERS = "주달번회시개건명년월일";
@@ -289,9 +290,13 @@ final class CoachTerms {
             all.put(word, new Suffix(null, null, Fit.ANY, true));
         }
         for (String mark : MARKS.split(" ")) {
-            for (String more : List.of("", "는", "은", "도", "의", "만", "요", "에", "로")) {
+            for (String more : List.of("", "는", "은", "도", "의", "만", "요", "에", "로", "야", "예요", "에요", "죠", "인가요", "인지")) {
                 all.put(mark + more, new Suffix(null, mark, Fit.ANY, false));
             }
+        }
+        // 줄여 쓴 "는"이 붙어도 범위나 비교를 빼지 않는다.
+        for (String[] each : new String[][] {{"부턴", "부터"}, {"까진", "까지"}, {"보단", "보다"}}) {
+            all.put(each[0], new Suffix(null, each[1], Fit.ANY, false));
         }
         String said = "야 예요 에요 지 지요 죠 니 냐 네 네요 였어 였어요 였지 였죠 였나 였나요 였더라 더라 던가";
         copula(all, SAID, Fit.OPEN, said);
@@ -321,7 +326,7 @@ final class CoachTerms {
         for (Tail tail : Tail.values()) all.put(tail, new LinkedHashMap<>());
         ending(all, Tail.BASE, DENIABLE, "지 지는 지도 지를 지가 질");
         ending(all, Tail.BASE, LINK, "고 고서 고는 고도 구 거나 게 게끔 도록 자마자 지만 다가 길래 더니 던데 다고 다면");
-        ending(all, Tail.BASE, NOUN, "기 기는 기가 기도 기를");
+        ending(all, Tail.BASE, NOUN, "기 기는 긴 기가 기도 기를");
         ending(all, Tail.BASE, ADNOMINAL, "던 다는");
         ending(all, Tail.BASE, SAID, "지요 죠 다 더라 더라고 더라고요 던데요 던가 던가요 던지 대 대요 잖아 잖아요 거든 거든요 자 구나 군 군요"
             + " 고요 구요");
@@ -339,9 +344,9 @@ final class CoachTerms {
         ending(all, Tail.R, SAID, "까 까요 게 게요 께 께요 래 래요 걸 걸요");
         ending(all, Tail.M, SAID, "_");
         ending(all, Tail.B, SAID, "니다 니까 시오 쇼");
-        ending(all, Tail.INFINITIVE, SAID, "_ 요 서요 야지 야지요 야죠 라");
+        ending(all, Tail.INFINITIVE, SAID, "_ 요 용 서요 야지 야지요 야죠 라");
         ending(all, Tail.INFINITIVE, LINK, "서 서는 서도 도 야 야만 다가");
-        ending(all, Tail.PAST, SAID, "어 어요 다 나 나요 니 냐 네 네요 지 지요 죠 는데요 는지요 을까 을까요 습니다 습니까 음 더라 더라고 더라고요"
+        ending(all, Tail.PAST, SAID, "어 어요 어용 다 나 나요 니 냐 네 네요 지 지요 죠 는데요 는지요 을까 을까요 습니다 습니까 음 더라 더라고 더라고요"
             + " 대 대요 거든 거든요 잖아 잖아요 구나 군 군요 는가 는가요 던가 던가요 던데요 으려나 으려나요 고요 구요");
         ending(all, Tail.PAST, LINK, "고 는데 는데도 는지 는지도 지만 으면 으니까 으니 다가 거나 더니 던데 던지 길래 다고 다면 을지");
         ending(all, Tail.PAST, ADNOMINAL, "던 다는 을");
@@ -629,7 +634,12 @@ final class CoachTerms {
             for (char day : DAYS.toCharArray()) {
                 for (String said : List.of("욜", "욜날", "요일날")) phrase(day + said, day + "요일", Lead.NOUN, NOUN);
             }
-            for (char unit : COUNTERS.toCharArray()) phrase("몇 " + unit, "몇" + unit + "|몇 " + unit, Lead.NOUN, NOUN);
+            for (char unit : COUNTERS.toCharArray()) {
+                String counted = "몇" + unit + "|몇 " + unit;
+                phrase("몇 " + unit, counted, Lead.NOUN, NOUN);
+                // "나"는 "미나", "세나"처럼 이름의 끝일 수 있어 세는 말 뒤에서만 조사로 읽는다.
+                if (last(unit) == 0) phrase("몇 " + unit + "나", counted + (unit == '개' ? "|몇" : ""), Lead.NOUN, NOUN);
+            }
             deny("안", "않다");
             deny("못", "못하다");
             LIGHT_VERBS.forEach(verb -> support(verb, Lead.LIGHT));
@@ -856,6 +866,8 @@ final class CoachTerms {
 
         private boolean fits(Text text, int from, Suffix suffix) {
             char before = text.letters().charAt(from - 1);
+            // "회원는"은 흔한 잘못이지만, 받침 없는 말 뒤의 은은 "이주은", "최고은"처럼 이름의 끝 글자다.
+            if (bySound && hangul(before) && last(before) == 0 && text.letters().startsWith("은", from)) return false;
             if (bySound || suffix.fit() == Fit.ANY || !hangul(before)) return true;
             boolean open = last(before) == 0 || last(before) == L && text.letters().startsWith("로", from);
             return open == (suffix.fit() == Fit.OPEN);

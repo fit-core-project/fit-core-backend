@@ -28,6 +28,40 @@ class CoachSemanticContractTest {
         }
     }
 
+    /** A name that is a listed word plus a particle-like syllable is still a name. */
+    @ParameterizedTest
+    @ValueSource(strings = {"이주은 이번 달 출석", "최고은 회원 출석", "이주 회원 운동", "미리 회원 수업", "하루 회원 출석", "현재 회원 출석"})
+    void aNameMadeOfListedWordsEmptiesTheProjection(String raw) {
+        assertThat(CoachLexemes.read(raw)).isEmpty();
+    }
+
+    /** Negation, range and period survive. A condition without a listed word empties the projection. */
+    @Test
+    void keepsWhatChangesTheMeaningAndInventsNothing() {
+        assertThat(CoachLexemes.read("이제 운동 안 한 회원 누구야")).contains("운동", "안", "회원", "누구").doesNotContain("오늘");
+        assertThat(CoachLexemes.read("지금 피티 몇 회 남았나요")).containsExactly("피티", "몇회", "남다");
+        assertThat(CoachLexemes.read("이번 주부턴 수업 없어?")).containsExactly("이번주", "부터", "수업", "없다");
+        assertThat(CoachLexemes.read("벤치 말고 스쿼트")).containsExactly("벤치", "말고", "스쿼트");
+        assertThat(CoachLexemes.read("수업 받은 회원")).containsExactly("수업", "하다", "회원");
+        assertThat(CoachLexemes.read("일정 쭉 보여줘")).doesNotContain("전체");
+        for (String raw : List.of("인클라인 벤치 추이", "푸시업 정체", "오전 수업", "신규 회원 출석", "오늘 와?")) {
+            assertThat(CoachLexemes.read(raw)).as(raw).doesNotContain("스쿼트", "이회원", "적자", "변화");
+        }
+        assertThat(CoachLexemes.read("오전 수업")).isEmpty();
+        assertThat(CoachLexemes.read("신규 회원 출석")).isEmpty();
+    }
+
+    /** A word that describes members is not somebody's name. */
+    @Test
+    void describingMembersIsNotCallingOneByName() {
+        for (String raw : List.of("결석 많은 회원", "미예약 회원", "피티 회원 명단", "출석률 낮은 회원")) {
+            assertThat(CoachIntent.addresses(raw)).as(raw).isFalse();
+        }
+        for (String raw : List.of("박서준 회원", "최고은 회원", "이주은 님", "채운 회원", "예약 님", "민수 씨")) {
+            assertThat(CoachIntent.addresses(raw)).as(raw).isTrue();
+        }
+    }
+
     @Test
     void neverAddsAnUnrequestedHealthOrRosterQuery() {
         assertThat(CoachGrounding.permits(CoachLexemes.read("회원 초대? 아 그냥 수업 언젠지"),

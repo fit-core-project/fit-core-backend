@@ -270,6 +270,11 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, W
     private static final Pattern NAMED = Pattern.compile("(?<![가-힣])"
         + "(?!회원|고객|선생|코치|트레이|관장|우리|해당|선택|모든|전체|어떤|이번|오늘|최근|지난|다음|신규|기존|담당|여자|남자|남은"
         + "|[월화수목금토일](?:요일|욜))"
+        // 회원을 꾸미는 말은 이름이 아니다. 이름으로도 쓰는 말("채운", "하루")은 여기에 넣지 않는다.
+        + "(?!(?:가장|제일|젤|안|못|잘|많이)?(?:낮은|높은|적은|많은|좋은|나쁜|빠진|떨어진|늘어난|줄어든|나온|쉬운|멈춘|넘은|다른"
+        + "|잡은|받은|먹은|찍은|맡은|끊은|오른|올린|내린|줄인|늘린|끝난|남긴|넘긴|밀린|보낸"
+        + "|미예약|무예약|미배정|미운동|미출석|미참여|미방문|노쇼|결석|불참|출석|참석|예약|정체|부진|피티|레슨|수업|운동|헬스"
+        + "|그럼|그러면|그리고|근데|그런데|혹시|전부|모두|내일|어제|모레|금주) ?회원)"
         + "[가-힣]{1,3}[가-힣&&[^는한된힌던]] ?(?:회원님?|님|씨)(?!들)");
 
     /** 답할 수 없는 기간. 조용히 가까운 기간으로 바꾸지 않는다. 답할 수 있는 기간을 지운 나머지에서 찾는다. */
@@ -451,6 +456,11 @@ record CoachIntent(List<Topic> topics, boolean certain, Set<Concept> concepts, W
             period = Period.THIS_WEEK;
         }
         return new CoachIntent(topics, reading.certain(), concepts, period, who, named, block, ranking);
+    }
+
+    /** 이름을 부른 말이 있는지. 회원을 비교하는 질문은 named 를 지우므로 모델에 보내기 전에 따로 본다. */
+    static boolean addresses(String question) {
+        return NAMED.matcher(Normalizer.normalize(question, Normalizer.Form.NFKC).replaceAll("\\s+", " ")).find();
     }
 
     /** 기간을 말하지 않았으면 주제마다 정한 기본값. */
