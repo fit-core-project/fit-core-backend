@@ -157,15 +157,17 @@ class PaidAiReadinessTest {
     }
 
     @Test
-    void aSilentHostIsGivenUpQuicklyAndAskedOnlyOnce() {
+    void aSilentHostIsGivenUpQuicklyAndAskedOnlyOnce(CapturedOutput output) {
         answer = exchange -> awaitEnd();
         assertRefusedWithinTheDeadline();
         assertThat(received).hasSize(1);
+        // 일반 AI 응답의 65초가 아니라 이 경로의 2초 소켓 제한이 먼저 끊는다.
+        assertThat(output.getAll()).contains("reason=ResourceAccessException").doesNotContain("reason=DEADLINE");
     }
 
-    /** 소켓 제한(2초)은 바이트가 올 때마다 다시 시작한다. 전체 시간을 따로 막지 않으면 끝나지 않는다. */
+    /** 소켓 제한은 바이트가 올 때마다 다시 시작한다. 전체 시간을 따로 막지 않으면 끝나지 않는다. */
     @Test
-    void aTricklingAnswerCannotOutliveTheDeadline() throws Exception {
+    void aTricklingAnswerCannotOutliveTheDeadline(CapturedOutput output) throws Exception {
         CountDownLatch disconnected = new CountDownLatch(1);
         answer = exchange -> {
             exchange.sendResponseHeaders(200, 0);
@@ -182,6 +184,7 @@ class PaidAiReadinessTest {
 
         assertRefusedWithinTheDeadline();
 
+        assertThat(output.getAll()).contains("reason=DEADLINE");
         assertThat(received).hasSize(1);
         assertThat(disconnected.await(5, TimeUnit.SECONDS)).as("the abandoned connection is closed").isTrue();
     }
@@ -252,8 +255,8 @@ class PaidAiReadinessTest {
     private void assertRefusedWithinTheDeadline() {
         long started = System.nanoTime();
         assertThat(readiness().ask(TOKEN)).isSameAs(PaidAiReady.NO);
-        assertThat(Duration.ofNanos(System.nanoTime() - started))
-            .isLessThan(PaidAiReadiness.DEADLINE.plusMillis(1500));
+        // 계약의 3초에 느린 테스트 기계의 여유만 더한 값. DEADLINE 을 늘리면 실패해야 하므로 상수를 쓰지 않는다.
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(4500));
     }
 
     private PaidAiReadiness readiness() {
