@@ -8,6 +8,7 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -108,6 +109,20 @@ class AccountAccessStore {
     boolean hasSocialAccount(String userId, String socialAccountId) {
         return jdbc.queryForList("SELECT id FROM social_accounts WHERE user_id = :userId",
             new MapSqlParameterSource("userId", userId), String.class).contains(socialAccountId);
+    }
+
+    /**
+     * 이 로그인으로 만든 세션이 이 사용자의 것이고 아직 끝나지 않았는지. 세션을 만든 적이 없으면 비어 있다.
+     * login_sessions 의 시각은 UTC 다. login_id 는 유일 인덱스로 찾고 위와 같은 이유로 Java 에서 정확히 비교한다.
+     */
+    Optional<Boolean> loginSessionActive(String userId, String loginId) {
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        return jdbc.query(
+            "SELECT login_id, user_id, expires_at, revoked_at FROM login_sessions WHERE login_id = :loginId",
+            new MapSqlParameterSource("loginId", loginId),
+            (rs, row) -> loginId.equals(rs.getString("login_id")) && userId.equals(rs.getString("user_id"))
+                && rs.getObject("revoked_at", LocalDateTime.class) == null
+                && now.isBefore(rs.getObject("expires_at", LocalDateTime.class))).stream().findFirst();
     }
 
     /**

@@ -35,6 +35,11 @@ public class TokenProvider {
     static final String USER_ID_CLAIM = "uid";
     static final String ACCESS_EPOCH_CLAIM = "aep";
     static final String SOCIAL_ACCOUNT_CLAIM = "sid";
+    /**
+     * 토큰을 갱신한 로그인 세션의 login_id. 갱신한 토큰에만 있으며 jti 와 달리 세션으로 바꿀 수 없다.
+     * session_id 는 갱신 쿠키의 일부이고 그것만 알아도 세션을 끝낼 수 있으므로 토큰에 싣지 않는다.
+     */
+    static final String LOGIN_SESSION_CLAIM = "ls";
     /** 처음 소셜 로그인한 시각(초). 로그인 세션으로 갱신한 토큰에만 있다. */
     static final String LOGIN_TIME_CLAIM = "auth_time";
 
@@ -102,14 +107,21 @@ public class TokenProvider {
             .compact();
     }
 
+    /** 로그인 세션과 이어지지 않아 로그아웃해도 만료될 때까지 유효하다. 세션의 토큰은 loginId 를 받는 쪽으로 만든다. */
+    public AccessToken renew(
+        String userId, String socialAccountId, long epoch, Instant loginAt, Instant notAfter) {
+        return renew(userId, socialAccountId, epoch, loginAt, notAfter, null);
+    }
+
     /**
      * 로그인 세션으로 새 토큰을 만든다. 로그인이 더는 유효하지 않으면 getAuthentication 과 같은 예외로 거부한다.
      * epoch 와 loginAt 은 로그인 당시 값이라, 그 뒤에 바뀐 권한을 얻거나 방금 로그인한 것으로 보이지 않는다.
      *
      * @param notAfter 세션이 끝나는 시각. 토큰도 이 시각을 넘기지 않는다.
+     * @param loginId 세션의 login_id. 이 세션이 끝나면 토큰도 바로 거부된다.
      */
     public AccessToken renew(
-        String userId, String socialAccountId, long epoch, Instant loginAt, Instant notAfter) {
+        String userId, String socialAccountId, long epoch, Instant loginAt, Instant notAfter, String loginId) {
         UserProfileEntity user = userRepository.findById(userId)
             .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
         requireValidLogin(user, epoch, socialAccountId);
@@ -127,6 +139,7 @@ public class TokenProvider {
             .claim(ACCESS_EPOCH_CLAIM, epoch)
             .claim(SOCIAL_ACCOUNT_CLAIM, socialAccountId)
             .claim(LOGIN_TIME_CLAIM, loginAt.getEpochSecond())
+            .claim(LOGIN_SESSION_CLAIM, loginId)
             .signWith(key, SignatureAlgorithm.HS512)
             .setIssuedAt(Date.from(now))
             .setExpiration(Date.from(expiresAt))
@@ -161,6 +174,7 @@ public class TokenProvider {
         Object tokenSocialAccountId = claims.get(SOCIAL_ACCOUNT_CLAIM);
         String socialAccountId = tokenSocialAccountId == null ? null : tokenSocialAccountId.toString();
         requireValidLogin(user, tokenEpoch, socialAccountId);
+        requireLiveSession(claims, user.getUserId());
 
         // 3) PrincipalDetails 객체 생성 (우리가 만든 객체)
         PrincipalDetails principalDetails = new PrincipalDetails(
@@ -184,6 +198,25 @@ public class TokenProvider {
         // 클레임이 없는 기존 토큰은 어느 로그인인지 알 수 없어 유지하지만, 관리자 권한과 연결 변경은 받지 못한다.
         if (socialAccountId != null && !trainerAccess.linkedLogin(user.getUserId(), socialAccountId)) {
             throw new CredentialsExpiredException("더 이상 이 계정에 연결되지 않은 로그인입니다.");
+        }
+    }
+
+    /**
+     * 로그아웃 등으로 세션이 끝났으면 만료 전 토큰도 거부한다. 갱신한 토큰은 살아 있는 세션이 꼭 있어야 한다.
+     * 로그인 직후의 토큰(jti)은 세션으로 바꾼 뒤에만 그 세션을 따르고, 세션이 없는 로그인과 예전 토큰은 그대로 유효하다.
+     */
+    private void requireLiveSession(Claims claims, String userId) {
+        boolean renewed = claims.containsKey(LOGIN_SESSION_CLAIM);
+        String jti = claims.getId();
+        if (!renewed && jti == null) {
+            return;
+        }
+        Object loginId = renewed ? claims.get(LOGIN_SESSION_CLAIM) : jti;
+        boolean live = loginId instanceof String value && !(renewed && jti != null)
+            && trainerAccess.loginSessionActive(userId, value).orElse(!renewed);
+        if (!live) {
+            // 없는 세션인지 끝난 세션인지 구분해 알리지 않는다.
+            throw new CredentialsExpiredException("더 이상 유효하지 않은 로그인입니다.");
         }
     }
 

@@ -128,7 +128,7 @@ public class LoginSessionService {
 
     private AccessToken renew(LoginSession session) {
         return tokens.renew(session.userId(), session.socialAccountId(), session.accessEpoch(),
-            session.loginAt(), session.expiresAt());
+            session.loginAt(), session.expiresAt(), session.loginId());
     }
 
     private static Instant now() {

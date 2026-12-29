@@ -83,6 +83,11 @@ public class TrainerAccess {
         return userId != null && socialAccountId != null && accounts.hasSocialAccount(userId, socialAccountId);
     }
 
+    /** 이 로그인으로 만든 이 사용자의 세션이 살아 있는지. 세션을 만든 적이 없으면 비어 있다. 모든 토큰 인증에서 확인한다. */
+    public Optional<Boolean> loginSessionActive(String userId, String loginId) {
+        return accounts.loginSessionActive(userId, loginId);
+    }
+
     /**
      * 지금의 소유자가 직접 준 ADMIN 이 그 뒤로 바뀌지 않았는지. 소유자 본인에게는 false 다.
      * 정지·복구·역할 변경은 모두 epoch 를 올리고 이력을 남기므로, 한 번 끝난 위임은 역할 값만 되돌려도 살아나지 않는다.
