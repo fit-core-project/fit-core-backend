@@ -59,7 +59,11 @@ The backend appends `/api/ai` once, disables retries and redirects, and uses the
 | Setting | Default | Effective range |
 | --- | --- | --- |
 | AI_CONNECT_TIMEOUT_SECONDS | 3 | 1–5 seconds |
-| AI_RESPONSE_TIMEOUT_SECONDS | 65 | 1–75 seconds, capped at 45 for STT. Health reads use 2 seconds. |
+| AI_RESPONSE_TIMEOUT_SECONDS | 65 | 1–75 seconds, capped at 45 for STT. Health and paid readiness reads use 2 seconds. |
+
+With `fit.trainer.cost.mode=PREPAID`, every AI request that uses a paid model first asks FastAPI at
+`GET /internal/ai/paid-readiness`. Without a clear yes for that feature the request ends with 503 `AI_NOT_READY`
+before any limit, reservation or record. The whole check is capped at 3 seconds. See [contract.md](contract.md).
 
 Authenticated AI POSTs and routine generation share rolling request limits per JVM.
 

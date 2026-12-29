@@ -6,8 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -24,9 +27,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
@@ -39,6 +46,8 @@ class PaidAiGateTest {
     private final SecurityUtils securityUtils = mock(SecurityUtils.class);
     private final TrainerAccess access = mock(TrainerAccess.class);
     private final PaidAiLedger ledger = mock(PaidAiLedger.class);
+    /** 기본은 선불이 아닌 서버라 준비 확인에 관여하지 않는다. */
+    private final PaidAiReadiness readiness = mock(PaidAiReadiness.class);
 
     @BeforeEach
     void setUp() {
@@ -81,7 +90,7 @@ class PaidAiGateTest {
 
     @Test
     void externalRoutesStayClosedWithoutSpendingACountWhileCostProtectionIsOff() {
-        PaidAiGate gate = new PaidAiGate(securityUtils, access, ledger, TOKEN, false);
+        PaidAiGate gate = new PaidAiGate(securityUtils, access, ledger, readiness, TOKEN, false);
 
         for (PaidAiRoute route : PaidAiRoute.values()) {
             if (route.external()) {
@@ -101,6 +110,7 @@ class PaidAiGateTest {
             .withBean(SecurityUtils.class, () -> securityUtils)
             .withBean(TrainerAccess.class, () -> access)
             .withBean(PaidAiLedger.class, () -> ledger)
+            .withBean(PaidAiReadiness.class, () -> readiness)
             .withPropertyValues("FITCORE_AI_INTERNAL_TOKEN=" + TOKEN);
 
         runner.run(context -> assertThat(context.getBean(PaidAiGate.class).usage().enabled()).isFalse());
@@ -227,8 +237,90 @@ class PaidAiGateTest {
         assertRefused(gate("x".repeat(257)), HttpStatus.SERVICE_UNAVAILABLE);
     }
 
+    // ---------------------------------------------------------------- 실제 선불의 준비 확인
+
+    @Test
+    void withoutPrepaidTheAiServerIsNeverAsked() {
+        PaidAiGate gate = gate(TOKEN);
+
+        gate.requireReady(PaidAiRoute.PARSE_DIET);
+        assertThat(gate.reserveCall(PaidAiRoute.PARSE_DIET)).isEqualTo(TOKEN);
+
+        verify(readiness, never()).ask(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GENERATE_ROUTINE, ROUTINE", "PARSE_LOG, WORKOUT", "PARSE_DIET, DIET", "SUPPLEMENT_CHAT, SUPPLEMENT"})
+    void prepaidRoutesNeedTheirOwnFeatureBeforeAnyCount(PaidAiRoute route, PaidAiFeature needed) {
+        when(readiness.appliesTo(route)).thenReturn(true);
+        List<PaidAiFeature> others = Arrays.stream(PaidAiFeature.values()).filter(other -> other != needed).toList();
+        for (PaidAiReady answer : List.of(PaidAiReady.NO, new PaidAiReady(true, others),
+            new PaidAiReady(false, List.of(needed)))) {
+            when(readiness.ask(TOKEN)).thenReturn(answer);
+            assertNotReady(() -> gate(TOKEN).requireReady(route));
+            // 컨트롤러 앞의 확인을 거치지 않은 호출도 예약 직전에 막힌다.
+            assertNotReady(() -> gate(TOKEN).reserveCall(route));
+        }
+        verify(ledger, never()).reserve(any(), any());
+
+        when(readiness.ask(TOKEN)).thenReturn(new PaidAiReady(true, List.of(needed)));
+        assertThat(gate(TOKEN).reserveCall(route)).isEqualTo(TOKEN);
+        InOrder order = inOrder(readiness, ledger);
+        order.verify(readiness, atLeastOnce()).ask(TOKEN);
+        order.verify(ledger).reserve("user", route.features());
+    }
+
+    @Test
+    void oneIncomingRequestAsksOnceAndTheAnswerIsNotKeptForTheNextOne() {
+        when(readiness.appliesTo(any())).thenReturn(true);
+        when(readiness.ask(TOKEN)).thenReturn(new PaidAiReady(true, List.of(PaidAiFeature.DIET)));
+        PaidAiGate gate = gate(TOKEN);
+        try {
+            newIncomingRequest();
+            gate.requireReady(PaidAiRoute.PARSE_DIET);
+            gate.reserveCall(PaidAiRoute.PARSE_DIET);
+            verify(readiness, times(1)).ask(TOKEN);
+            // 다른 기능까지 허락한 것은 아니다.
+            assertNotReady(() -> gate.reserveCall(PaidAiRoute.PARSE_LOG));
+
+            when(readiness.ask(TOKEN)).thenReturn(PaidAiReady.NO);
+            newIncomingRequest();
+            assertNotReady(() -> gate.reserveCall(PaidAiRoute.PARSE_DIET));
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
+        verify(ledger, times(1)).reserve(any(), any());
+    }
+
+    @Test
+    void readinessViewIsForActiveAccountsAndNeverAsksWithoutLocalSettings() {
+        PaidAiReady ready = new PaidAiReady(true, List.of(PaidAiFeature.DIET));
+        when(readiness.ask(TOKEN)).thenReturn(ready);
+        assertThat(gate(TOKEN).readiness()).isEqualTo(ready);
+
+        assertThat(gate("too-short").readiness()).isEqualTo(PaidAiReady.NO);
+        when(ledger.configured()).thenReturn(false);
+        assertThat(gate(TOKEN).readiness()).isEqualTo(PaidAiReady.NO);
+        when(access.sameEpoch("user", 7L)).thenReturn(false);
+        assertThatThrownBy(gate(TOKEN)::readiness).isInstanceOfSatisfying(PaidAiException.class,
+            e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+        verify(readiness, times(1)).ask(any());
+    }
+
+    private static void newIncomingRequest() {
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+    }
+
+    private static void assertNotReady(ThrowingCallable attempt) {
+        assertThatThrownBy(attempt).isInstanceOfSatisfying(PaidAiException.class, e -> {
+            assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(e.getCode()).isEqualTo("AI_NOT_READY");
+            assertThat(e.getRetryAfterSeconds()).isZero();
+        });
+    }
+
     private PaidAiGate gate(String token) {
-        return new PaidAiGate(securityUtils, access, ledger, token, true);
+        return new PaidAiGate(securityUtils, access, ledger, readiness, token, true);
     }
 
     private static PaidAiLedger.Usage usage(Map<PaidAiFeature, Integer> used, boolean sharedLimitReached) {

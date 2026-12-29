@@ -1,7 +1,9 @@
 package com.fitcore.api.domain.trainer.paid;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.Optional;
 import java.util.Set;
 
 import org.springframework.http.HttpMethod;
@@ -41,6 +43,14 @@ public enum PaidAiRoute {
             }
         }
         throw PaidAiException.unavailable();
+    }
+
+    /** 회원이 부른 백엔드 경로가 쓰게 될 AI 경로. 루틴만 부르는 주소가 하나 더 있다. */
+    static Optional<PaidAiRoute> inbound(Object pattern) {
+        if ("/api/routines/generate".equals(pattern)) {
+            return Optional.of(GENERATE_ROUTINE);
+        }
+        return Arrays.stream(values()).filter(route -> route.path.equals(pattern)).findFirst();
     }
 
     /** 외부 모델을 불러 비용이 생기는지 */

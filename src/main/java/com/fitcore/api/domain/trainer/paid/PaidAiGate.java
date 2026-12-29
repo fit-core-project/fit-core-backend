@@ -7,6 +7,8 @@ import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
 import com.fitcore.api.domain.trainer.account.TrainerAccess;
 import com.fitcore.api.global.auth.jwt.JwtFilter;
@@ -23,20 +25,23 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 public class PaidAiGate {
     private static final Pattern USABLE_TOKEN = Pattern.compile("[\\x21-\\x7E]{32,256}");
+    private static final String READY = PaidAiGate.class.getName() + ".READY";
 
     private final SecurityUtils securityUtils;
     private final TrainerAccess access;
     private final PaidAiLedger ledger;
+    private final PaidAiReadiness readiness;
     private final String internalToken;
     private final boolean costEnabled;
 
     /** costEnabled 는 V22 와 같은 설정이다. 꺼져 있으면 횟수를 쓰기 전에 거부하려고 여기서도 읽는다. */
-    PaidAiGate(SecurityUtils securityUtils, TrainerAccess access, PaidAiLedger ledger,
+    PaidAiGate(SecurityUtils securityUtils, TrainerAccess access, PaidAiLedger ledger, PaidAiReadiness readiness,
                @Value("${FITCORE_AI_INTERNAL_TOKEN:}") String internalToken,
                @Value("${fit.trainer.cost.enabled:false}") boolean costEnabled) {
         this.securityUtils = securityUtils;
         this.access = access;
         this.ledger = ledger;
+        this.readiness = readiness;
         this.internalToken = internalToken;
         this.costEnabled = costEnabled;
     }
@@ -44,6 +49,22 @@ public class PaidAiGate {
     /** 자격과 설정만 확인한다. 횟수는 차감하지 않는다. */
     public void requireAccess() {
         failClosed(this::check);
+    }
+
+    /** 실제 선불이면 AI 서버가 이 기능을 받을 수 있는지 확인한다. 횟수는 차감하지 않는다. */
+    void requireReady(PaidAiRoute route) {
+        failClosed(() -> {
+            confirmReady(route);
+            return null;
+        });
+    }
+
+    /** 로그인한 본인에게 보여 줄 준비 상태. 확인하지 못한 이유는 알리지 않는다. */
+    PaidAiReady readiness() {
+        return failClosed(() -> {
+            requireActiveAccount();
+            return askReadiness();
+        });
     }
 
     /**
@@ -58,6 +79,7 @@ public class PaidAiGate {
             if (route.external() && !costEnabled) {
                 throw PaidAiException.unavailable();
             }
+            confirmReady(route);
             if (!ledger.reserve(userId, route.features())) {
                 throw PaidAiException.limitReached(ledger.secondsUntilReset());
             }
@@ -91,6 +113,30 @@ public class PaidAiGate {
             throw PaidAiException.unavailable();
         }
         return userId;
+    }
+
+    /**
+     * 회원 요청 하나에 한 번만 묻는다. 컨트롤러 앞에서 확인한 결과를 같은 요청의 예약 직전에 다시 쓰고, 다른 요청에는 쓰지
+     * 않는다. 컨트롤러를 거치지 않은 호출은 예약 직전에 처음 확인한다.
+     */
+    private void confirmReady(PaidAiRoute route) {
+        if (!readiness.appliesTo(route)) {
+            return;
+        }
+        RequestAttributes incoming = RequestContextHolder.getRequestAttributes();
+        if (incoming != null && incoming.getAttribute(READY, RequestAttributes.SCOPE_REQUEST) == route) {
+            return;
+        }
+        if (!askReadiness().covers(route)) {
+            throw PaidAiException.notReady();
+        }
+        if (incoming != null) {
+            incoming.setAttribute(READY, route, RequestAttributes.SCOPE_REQUEST);
+        }
+    }
+
+    private PaidAiReady askReadiness() {
+        return configured() ? readiness.ask(internalToken) : PaidAiReady.NO;
     }
 
     /** 역할은 보지 않는다. sameEpoch 는 없거나 활성이 아닌 계정, 두 조회 사이에 정지된 계정에 false 를 준다. */

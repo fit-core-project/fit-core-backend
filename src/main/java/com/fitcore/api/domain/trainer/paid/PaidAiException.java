@@ -11,6 +11,7 @@ public class PaidAiException extends RuntimeException {
     static final String ACCOUNT_NOT_ELIGIBLE = "AI_APPROVAL_REQUIRED";
     static final String RATE_LIMIT = "AI_RATE_LIMIT";
     static final String UNAVAILABLE = "AI_PAID_UNAVAILABLE";
+    static final String NOT_READY = "AI_NOT_READY";
 
     private final HttpStatus status;
     private final String code;
@@ -38,5 +39,11 @@ public class PaidAiException extends RuntimeException {
     static PaidAiException unavailable() {
         return new PaidAiException(HttpStatus.SERVICE_UNAVAILABLE, UNAVAILABLE,
             "지금은 AI 기능을 쓸 수 없습니다. 직접 기록은 계속 이용할 수 있습니다.", 0);
+    }
+
+    /** AI 서버가 이 기능을 받을 준비가 됐는지 확인하지 못했다. 횟수도 금액도 쓰기 전이다. */
+    static PaidAiException notReady() {
+        return new PaidAiException(HttpStatus.SERVICE_UNAVAILABLE, NOT_READY,
+            "AI 기능이 아직 준비되지 않았습니다. 사용 횟수는 줄지 않았고 직접 기록은 계속 이용할 수 있습니다.", 0);
     }
 }

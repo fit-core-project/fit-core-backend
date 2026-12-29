@@ -16,6 +16,9 @@ import com.fitcore.api.domain.trainer.paid.PaidAiInterceptor;
 
 @Configuration
 public class RestClientConfig {
+    /** AI 서버 루트 바로 아래에 있다. /api/ai 를 붙이지 않는다. */
+    public static final String PAID_READINESS_PATH = "/internal/ai/paid-readiness";
+
     @Bean
     public HttpComponentsClientHttpRequestFactory aiRequestFactory(
         @Value("${ai.client.connect-timeout-seconds:3}") int connectSeconds,
@@ -38,11 +41,11 @@ public class RestClientConfig {
         var factory = new HttpComponentsClientHttpRequestFactory(client);
         factory.setHttpContextFactory((method, uri) -> {
             String path = uri.getPath();
-            boolean health = path.endsWith("/health");
-            int seconds = health ? 2 : path.endsWith("/stt") ? Math.min(readSeconds, 45) : readSeconds;
+            boolean quick = path.endsWith("/health") || path.endsWith(PAID_READINESS_PATH);
+            int seconds = quick ? 2 : path.endsWith("/stt") ? Math.min(readSeconds, 45) : readSeconds;
             var context = HttpClientContext.create();
             context.setRequestConfig(RequestConfig.custom()
-                .setConnectionRequestTimeout(health ? Timeout.ofSeconds(1) : connect)
+                .setConnectionRequestTimeout(quick ? Timeout.ofSeconds(1) : connect)
                 .setResponseTimeout(Timeout.ofSeconds(seconds)).build());
             return context;
         });
@@ -53,8 +56,12 @@ public class RestClientConfig {
     public RestClient aiRestClient(@Value("${ai.server.url}") String url,
                                    HttpComponentsClientHttpRequestFactory aiRequestFactory,
                                    PaidAiInterceptor paidAiInterceptor) {
-        String base = url.strip().replaceFirst("(?i)(?:/+api/ai)+/*$", "").replaceFirst("/+$", "");
-        return RestClient.builder().baseUrl(base + "/api/ai").requestFactory(aiRequestFactory)
+        return RestClient.builder().baseUrl(aiRoot(url) + "/api/ai").requestFactory(aiRequestFactory)
             .requestInterceptor(paidAiInterceptor).build();
+    }
+
+    /** 설정에 /api/ai 가 붙어 있든 아니든 AI 서버의 루트 주소. */
+    public static String aiRoot(String url) {
+        return url.strip().replaceFirst("(?i)(?:/+api/ai)+/*$", "").replaceFirst("/+$", "");
     }
 }
