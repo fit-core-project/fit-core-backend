@@ -128,7 +128,7 @@ class WeightPrescriptionIntegrationTest {
         assertClosed();
 
         JsonNode on = ok(enable(member, null));
-        assertThat(on).isEqualTo(json.readTree("{\"enabled\":true,\"trainerId\":\"" + trainer + "\"}"));
+        assertThat(on).isEqualTo(json.readTree("{\"enabled\":true,\"trainerId\":\"" + trainer + "\",\"linkId\":\"" + link + "\"}"));
         assertThat(ok(sharing(member))).isEqualTo(on);
         assertThat(ok(ofMember(trainer, member))).isEmpty();
         assertThat(as(member, () -> prescriptions.current(SQUAT))).isEmpty();

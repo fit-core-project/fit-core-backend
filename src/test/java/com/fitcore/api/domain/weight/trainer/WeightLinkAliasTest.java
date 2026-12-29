@@ -93,7 +93,7 @@ class WeightLinkAliasTest {
         assertThat(membership.findValuesAsText("linkId")).containsExactly(fromTrainer);
 
         JsonNode on = ok(share(member, fromMember));
-        assertThat(on).isEqualTo(json.readTree("{\"enabled\":true,\"trainerId\":\"" + trainer + "\"}"));
+        assertThat(on).isEqualTo(json.readTree("{\"enabled\":true,\"trainerId\":\"" + trainer + "\",\"linkId\":\"" + fromMember + "\"}"));
         assertThat(ok(call(member, get(API + "/sharing")))).isEqualTo(on);
 
         JsonNode saved = ok(save(trainer, fromTrainer, LIMIT));

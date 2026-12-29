@@ -6,6 +6,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
@@ -36,8 +38,8 @@ final class WeightPrescriptionDtos {
     }
 
     /** 저장된 값이 아니라 지금 실제로 유효한지. 꺼져 있으면 trainerId 는 null. */
-    record Sharing(boolean enabled, String trainerId) {
-        static final Sharing OFF = new Sharing(false, null);
+    record Sharing(boolean enabled, String trainerId, @JsonInclude(JsonInclude.Include.NON_NULL) String linkId) {
+        static final Sharing OFF = new Sharing(false, null, null);
 
         @Override
         public String toString() {

@@ -55,7 +55,7 @@ class WeightTrainerPermissions {
     // ---- 회원 ----
 
     Sharing sharing() {
-        return own().map(permission -> new Sharing(true, permission.trainerId())).orElse(Sharing.OFF);
+        return own().map(permission -> new Sharing(true, permission.trainerId(), permission.linkId())).orElse(Sharing.OFF);
     }
 
     /** 로그인한 회원이 켠, 지금 유효한 허락. 트레이너로 로그인했거나 켜지 않았으면 비어 있다. */
@@ -89,7 +89,7 @@ class WeightTrainerPermissions {
                 store.insert(wanted);
             }
         });
-        return new Sharing(true, wanted.trainerId());
+        return new Sharing(true, wanted.trainerId(), wanted.linkId());
     }
 
     /** 로그인만 본다. 기능이 꺼졌거나, 연결이 끝났거나, 역할이 바뀌었거나, 켠 적이 없어도 늘 성공한다. */
